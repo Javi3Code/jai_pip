@@ -8,13 +8,21 @@ to run through `jai_faust guard`, and helps owners configure that contract.
 
 ## The mascot
 
-A white smooth ball, "rumba"-like, with one eye — clean, smooth, alive. It
-lives in 3D with physics: it breathes, bounces and rolls, and carries inertia.
-Pressing the eye opens a square robot mouth that doubles as the prompt shell.
-A gadget rack mounts gadgets on the ball: an STT gadget (press to capture
-speech into text), a TTS mode (speak responses), and extensible slots for
-gadgets to come. The full visual and interaction contract is
-[`design/pip-mascot.md`](design/pip-mascot.md).
+A glossy white sphere with a dark glossy visor/faceplate rimmed in thin cyan,
+two glowing cyan pill eyes (no pupils) and a small soft pink smile at rest —
+clean, smooth, alive. It wears headphones: a dark headband with a cyan light
+strip, ear cups with a glowing cyan ring, a boom-mic arm ending in a glyph
+capsule with a cyan bar, and two small dark feet. It lives in 3D with physics:
+it breathes, blinks, sways and rolls with inertia and a damped settle. Pressing
+the visor opens the mouth wide — a dark cavity with a cyan rim — while a
+floating glassy prompt bar (sparkle icon, "Escribe tu prompt..." placeholder,
+send arrow) takes the text. The gadget rack still mounts an STT gadget (its
+affordance is a HUD callout pill with a waveform and a leader line), a TTS mode
+(speak responses) and extensible slots for gadgets to come. Its surface is only
+the mascot and its gadgets — no window chrome, no panels around it; the whole
+UI is the ball and its own elements. The full visual and interaction contract
+is [`design/pip-mascot.md`](design/pip-mascot.md) and the living 3D design
+direction is [`design/pip-mascot-3d/01-living-ball.html`](design/pip-mascot-3d/01-living-ball.html).
 
 ## Connection to jai_faust
 
@@ -27,11 +35,12 @@ its own harness and provider — that is PIP.
 
 ## Seed status
 
-Nothing is implemented yet. This repository opens with its knowledge: the
-bootstrap spec (`odd/tasks/pip-bootstrap.md`), the master skill
-(`.agents/skills/pip/SKILL.md`), the mascot design (`design/pip-mascot.md`),
-the architecture (`docs/architecture.md`) and the roadmap
-(`odd/tasks/pip-roadmap.md`).
+This repository is at **v0.1.0**: a design seed. What exists is the design —
+the mascot's visual and interaction contract (`design/pip-mascot.md`) and the
+living 3D artboard direction (`design/pip-mascot-3d/01-living-ball.html`).
+What does not exist is any implementation: no agent loop, no runtime, nothing
+runnable. The roadmap and the rest of the working knowledge are local-only
+scaffolding, ignored by git.
 
 ## Pointers
 
