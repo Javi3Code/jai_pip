@@ -1,0 +1,19 @@
+# Local-only scaffolding (faust convention, pip-bootstrap S9): the tasks,
+# the architecture note and the master skill stay on disk in the working
+# tree but are never committed.
+.agents/
+/docs/*
+/AGENTS.md
+odd/
+.atl/
+
+# macOS metadata
+.DS_Store
+._*
+
+# build and output noise
+*.log
+*.tmp
+dist/
+build/
+tmp/
