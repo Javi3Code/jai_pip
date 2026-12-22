@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIP — living 3D mascot</title>
+<style>
+  :root{--bg:#0a0f1a;--cyan:#3fd9ff;--pink:#ffb9cd;--text:#e9eef6}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .stage{position:relative;width:100%;height:100vh;height:100dvh;overflow:hidden;
+    background:radial-gradient(120% 90% at 50% 30%,#101b2e 0%,var(--bg) 72%)}
+  :focus-visible{outline:2px solid #7fe7ff;outline-offset:2px}
+  .stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+  .stage canvas[hidden]{display:none}
+  .stage canvas:active{cursor:grabbing}
+  /* ---- CSS 3D fallback (no WebGL) ---- */
+  .fallback{position:absolute;inset:0;display:grid;place-items:center;perspective:950px}
+  .fallback[hidden]{display:none}
+  .turntable{position:relative;width:300px;height:320px;transform-style:preserve-3d;animation:fbSpin 16s linear infinite}
+  @keyframes fbSpin{from{transform:rotateY(0deg)}to{transform:rotateY(360deg)}}
+  .fb-shadow{position:absolute;left:50%;bottom:-6px;width:220px;height:34px;transform:translateX(-50%);
+    border-radius:50%;background:rgba(0,0,0,.55);filter:blur(6px)}
+  .fb-body{position:absolute;inset:26px 20px 40px;border-radius:50%;
+    background:radial-gradient(circle at 35% 28%,#fff,#dfe6f0 55%,#93a1b5 88%);box-shadow:0 26px 50px rgba(0,0,0,.5)}
+  .fb-band{position:absolute;left:50%;top:6px;width:250px;height:130px;transform:translateX(-50%) translateZ(-14px);
+    border:11px solid #23262c;border-bottom:0;border-radius:130px 130px 0 0;box-shadow:0 0 10px rgba(63,217,255,.35)}
+  .fb-visor{position:absolute;left:50%;top:36%;width:158px;height:88px;transform:translate(-50%,-50%) translateZ(58px);
+    border-radius:36px;background:#0b0e14;box-shadow:0 0 0 2px rgba(63,217,255,.85),0 0 24px rgba(63,217,255,.45)}
+  .fb-eye{position:absolute;top:50%;width:15px;height:34px;border-radius:8px;background:var(--cyan);
+    box-shadow:0 0 14px var(--cyan);transform:translate(-50%,-50%)}
+  .fb-eye.l{left:36%;transform:translate(-50%,-50%) rotate(6deg)}
+  .fb-eye.r{left:64%;transform:translate(-50%,-50%) rotate(-6deg)}
+  .fb-mouth{position:absolute;left:50%;top:66%;width:44px;height:14px;transform:translateX(-50%) translateZ(52px);
+    border-radius:8px 8px 14px 14px;background:var(--pink);box-shadow:0 0 12px rgba(255,185,205,.8)}
+  .fb-foot{position:absolute;bottom:8px;width:52px;height:26px;border-radius:50%;background:#3a3f47}
+  .fb-foot.l{left:88px;transform:rotate(14deg)} .fb-foot.r{right:88px;transform:rotate(-14deg)}
+  /* ---- gadget affordances on the body ---- */
+  .visor-hit{position:absolute;left:50%;top:36%;width:200px;height:116px;transform:translate(-50%,-50%);
+    background:transparent;border:0;border-radius:44px;cursor:pointer}
+  .hud{position:absolute;top:22px;right:26px;display:flex;align-items:center;gap:10px;padding:10px 16px;
+    border-radius:999px;border:1px solid rgba(140,190,255,.55);background:rgba(10,18,32,.82);color:var(--text);
+    font:600 13px/1 system-ui,sans-serif;letter-spacing:.08em;cursor:pointer;box-shadow:0 0 18px rgba(80,160,255,.25)}
+  .hud .bars{display:flex;align-items:flex-end;gap:3px;height:16px}
+  .hud .bars i{width:3px;border-radius:2px;background:var(--cyan);height:5px}
+  .hud .bars i:nth-child(2){height:11px}.hud .bars i:nth-child(3){height:16px}
+  .hud .bars i:nth-child(4){height:9px}.hud .bars i:nth-child(5){height:6px}
+  .hud.active .bars i{animation:wave .9s ease-in-out infinite alternate}
+  .hud.active .bars i:nth-child(2){animation-delay:.15s}.hud.active .bars i:nth-child(3){animation-delay:.3s}
+  .hud.active .bars i:nth-child(4){animation-delay:.45s}.hud.active .bars i:nth-child(5){animation-delay:.6s}
+  @keyframes wave{from{transform:scaleY(.4)}to{transform:scaleY(1.15)}}
+  .hud .dot{width:8px;height:8px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+  .hud.active .dot{animation:pulse 1s ease-in-out infinite alternate}
+  @keyframes pulse{from{opacity:.5}to{opacity:1}}
+  .leader{position:absolute;top:64px;right:60px;width:230px;height:150px;pointer-events:none;opacity:.7}
+  .tts{position:absolute;top:74px;right:34px;display:flex;align-items:center;gap:8px;padding:8px 13px;
+    border-radius:999px;border:1px solid rgba(140,190,255,.4);background:rgba(10,18,32,.78);color:var(--text);
+    font:600 12px/1 system-ui,sans-serif;letter-spacing:.08em;cursor:pointer}
+  .tts .wave-i{color:var(--cyan)}
+  .tts[aria-pressed="true"]{border-color:var(--cyan);color:var(--cyan);box-shadow:0 0 14px rgba(63,217,255,.4)}
+  .slot{position:absolute;width:26px;height:26px;border-radius:50%;border:1.5px dashed rgba(140,190,255,.45);
+    background:rgba(10,18,32,.5);cursor:pointer;padding:0}
+  .slot::after{content:"";position:absolute;inset:8px;border-radius:50%;background:rgba(140,190,255,.35)}
+  .slot.nodding{animation:nod .5s ease}
+  @keyframes nod{0%,100%{transform:translateY(0)}40%{transform:translateY(6px)}}
+  .slot-a{left:26px;bottom:120px}.slot-b{left:26px;bottom:82px}
+  /* ---- prompt bar (Reference 2) ---- */
+  .promptbar{position:absolute;left:50%;top:62%;transform:translate(-50%,-50%) perspective(900px) rotateX(9deg);
+    display:flex;align-items:center;gap:12px;width:min(560px,82%);padding:14px 16px;border-radius:18px;
+    background:rgba(10,25,48,.74);border:1.5px solid rgba(63,217,255,.9);
+    box-shadow:0 0 28px rgba(63,217,255,.35),inset 0 0 18px rgba(63,217,255,.12);backdrop-filter:blur(6px)}
+  .promptbar[hidden]{display:none}
+  .promptbar .spark{flex:none;color:var(--cyan);filter:drop-shadow(0 0 6px rgba(63,217,255,.8))}
+  .promptbar input{flex:1;min-width:0;background:transparent;border:0;color:#eef4fb;font:17px/1.4 system-ui,sans-serif}
+  .promptbar input::placeholder{color:#93a5bd}
+  .promptbar input:focus{outline:none}
+  .promptbar:focus-within{box-shadow:0 0 34px rgba(63,217,255,.55),inset 0 0 18px rgba(63,217,255,.16)}
+  .send{flex:none;width:42px;height:42px;border-radius:50%;border:1.5px solid var(--cyan);cursor:pointer;
+    background:rgba(63,217,255,.12);color:var(--cyan);display:grid;place-items:center}
+  .send:hover{background:rgba(63,217,255,.25)}
+  .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  @media (prefers-reduced-motion:reduce){
+    .turntable,.hud .bars i,.hud .dot,.slot.nodding{animation:none}
+    *{transition:none!important}
+  }
+</style>
+</head>
+<body>
+<section class="stage" id="stage" aria-label="PIP mascot surface">
+  <canvas id="gl" aria-hidden="true"></canvas>
+  <div class="fallback" id="fallback" hidden aria-hidden="true">
+    <div class="turntable">
+      <div class="fb-shadow"></div><div class="fb-band"></div><div class="fb-body"></div>
+      <div class="fb-visor"><span class="fb-eye l"></span><span class="fb-eye r"></span></div>
+      <div class="fb-mouth"></div><div class="fb-foot l"></div><div class="fb-foot r"></div>
+    </div>
+  </div>
+  <svg class="leader" viewBox="0 0 230 150" fill="none" aria-hidden="true">
+    <path d="M222 12 Q 130 26 34 118" stroke="#3fd9ff" stroke-width="1.5" opacity=".8"/>
+  </svg>
+  <button class="hud" id="hud" aria-label="STT gadget — start speech capture">
+    <span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    STT <span class="dot" aria-hidden="true"></span>
+  </button>
+  <button class="tts" id="ttsBtn" aria-pressed="false" aria-label="TTS gadget — toggle speaking mode">
+    <svg class="wave-i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <path d="M4 12h2l2-7 4 14 3-9 2 2h3"/>
+    </svg>
+    TTS
+  </button>
+  <button class="slot slot-a" id="slotA" aria-label="Free gadget slot A — press to greet"></button>
+  <button class="slot slot-b" id="slotB" aria-label="Free gadget slot B — press to greet"></button>
+  <button class="visor-hit" id="visorHit" title="Press the visor"
+    aria-label="Press the visor: opens the prompt shell, or closes it"></button>
+  <form class="promptbar" id="promptbar" hidden>
+    <svg class="spark" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/>
+    </svg>
+    <label class="sr-only" for="promptInput">Prompt for PIP</label>
+    <input id="promptInput" placeholder="Escribe tu prompt..." autocomplete="off">
+    <button class="send" type="submit" aria-label="Send prompt">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M5 12h14M13 6l6 6-6 6"/>
+      </svg>
+    </button>
+  </form>
+  <p class="sr-only" id="status" role="status" aria-live="polite"></p>
+</section>
+<script>
+"use strict";
+//__PURE_BEGIN__
+// Deterministic math, geometry and scene construction. No DOM access below.
+const CAM = { fov: 0.77, eye: [0, 0.55, 4.6], target: [0, -0.05, 0], near: 0.1, far: 60 };
+function persp(fov, asp, n, f) {
+  const t = 1 / Math.tan(fov / 2);
+  return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]);
+}
+function mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+    o[c * 4 + r] = s;
+  }
+  return o;
+}
+function T(x, y, z) { return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1]); }
+function S(x, y, z) { return new Float32Array([x,0,0,0, 0,y,0,0, 0,0,z,0, 0,0,0,1]); }
+function RX(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]); }
+function RY(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]); }
+function RZ(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]); }
+function lookAt(e, c, u) {
+  let zx = e[0]-c[0], zy = e[1]-c[1], zz = e[2]-c[2];
+  let l = Math.hypot(zx, zy, zz); zx /= l; zy /= l; zz /= l;
+  let xx = u[1]*zz - u[2]*zy, xy = u[2]*zx - u[0]*zz, xz = u[0]*zy - u[1]*zx;
+  l = Math.hypot(xx, xy, xz); xx /= l; xy /= l; xz /= l;
+  const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+  return new Float32Array([xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+    -(xx*e[0]+xy*e[1]+xz*e[2]), -(yx*e[0]+yy*e[1]+yz*e[2]), -(zx*e[0]+zy*e[1]+zz*e[2]), 1]);
+}
+function camEye(yaw) {
+  const d = Math.hypot(CAM.eye[0], CAM.eye[2]);
+  return [Math.sin(yaw) * d, CAM.eye[1], Math.cos(yaw) * d];
+}
+function sphere(r, la, lo) {
+  const p = [], n = [], idx = [];
+  for (let y = 0; y <= la; y++) { const phi = Math.PI * y / la;
+    for (let x = 0; x <= lo; x++) { const th = 2 * Math.PI * x / lo;
+      const nx = Math.sin(phi) * Math.cos(th), ny = Math.cos(phi), nz = Math.sin(phi) * Math.sin(th);
+      p.push(nx * r, ny * r, nz * r); n.push(nx, ny, nz);
+    } }
+  for (let y = 0; y < la; y++) for (let x = 0; x < lo; x++) {
+    const a = y * (lo + 1) + x, b = a + lo + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  return { p, n, idx };
+}
+function torus(R, r, seg, tube, arc) {
+  const p = [], n = [], idx = [];
+  for (let i = 0; i <= seg; i++) { const u = arc * i / seg, cu = Math.cos(u), su = Math.sin(u);
+    for (let j = 0; j <= tube; j++) { const v = 2 * Math.PI * j / tube, cv = Math.cos(v), sv = Math.sin(v);
+      p.push((R + r * cv) * cu, (R + r * cv) * su, r * sv);
+      n.push(cv * cu, cv * su, sv);
+    } }
+  for (let i = 0; i < seg; i++) for (let j = 0; j < tube; j++) {
+    const a = i * (tube + 1) + j, b = a + tube + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  return { p, n, idx };
+}
+function cylY(r, h, seg) {
+  const p = [], n = [], idx = [];
+  for (let i = 0; i <= seg; i++) { const a = 2 * Math.PI * i / seg, c = Math.cos(a), s = Math.sin(a);
+    p.push(r * c, -h / 2, r * s, r * c, h / 2, r * s); n.push(c, 0, s, c, 0, s);
+  }
+  for (let i = 0; i < seg; i++) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+  return { p, n, idx };
+}
+function box(w, h, d) {
+  const p = [], n = [], idx = []; const x = w / 2, y = h / 2, z = d / 2;
+  const faces = [[[1,0,0],[x,-y,-z],[x,y,-z],[x,y,z],[x,-y,z]], [[-1,0,0],[-x,-y,z],[-x,y,z],[-x,y,-z],[-x,-y,-z]],
+    [[0,1,0],[-x,y,-z],[-x,y,z],[x,y,z],[x,y,-z]], [[0,-1,0],[-x,-y,z],[-x,-y,-z],[x,-y,-z],[x,-y,z]],
+    [[0,0,1],[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]], [[0,0,-1],[x,-y,-z],[-x,-y,-z],[-x,y,-z],[x,y,-z]]];
+  for (const [fn, ...vs] of faces) { const b = p.length / 3;
+    for (const v of vs) { p.push(v[0], v[1], v[2]); n.push(fn[0], fn[1], fn[2]); }
+    idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  }
+  return { p, n, idx };
+}
+function roundRect(w, h, r, d, seg) {
+  // Convex rounded-rect outline in XY, extruded along Z, centered. Flat side normals.
+  const p = [], n = [], idx = [];
+  const hw = w / 2 - r, hh = h / 2 - r;
+  const corners = [[hw, hh, 0], [-hw, hh, Math.PI / 2], [-hw, -hh, Math.PI], [hw, -hh, 3 * Math.PI / 2]];
+  const outline = [];
+  for (const [cx, cy, a0] of corners)
+    for (let i = 0; i <= seg; i++) {
+      const a = a0 + (Math.PI / 2) * i / seg;
+      outline.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  const N = outline.length, zF = d / 2, zB = -d / 2;
+  let b = p.length / 3;
+  p.push(0, 0, zF); n.push(0, 0, 1);
+  for (const [x, y] of outline) { p.push(x, y, zF); n.push(0, 0, 1); }
+  // fan must cover ALL N outline edges: i = 1..N-1 plus the closing (N,1) triangle.
+  // (i < N-1 left edge (N-1,N) uncovered — a corner wedge hole that let the sphere show through.)
+  for (let i = 1; i < N; i++) idx.push(b, b + i, b + i + 1);
+  idx.push(b, b + N, b + 1);
+  b = p.length / 3;
+  p.push(0, 0, zB); n.push(0, 0, -1);
+  for (const [x, y] of outline) { p.push(x, y, zB); n.push(0, 0, -1); }
+  for (let i = 1; i < N; i++) idx.push(b, b + i + 1, b + i);
+  idx.push(b, b + 1, b + N);
+  for (let i = 0; i < N; i++) {
+    const a = outline[i], c = outline[(i + 1) % N];
+    let nx = c[1] - a[1], ny = -(c[0] - a[0]);
+    const l = Math.hypot(nx, ny); nx /= l; ny /= l;
+    if (nx * (a[0] + c[0]) + ny * (a[1] + c[1]) < 0) { nx = -nx; ny = -ny; }
+    const s = p.length / 3;
+    p.push(a[0], a[1], zF, c[0], c[1], zF, c[0], c[1], zB, a[0], a[1], zB);
+    for (let k = 0; k < 4; k++) n.push(nx, ny, 0);
+    idx.push(s, s + 1, s + 2, s, s + 2, s + 3);
+  }
+  return { p, n, idx };
+}
+function L(x, y, z, rx, ry, rz, sx, sy, sz) {
+  let m = T(x, y, z);
+  if (rz) m = mul(m, RZ(rz)); if (rx) m = mul(m, RX(rx)); if (ry) m = mul(m, RY(ry));
+  return mul(m, S(sx == null ? 1 : sx, sy == null ? 1 : sy, sz == null ? 1 : sz));
+}
+const GEO = {
+  ball: sphere(1, 26, 38), bead: sphere(1, 8, 12),
+  band: torus(1.03, 0.055, 26, 10, Math.PI), ring: torus(0.14, 0.022, 20, 8, 2 * Math.PI),
+  cup: cylY(0.21, 0.16, 20), box: box(1, 1, 1),
+  visorPlate: roundRect(1.24, 0.80, 0.30, 0.18, 6),
+  visorRimPlate: roundRect(1.32, 0.88, 0.33, 0.10, 6),
+  cavPlate: roundRect(0.96, 0.80, 0.30, 0.30, 6),
+  cavRimPlate: roundRect(1.06, 0.90, 0.33, 0.12, 6)
+};
+// semantic part name -> primitive geometry key
+const GEOKEY = {
+  floor: 'box', shadow: 'ball', body: 'ball',
+  visorRim: 'visorRimPlate', visor: 'visorPlate',
+  eyeL: 'ball', eyeR: 'ball', warnBar: 'box', warnDot: 'box', smile: 'ball',
+  cavRim: 'cavRimPlate', cavity: 'cavPlate', innerGlow: 'ball', band: 'band',
+  cupL: 'cup', cupR: 'cup', ringR: 'ring', bead: 'bead', micBar: 'box',
+  footL: 'ball', footR: 'ball', tick1: 'box', tick2: 'box'
+};
+function rootOf(p) {
+  return mul(RZ(p.roll), mul(RX(p.pitch), mul(RY(p.yaw), S(p.breath, p.breath, p.breath))));
+}
+function sceneParts(p) {
+  const root = rootOf(p), A = p.accent, o = p.open;
+  const W = (g, m, c, e, a, sh, bg) => ({ g, m: mul(root, m), c, e, a: a == null ? 1 : a, sh: sh == null ? 0.6 : sh, bg: !!bg });
+  const beads = [];
+  const P0 = [1.02, -0.10, 0.18], C = [0.98, -0.62, 0.55], P1 = [0.44, -0.52, 0.80];
+  for (let i = 0; i < 8; i++) { const t = i / 7, u = 1 - t;
+    beads.push(W('bead', L(u*u*P0[0] + 2*u*t*C[0] + t*t*P1[0], u*u*P0[1] + 2*u*t*C[1] + t*t*P1[1],
+      u*u*P0[2] + 2*u*t*C[2] + t*t*P1[2], 0, 0, 0, 0.036, 0.036, 0.036), [0.12, 0.13, 0.15], 0, 1, 0.6));
+  }
+  return [
+    W('floor', L(0, -1.24, 0, 0, 0, 0, 8, 0.02, 8), [0.09, 0.13, 0.19], 0, 1, 0.15, true),
+    W('shadow', L(0, -1.21, 0, 0, 0, 0, 0.78, 0.012, 0.55), [0.01, 0.02, 0.03], 0, 0.55, 0, true),
+    W('body', L(0, 0, 0), [0.93, 0.94, 0.96], 0, 1, 1.0),
+    // plates sit in front of the sphere's deepest bulge (r*breath <= ~1.03): rim front 1.05, visor front 1.06.
+    // The rim is OPAQUE: a translucent rim let the white sphere bleed through its border band,
+    // reading as a pale slab at the visor's lower-right (the reference shows a crisp cyan rim light).
+    W('visorRim', L(0, 0.18, 1.00), A, 0.9, 1, 0.2),
+    W('visor', L(0, 0.18, 0.97), [0.05, 0.06, 0.09], 0, 1, 1.2),
+    W('eyeL', L(-0.17, p.eyeY, 1.08, 0, 0, -0.12, p.eyeSX, p.eyeSY, 0.05), A, 1, 1, 0.3),
+    W('eyeR', L(0.17, p.eyeY, 1.08, 0, 0, 0.12, p.eyeSX, p.eyeSY, 0.05), A, 1, 1, 0.3),
+    W('warnBar', L(0, 0.26, 1.08, 0, 0, 0, 0.05, 0.16, 0.03), [1, 0.62, 0.15], 1, p.warn, 0.3),
+    W('warnDot', L(0, 0.10, 1.08, 0, 0, 0, 0.05, 0.05, 0.03), [1, 0.62, 0.15], 1, p.warn, 0.3),
+    W('smile', L(0, -0.30, 0.94, 0, 0, 0, 0.13, 0.05, 0.04), [1, 0.62, 0.75], 0.9, 1 - o, 0.3),
+    // open mouth: rim plate (front 1.06, larger) behind the cavity plate (front 1.08), both in front of the sphere
+    W('cavRim', L(0, -0.02, 1.00, 0, 0, 0, o, o, o), A, 1, o, 0.3),
+    W('cavity', L(0, -0.02, 0.93, 0, 0, 0, o, o, o), [0.02, 0.03, 0.05], 0, o, 0.4),
+    W('innerGlow', L(0, -0.28, 1.12, 0, 0, 0, 0.30, 0.10, 0.05), [0.35, 0.65, 1], 1, 0.5 * o, 0.2),
+    W('band', L(0, 0, 0), [0.13, 0.14, 0.16], 0, 1, 0.5),
+    W('cupL', L(-1.0, 0.02, 0, 0, 0, Math.PI / 2), [0.12, 0.13, 0.15], 0, 1, 0.7),
+    W('cupR', L(1.0, 0.02, 0, 0, 0, Math.PI / 2), [0.12, 0.13, 0.15], 0, 1, 0.7),
+    W('ringR', L(1.09, 0.02, 0, 0, Math.PI / 2, 0), A, 1, 1, 0.3),
+    ...beads,
+    W('micBar', L(0.40, -0.52, 0.80, 0, 0, -0.5, 0.07, 0.024, 0.024), A, 1, 1, 0.3 + p.micGlow),
+    W('footL', L(-0.34, -1.0, 0.08, 0, 0.35, 0, 0.17, 0.10, 0.21), [0.22, 0.23, 0.26], 0, 1, 0.5),
+    W('footR', L(0.34, -1.0, 0.08, 0, -0.35, 0, 0.17, 0.10, 0.21), [0.22, 0.23, 0.26], 0, 1, 0.5),
+    W('tick1', L(-1.02, 1.12, 0.2, 0, 0, 0.6, 0.02, 0.12, 0.02), A, 1, p.ticks, 0.2),
+    W('tick2', L(-0.86, 1.25, 0.25, 0, 0, -0.4, 0.02, 0.09, 0.02), A, 1, p.ticks * 0.8, 0.2)
+  ];
+}
+//__PURE_END__
+const $ = s => document.querySelector(s);
+const stage = $('#stage'), canvas = $('#gl'), fallback = $('#fallback');
+const promptbar = $('#promptbar'), input = $('#promptInput'), hud = $('#hud'), status = $('#status');
+const RM = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+let gl = null;
+try { gl = canvas.getContext('webgl', { antialias: true }); if (!gl) gl = canvas.getContext('experimental-webgl'); } catch (e) {}
+if (!gl) { canvas.hidden = true; fallback.hidden = false; }
+
+// ---- GL setup ----
+let prog = null, bufs = new Map(), aPosLoc = 0, aNorLoc = 0;
+function shader(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function initGL() {
+  prog = gl.createProgram();
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER,
+    'attribute vec3 aPos,aNor;uniform mat4 uProj,uView,uM;varying vec3 vN,vW;' +
+    'void main(){vec4 w=uM*vec4(aPos,1.0);vW=w.xyz;vN=mat3(uM)*aNor;gl_Position=uProj*uView*w;}'));
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER,
+    'precision mediump float;varying vec3 vN,vW;uniform vec3 uColor,uCam;' +
+    'uniform float uEmissive,uAlpha,uShine;' +
+    'void main(){vec3 n=normalize(vN);vec3 v=normalize(uCam-vW);' +
+    'vec3 key=normalize(vec3(-0.5,0.8,0.6));vec3 bounce=normalize(vec3(0.2,-0.6,0.4));' +
+    'float dk=max(dot(n,key),0.0),db=max(dot(n,bounce),0.0);' +
+    'float sp=pow(max(dot(n,normalize(key+v)),0.0),42.0)*uShine;' +
+    'vec3 col=uColor*(0.32+0.85*dk)+uColor*vec3(1.0,0.72,0.5)*0.28*db+vec3(sp);' +
+    'col=mix(col,uColor*1.35,uEmissive);gl_FragColor=vec4(col,uAlpha);}'));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  aPosLoc = gl.getAttribLocation(prog, 'aPos'); aNorLoc = gl.getAttribLocation(prog, 'aNor');
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.clearColor(0.043, 0.06, 0.1, 1);
+  for (const k in GEO) {
+    const g = GEO[k];
+    const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(g.p), gl.STATIC_DRAW);
+    const nb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(g.n), gl.STATIC_DRAW);
+    const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(g.idx), gl.STATIC_DRAW);
+    bufs.set(k, { vb, nb, ib, count: g.idx.length });
+  }
+}
+function useGeo(name) {
+  const b = bufs.get(GEOKEY[name]);
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.vb);
+  gl.enableVertexAttribArray(aPosLoc); gl.vertexAttribPointer(aPosLoc, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.nb);
+  gl.enableVertexAttribArray(aNorLoc); gl.vertexAttribPointer(aNorLoc, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.ib);
+  return b.count;
+}
+function fit() {
+  if (!gl) return;
+  const dpr = Math.min(devicePixelRatio || 1, 2), r = stage.getBoundingClientRect();
+  canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+addEventListener('resize', fit);
+
+// ---- state machine ----
+const CYAN = [0.25, 0.88, 1], AMBER = [1, 0.62, 0.18];
+const TARGETS = {
+  'idle':        { open: 0, eyeY: 0.20, eyeSX: 0.085, eyeSY: 0.19, warn: 0, ticks: 1, lean: 0, micGlow: 0, accent: CYAN },
+  'focused':     { open: 0, eyeY: 0.20, eyeSX: 0.085, eyeSY: 0.19, warn: 0, ticks: 0, lean: -0.12, micGlow: 0, accent: CYAN },
+  'prompt-open': { open: 1, eyeY: 0.48, eyeSX: 0.13, eyeSY: 0.045, warn: 0, ticks: 1, lean: 0, micGlow: 0, accent: CYAN },
+  'listening':   { open: 1, eyeY: 0.48, eyeSX: 0.13, eyeSY: 0.045, warn: 0, ticks: 1, lean: 0, micGlow: 1, accent: CYAN },
+  'speaking':    { open: 0.3, eyeY: 0.20, eyeSX: 0.085, eyeSY: 0.19, warn: 0, ticks: 0.3, lean: 0, micGlow: 0, accent: CYAN },
+  'error':       { open: 0, eyeY: 0.30, eyeSX: 0.13, eyeSY: 0.06, warn: 1, ticks: 0, lean: 0, micGlow: 0, accent: AMBER }
+};
+const DESCR = {
+  'idle': 'breathing, blinking, at rest', 'focused': 'leaning toward the work, eyes steady',
+  'prompt-open': 'mouth open, prompt bar takes your text', 'listening': 'capturing speech (simulated)',
+  'speaking': 'speaking a response', 'error': 'warning — press the visor to return to idle'
+};
+let cur = 'idle';
+const st = { open: 0, eyeY: 0.2, eyeSX: 0.085, eyeSY: 0.19, warn: 0, ticks: 1, lean: 0, micGlow: 0, accent: CYAN.slice() };
+function setState(s) {
+  cur = s;
+  status.textContent = s + ' — ' + DESCR[s];
+  stage.classList.toggle('err', s === 'error');
+  hud.classList.toggle('active', s === 'listening');
+  const shellOpen = s === 'prompt-open' || s === 'listening' || s === 'speaking';
+  promptbar.hidden = !shellOpen;
+  if (shellOpen && s !== 'speaking') input.focus();
+  if (RM) renderStatic();
+}
+function shellToggle() {
+  if (cur === 'error' || cur === 'prompt-open' || cur === 'listening') setState('idle');
+  else setState('prompt-open');
+}
+$('#visorHit').addEventListener('click', shellToggle);
+stage.addEventListener('keydown', e => { if (e.key === 'Escape' && cur !== 'idle') setState('idle'); });
+// STT gadget: capture (simulated), then the text lands in the prompt bar
+let sttTimer = null;
+function startListening() {
+  if (cur === 'listening') return;
+  setState('listening');
+  clearTimeout(sttTimer);
+  sttTimer = setTimeout(() => {
+    input.value = 'Configura el harness de faust para este repo';
+    setState('prompt-open');
+    status.textContent = 'STT captured — text delivered to the prompt bar';
+  }, 2400);
+}
+hud.addEventListener('click', startListening);
+// TTS gadget: speak-mode toggle
+let ttsOn = false;
+$('#ttsBtn').addEventListener('click', () => {
+  ttsOn = !ttsOn;
+  $('#ttsBtn').setAttribute('aria-pressed', String(ttsOn));
+  setState(ttsOn ? 'speaking' : 'idle');
+});
+// free gadget slots: a small nod, no state change
+for (const id of ['slotA', 'slotB']) {
+  const el = $('#' + id);
+  el.addEventListener('click', () => {
+    el.classList.remove('nodding'); void el.offsetWidth; el.classList.add('nodding');
+    status.textContent = 'Free slot pressed — gadget coming soon';
+  });
+}
+promptbar.addEventListener('submit', e => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  status.textContent = 'PIP received: ' + text;
+  input.value = ''; setState('focused');
+  setTimeout(() => { if (cur === 'focused') setState('idle'); }, 1600);
+});
+
+// ---- drag physics (sway/roll with inertia, damped settle) ----
+const rot = { x: 0, z: 0 }, vel = { x: 0, z: 0 };
+let dragging = false, moved = 0, lastP = null;
+canvas.addEventListener('pointerdown', e => { dragging = true; moved = 0; lastP = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  const dx = e.clientX - lastP[0], dy = e.clientY - lastP[1]; lastP = [e.clientX, e.clientY];
+  moved += Math.abs(dx) + Math.abs(dy);
+  vel.z += dx * 0.0045; vel.x += dy * 0.0035;
+});
+canvas.addEventListener('pointerup', e => {
+  dragging = false;
+  if (moved < 8 && gl && nearVisor(e.clientX, e.clientY)) shellToggle();
+});
+
+// ---- pose + render ----
+let blinkAt = 0, blink = 0;
+function currentPose(now) {
+  const k = 0.2; // state-transition speed: a tunable constant, not baked behaviour
+  for (const key of ['open', 'eyeY', 'eyeSX', 'eyeSY', 'warn', 'ticks', 'lean', 'micGlow']) {
+    st[key] += (TARGETS[cur][key] - st[key]) * k;
+  }
+  for (let i = 0; i < 3; i++) st.accent[i] += (TARGETS[cur].accent[i] - st.accent[i]) * k;
+  const br = 1 + (cur === 'focused' ? 0.012 : 0.025) * Math.sin(now * 0.0016);
+  if (now > blinkAt) { blink = 1; blinkAt = now + 2200 + Math.random() * 2600; }
+  blink = Math.max(0, blink - 0.09);
+  let open = st.open;
+  if (cur === 'speaking') open = 0.12 + 0.3 * (0.5 + 0.5 * Math.sin(now * 0.009));
+  return { roll: rot.z + 0.02 * Math.sin(now * 0.0006), pitch: rot.x + st.lean, yaw: 0, breath: br,
+    open, eyeY: st.eyeY, eyeSX: st.eyeSX, eyeSY: st.eyeSY * (1 - blink * 0.93),
+    warn: st.warn, accent: st.accent, ticks: st.ticks * (0.7 + 0.3 * Math.sin(now * 0.004)), micGlow: st.micGlow };
+}
+function draw(pose, exclude) {
+  if (!gl) return;
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const proj = persp(CAM.fov, canvas.width / canvas.height, CAM.near, CAM.far);
+  const view = lookAt(CAM.eye, CAM.target, [0, 1, 0]);
+  const parts = sceneParts(pose);
+  const uM = gl.getUniformLocation(prog, 'uM'), uColor = gl.getUniformLocation(prog, 'uColor');
+  const uE = gl.getUniformLocation(prog, 'uEmissive'), uA = gl.getUniformLocation(prog, 'uAlpha');
+  const uSh = gl.getUniformLocation(prog, 'uShine'), uCam = gl.getUniformLocation(prog, 'uCam');
+  gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uProj'), false, proj);
+  gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'uView'), false, view);
+  gl.uniform3fv(uCam, CAM.eye);
+  for (const pass of [false, true]) {
+    for (const part of parts) {
+      if (exclude && exclude.indexOf(part.g) !== -1) continue;
+      if ((part.a < 1) !== pass) continue;
+      const count = useGeo(part.g);
+      gl.uniformMatrix4fv(uM, false, part.m);
+      gl.uniform3fv(uColor, part.c); gl.uniform1f(uE, part.e);
+      gl.uniform1f(uA, part.a); gl.uniform1f(uSh, part.sh);
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+    }
+  }
+}
+function xform4(m, p) {
+  const [x, y, z] = p;
+  return [m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13],
+    m[2]*x + m[6]*y + m[10]*z + m[14], m[3]*x + m[7]*y + m[11]*z + m[15]];
+}
+function nearVisor(cx, cy) {
+  const r = stage.getBoundingClientRect();
+  const pose = { roll: rot.z, pitch: rot.x, yaw: 0, breath: 1, open: st.open, eyeY: st.eyeY,
+    eyeSX: st.eyeSX, eyeSY: st.eyeSY, warn: 0, accent: CYAN, ticks: 0, micGlow: 0 };
+  const proj = persp(CAM.fov, canvas.width / canvas.height, CAM.near, CAM.far);
+  const view = lookAt(CAM.eye, CAM.target, [0, 1, 0]);
+  const clip = xform4(proj, xform4(view, xform4(rootOf(pose), [0, 0.18, 1.02])));
+  const sx = r.left + (clip[0] / clip[3] * 0.5 + 0.5) * r.width;
+  const sy = r.top + (0.5 - clip[1] / clip[3] * 0.5) * r.height;
+  return Math.hypot(cx - sx, cy - sy) < r.height * 0.14;
+}
+function renderStatic() {
+  const t = TARGETS[cur];
+  draw({ roll: 0, pitch: t.lean, yaw: 0, breath: 1, open: t.open, eyeY: t.eyeY, eyeSX: t.eyeSX,
+    eyeSY: t.eyeSY, warn: t.warn, accent: t.accent, ticks: t.ticks, micGlow: t.micGlow });
+}
+function loop(now) {
+  const dt = Math.min((now - (loop.last || now)) / 1000, 0.05); loop.last = now;
+  if (!dragging) {
+    vel.z += (-rot.z * 7 - vel.z * 2.4) * dt; vel.x += (-rot.x * 7 - vel.x * 2.4) * dt;
+  }
+  rot.z += vel.z * dt; rot.x += vel.x * dt;
+  draw(currentPose(now));
+  requestAnimationFrame(loop);
+}
+if (gl) {
+  try { initGL(); fit(); } catch (e) { canvas.hidden = true; fallback.hidden = false; gl = null; }
+}
+if (gl && !RM) { blinkAt = performance.now() + 2000; requestAnimationFrame(loop); }
+else if (gl) renderStatic();
+setState('idle');
+// hidden dev/verification hook — not UI: drive states, inspect, render deterministic poses
+window.__pip = {
+  setState: setState,
+  state: () => cur,
+  mouthOpen: () => st.open,
+  targetPose: (s) => {
+    const t = TARGETS[s];
+    return { roll: 0, pitch: t.lean, yaw: 0, breath: 1, open: t.open, eyeY: t.eyeY,
+      eyeSX: t.eyeSX, eyeSY: t.eyeSY, warn: t.warn, accent: t.accent, ticks: t.ticks, micGlow: t.micGlow };
+  },
+  renderPose: (pose, exclude) => draw(pose, exclude),
+  // screen-space polygons of the visor plate and its rim border (front outlines,
+  // 28 points each) through the scene's own matrices — verification surface
+  visorSilhouette: (pose) => {
+    const proj = persp(CAM.fov, canvas.width / canvas.height, CAM.near, CAM.far);
+    const view = lookAt(CAM.eye, CAM.target, [0, 1, 0]);
+    const parts = sceneParts(pose);
+    const poly = (name, geo) => {
+      const part = parts.find(p => p.g === name);
+      const verts = GEO[geo].p; // vertex 0 = front center; 1..28 = front outline
+      const pts = [];
+      for (let i = 1; i <= 28; i++) {
+        const clip = xform4(proj, xform4(view, xform4(part.m, [verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2]])));
+        pts.push([(clip[0] / clip[3] * 0.5 + 0.5) * canvas.width, (0.5 - clip[1] / clip[3] * 0.5) * canvas.height]);
+      }
+      return pts;
+    };
+    return { plate: poly('visor', 'visorPlate'), rim: poly('visorRim', 'visorRimPlate') };
+  }
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "title": "PIP — living 3D mascot",
+  "brief": "Full-bleed product surface: PIP, the glossy white-sphere mascot with visor face, headphones and boom mic, alive in WebGL with breathing, blinking and drag-driven sway — its gadget rack (STT pill, TTS toggle, free slots) and the glassy prompt bar are real affordances on the body, and every state is reachable by interaction, not by a panel.",
+  "feature": "odd/tasks/pip-bootstrap.md",
+  "artboards": [
+    {
+      "file": "01-living-ball.html",
+      "title": "Living ball — product surface",
+      "tradeoff": "The viewport IS the surface (no page chrome): states are reached by pressing the visor, STT pill, TTS gadget and slots, which is truer to the product but hides discoverability behind interaction; hand-written WebGL keeps a CSS 3D turntable fallback, and error stays a hidden dev-hook state with no visible control.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}
