@@ -7,6 +7,13 @@
 odd/
 .atl/
 
+# Design work (directions, artboards, promo) stays local-only: no new design
+# file ever enters the repo. The design files already committed before this
+# rule stay tracked and keep working (git keeps tracking committed files).
+# Tracked set: README.md, LICENSE.md, this .gitignore, and the committed
+# design files (design/pip-mascot.md, design/pip-mascot-3d/).
+design/
+
 # macOS metadata
 .DS_Store
 ._*
