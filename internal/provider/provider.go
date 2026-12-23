@@ -10,10 +10,11 @@
 //
 // Honesty rule: if the declared name has no registered transport, Resolve
 // fails naming the missing connector — never a silent fallback to another
-// provider, never a fake success. The default name jai_inference has no
-// transport yet because the jai_inference repository does not exist yet
-// (feature doc Log L6); the concrete jai_inference transport adapter is a
-// follow-up for when that repo exists.
+// provider, never a fake success. The default name jai_inference resolves
+// to the omlx-client transport adapter (JaiInferenceProvider,
+// jai_inference.go) over jai-inference's public CLI surface; an
+// unavailable omlx-client fails the run honestly (exit 2), never a silent
+// fallback, never a fake success.
 package provider
 
 import (
@@ -26,9 +27,10 @@ import (
 )
 
 // DefaultName is the default declared connector name: inference via
-// jai_inference, the jai_org family default (Q7). No transport is
-// registered for it yet (the jai_inference repository does not exist —
-// feature doc Log L6), so resolving it fails honestly.
+// jai_inference, the jai_org family default (Q7). It resolves to the
+// omlx-client transport adapter (JaiInferenceProvider) over jai-inference's
+// public CLI surface; when omlx-client is unavailable the run fails
+// honestly (exit 2), never a silent fallback.
 const DefaultName = "jai_inference"
 
 // Protocol names the declaration protocol of a connector.
@@ -119,10 +121,10 @@ func (r *Registry) Resolve(name string) (agent.Provider, error) {
 }
 
 // Default returns the registry with the built-in declared connectors: the
-// deterministic stub, the deterministic echo connector and the command
-// provider. The default name jai_inference is deliberately NOT registered —
-// the jai_inference repository does not exist yet (feature doc Log L6) —
-// so it resolves to a missing-transport error, never a fake success.
+// deterministic stub, the deterministic echo connector, the command
+// provider and the default name jai_inference (the jai-inference
+// omlx-client transport adapter). An unavailable omlx-client fails the run
+// honestly at call time (exit 2), never a fake success.
 func Default() *Registry {
 	r := NewRegistry()
 	// The deterministic stub stays a declared connector (T1).
@@ -143,6 +145,15 @@ func Default() *Registry {
 		Name:     "commands",
 		Protocol: ProtocolBuiltin,
 		New:      func() agent.Provider { return agent.CommandProvider{} },
+	})
+	// The default declared connector: the jai-inference transport adapter
+	// (feature odd/tasks/pip-jai-inference.md T1). It speaks
+	// `omlx-client chat --envelope`; an unavailable omlx-client fails the
+	// run honestly, never a fake success.
+	mustRegister(r, Connector{
+		Name:     DefaultName,
+		Protocol: ProtocolBuiltin,
+		New:      func() agent.Provider { return &JaiInferenceProvider{} },
 	})
 	return r
 }

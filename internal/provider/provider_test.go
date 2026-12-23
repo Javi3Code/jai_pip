@@ -141,26 +141,24 @@ func TestRegistryNamesSorted(t *testing.T) {
 }
 
 // TestDefaultRegistryDeclaresBuiltInConnectors pins the built-in declared
-// connectors: the deterministic stub, the echo connector and the command
-// provider are registered; the default name jai_inference is NOT (the
-// jai_inference repository does not exist yet — feature doc Log L6), so it
-// must resolve honestly to a missing-transport error.
+// connectors: the deterministic stub, the echo connector, the command
+// provider and the default name jai_inference are all registered. The
+// default name resolves to the jai-inference omlx-client transport adapter
+// (feature odd/tasks/pip-jai-inference.md T1); an unavailable omlx-client
+// fails the run honestly at call time, never a fake success.
 func TestDefaultRegistryDeclaresBuiltInConnectors(t *testing.T) {
 	r := Default()
-	for _, name := range []string{"stub", "echo", "commands"} {
+	for _, name := range []string{"stub", "echo", "commands", DefaultName} {
 		if _, ok := r.Get(name); !ok {
 			t.Errorf("Default() does not declare connector %q", name)
 		}
 	}
-	if _, ok := r.Get(DefaultName); ok {
-		t.Errorf("Default() must not declare a transport for %q (jai_inference does not exist yet)", DefaultName)
+	p, err := r.Resolve(DefaultName)
+	if err != nil {
+		t.Fatalf("Resolve(%q): %v", DefaultName, err)
 	}
-	_, err := r.Resolve(DefaultName)
-	if err == nil {
-		t.Fatalf("Resolve(%q): expected missing-transport error, got nil", DefaultName)
-	}
-	if !strings.Contains(err.Error(), DefaultName) {
-		t.Errorf("missing-transport error does not name %q: %s", DefaultName, err.Error())
+	if p.Name() != DefaultName {
+		t.Errorf("Resolve(%q).Name() = %q, want %q", DefaultName, p.Name(), DefaultName)
 	}
 }
 

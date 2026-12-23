@@ -68,16 +68,19 @@ The core is implemented on branch `feat/core-loop`:
 - **Declared provider connector seam** (PIP-02, commit `762ad27`): the loop
   speaks only the provider interface; the connector is declared, the provider
   is not baked in.
+- **`jai_inference` transport adapter** (feature `pip-jai-inference` T1): the
+  default declared connector `jai_inference` resolves to jai-inference's
+  `omlx-client` transport (`chat --envelope`, the documented public CLI
+  surface); when `omlx-client` is unavailable the run fails honestly with
+  exit 2 naming the missing transport — never a silent fallback, never a
+  fake success.
 
 What is still open: the PIP-04..PIP-10 roadmap (faust-config expertise
 flows, deployable isolated packaging, the 3D mascot, the eye → mouth prompt
-shell, STT gadget, TTS mode, gadget extensibility); the concrete
-`jai_inference` transport adapter (the default declared name `jai_inference`
-has no transport yet — the repo does not exist yet — so a default run exits
-honestly with code 2 until it does); and the advisory follow-ups from the
-core review. Nothing is published or installed; delivery remains the user's
-decision. The roadmap and the rest of the working knowledge are local-only
-scaffolding, ignored by git.
+shell, STT gadget, TTS mode, gadget extensibility); and the advisory
+follow-ups from the core review. Nothing is published or installed;
+delivery remains the user's decision. The roadmap and the rest of the
+working knowledge are local-only scaffolding, ignored by git.
 
 ### Build and run
 
@@ -86,9 +89,10 @@ go build ./cmd/pip        # Go 1.27 module, stdlib only
 ./pip -prompt "<text>" -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 ```
 
-Declared connectors: `stub`, `echo`, `commands`. Exit codes: `0` ok,
-`1` usage error, `2` loop failure (including a guard deny or the missing
-`jai_inference` transport). The faust wiring resolves the contract through
+Declared connectors: `jai_inference` (default — jai-inference's
+`omlx-client` transport), `stub`, `echo`, `commands`. Exit codes: `0` ok,
+`1` usage error, `2` loop failure (including a guard deny or an unavailable
+`omlx-client` transport). The faust wiring resolves the contract through
 `jai_faust` and gates every command line through `guard --stage pre-tool`.
 
 ## Pointers

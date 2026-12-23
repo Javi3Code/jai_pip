@@ -4,12 +4,13 @@
 // Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 // The provider connector is declared, the provider is not baked in (S2):
-// -provider names a registered connector (stub, echo, commands), over env
-// PIP_PROVIDER, over the default "jai_inference". The default has no
-// registered transport yet — the jai_inference repository does not exist
-// (feature doc Log L6) — so an undeclared run fails with a loop failure
-// naming the missing connector; never a silent fallback, never a fake
-// success. An explicitly declared unknown connector is a usage error.
+// -provider names a registered connector (stub, echo, commands, or the
+// default jai_inference), over env PIP_PROVIDER, over the default
+// "jai_inference". The default connector resolves to jai-inference's
+// omlx-client transport (`chat --envelope`); when omlx-client is
+// unavailable the run fails honestly with exit 2 naming the missing
+// transport — never a silent fallback, never a fake success. An explicitly
+// declared unknown connector is a usage error.
 //
 // The production wiring (-resolver faust, the default) resolves the repo's
 // contract through the jai_faust binary and executes every command line
@@ -25,8 +26,8 @@
 //	1  usage error — missing or invalid flags, or a declared connector
 //	   that is not registered
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
-//	   execution), a declared connector with no registered transport (the
-//	   default case), or the loop itself failed
+//	   execution), an unavailable transport (e.g. omlx-client missing for
+//	   the default jai_inference connector), or the loop itself failed
 package main
 
 import (
@@ -59,15 +60,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
 		fmt.Fprintln(stderr, "jai_inference); the loop speaks only the provider interface. The default")
-		fmt.Fprintln(stderr, "connector has no registered transport yet (jai_inference does not exist")
-		fmt.Fprintln(stderr, "yet), so an undeclared run fails with a loop failure naming it.")
+		fmt.Fprintln(stderr, "connector resolves to jai-inference's omlx-client transport; when")
+		fmt.Fprintln(stderr, "omlx-client is unavailable the run fails honestly with exit 2.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
 		fmt.Fprintln(stderr, "  1  usage error (including an unknown declared connector)")
-		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny or a missing connector transport)")
+		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny or an unavailable transport)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

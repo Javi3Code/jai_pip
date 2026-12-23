@@ -11,6 +11,7 @@ import (
 
 const fixtureRepo = "../../internal/agent/testdata/fixture-repo"
 const fakeScriptRel = "../../internal/faust/testdata/fake_faust.sh"
+const fakeOmlxScriptRel = "../../internal/provider/testdata/fake_omlx_client.sh"
 
 func TestRunSuccess(t *testing.T) {
 	var out, errBuf bytes.Buffer
@@ -125,14 +126,63 @@ func TestRunFaustResolverEndToEnd(t *testing.T) {
 	}
 }
 
-// TestRunDefaultConnectorMissingTransportUnderFaust pins the S2 honesty
-// rule on the faust wiring: with nothing declared, the default connector
-// name jai_inference has no registered transport (the jai_inference
-// repository does not exist yet — feature doc Log L6), so the CLI fails
-// with a loop failure naming the missing connector. Never a silent
+// fakeOmlxClientOnPath installs the fake omlx-client binary (same pattern
+// as fake_faust.sh) as `omlx-client` at the front of PATH and prepares its
+// chat response. The real omlx-client may exist on the host PATH, so the
+// fake directory is prepended (it wins) and the rest of PATH stays intact
+// for the shell utilities the fake scripts need.
+func fakeOmlxClientOnPath(t *testing.T, chatOut string, chatExit int, chatErr string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("FAKE_OMLX_DIR", dir)
+	src, err := filepath.Abs(fakeOmlxScriptRel)
+	if err != nil {
+		t.Fatalf("resolve fake omlx-client script: %v", err)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read fake omlx-client script: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "omlx-client"), data, 0o755); err != nil {
+		t.Fatalf("write fake omlx-client: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	set(t, dir, "chat", chatOut, chatExit)
+	if chatErr != "" {
+		if err := os.WriteFile(filepath.Join(dir, "chat.err"), []byte(chatErr), 0o644); err != nil {
+			t.Fatalf("write chat.err: %v", err)
+		}
+	}
+}
+
+// TestRunDefaultConnectorMissingOmlxClient pins the S3 honesty rule: with
+// nothing declared, the default connector name jai_inference resolves to
+// the jai-inference omlx-client transport; when omlx-client is missing the
+// run fails with exit 2 naming the missing transport. Never a silent
 // fallback to another provider, never a fake success.
-func TestRunDefaultConnectorMissingTransportUnderFaust(t *testing.T) {
+func TestRunDefaultConnectorMissingOmlxClient(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PATH", t.TempDir()) // hermetic: no omlx-client anywhere
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (loop failure; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "omlx-client") {
+		t.Errorf("stderr does not name the missing transport:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on loop failure: %q", out.String())
+	}
+}
+
+// TestRunDefaultConnectorOmlxClientUnavailableUnderFaust pins the same
+// honesty rule on the production (faust) wiring for an unavailable
+// endpoint: a failing omlx-client fails the run with exit 2 naming the
+// transport and carrying the tool's stderr.
+func TestRunDefaultConnectorOmlxClientUnavailableUnderFaust(t *testing.T) {
 	bin := fakeFaust(t)
+	fakeOmlxClientOnPath(t, "{}", 1, "connection refused")
 	t.Setenv("PIP_PROVIDER", "")
 	var out, errBuf bytes.Buffer
 	// No -resolver flag: the faust wiring is the production default.
@@ -140,8 +190,11 @@ func TestRunDefaultConnectorMissingTransportUnderFaust(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2 (loop failure; stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "jai_inference") {
-		t.Errorf("stderr does not name the missing connector:\n%s", errBuf.String())
+	if !strings.Contains(errBuf.String(), "omlx-client") {
+		t.Errorf("stderr does not name the transport:\n%s", errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "connection refused") {
+		t.Errorf("stderr does not carry the tool stderr:\n%s", errBuf.String())
 	}
 	if out.Len() != 0 {
 		t.Errorf("stdout not empty on loop failure: %q", out.String())
@@ -271,23 +324,24 @@ func TestRunDeclaredConnectorSwapChangesProvider(t *testing.T) {
 	}
 }
 
-// TestRunDefaultConnectorMissingTransport pins the S2 honesty rule: with
-// nothing declared, the default connector name jai_inference has no
-// registered transport, so the CLI fails with a loop failure (exit 2)
-// naming the missing connector — never a silent fallback, never a fake
-// success.
-func TestRunDefaultConnectorMissingTransport(t *testing.T) {
+// TestRunDefaultConnectorUsesJaiInferenceTransport pins the new honest
+// behavior of the default declared run: with nothing declared, the default
+// connector name jai_inference resolves to the jai-inference omlx-client
+// transport, so the default run completes through the fake omlx-client and
+// the report names the provider (feature odd/tasks/pip-jai-inference.md T1).
+func TestRunDefaultConnectorUsesJaiInferenceTransport(t *testing.T) {
+	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
 	t.Setenv("PIP_PROVIDER", "")
 	var out, errBuf bytes.Buffer
 	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
-	if code != 2 {
-		t.Fatalf("exit code = %d, want 2 (loop failure; stderr: %s)", code, errBuf.String())
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "jai_inference") {
-		t.Errorf("stderr does not name the missing connector:\n%s", errBuf.String())
+	if !strings.Contains(out.String(), "provider: jai_inference") {
+		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
 	}
-	if out.Len() != 0 {
-		t.Errorf("stdout not empty on loop failure: %q", out.String())
+	if !strings.Contains(out.String(), "do the thing") {
+		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
 	}
 }
 
