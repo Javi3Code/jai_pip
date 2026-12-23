@@ -9,6 +9,7 @@ import {
   shellReducer,
   type ShellState,
 } from './shell.ts';
+import { createDeliveryGuard } from '../stt/capture.ts';
 
 /** Helper: apply a sequence of actions and return the final state. */
 function apply(state: ShellState, ...actions: Parameters<typeof shellReducer>[1][]): ShellState {
@@ -207,6 +208,30 @@ test('closing the shell after an STT failure returns to rest', () => {
     exitCode: 2,
   });
   assert.deepEqual(apply(failed, { type: 'close' }), initialShellState);
+});
+
+test('closing during an in-flight STT delivery ignores the late result: the shell stays closed at rest', () => {
+  // A capture chain is in flight: the delivery stamped its token.
+  const guard = createDeliveryGuard();
+  const token = guard.start();
+  assert.equal(guard.isCurrent(token), true);
+
+  // The user closes the shell while the delivery is in flight: the close
+  // invalidates the in-flight delivery (R3-001).
+  const open = apply(initialShellState, { type: 'open' }, { type: 'draft', text: 'hi' });
+  const closed = apply(open, { type: 'close' });
+  assert.deepEqual(closed, initialShellState);
+  guard.invalidate();
+
+  // The late success/failure resolves after close and is ignored — the App
+  // never dispatches sttDelivered/sttFailed, so the shell stays closed.
+  assert.equal(guard.isCurrent(token), false, 'a late result must not be dispatched');
+  assert.deepEqual(closed, initialShellState, 'the shell must stay closed at rest');
+
+  // A new capture starts a fresh delivery; the old token stays stale.
+  const next = guard.start();
+  assert.equal(guard.isCurrent(next), true);
+  assert.equal(guard.isCurrent(token), false);
 });
 
 test('reopening after a completed run starts fresh', () => {

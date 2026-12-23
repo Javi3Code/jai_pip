@@ -39,6 +39,39 @@ export const initialCaptureState: CaptureState = {
   error: null,
 };
 
+/**
+ * In-flight delivery guard (PIP-08 T1, review R3-001): the App stamps a
+ * token when a capture chain starts and compares it before dispatching
+ * sttDelivered/sttFailed, so a result resolving after the shell was closed
+ * (or after a new capture started) is ignored instead of re-opening the
+ * shell the user just closed. Pure and DOM-free so the invariant is
+ * testable in isolation.
+ */
+export interface DeliveryGuard {
+  /** Stamp a new in-flight delivery; returns the token to compare later. */
+  start(): number;
+  /** True while the token is still the in-flight delivery. */
+  isCurrent(token: number): boolean;
+  /** Invalidate any in-flight delivery (shell close, return to rest). */
+  invalidate(): void;
+}
+
+/** Create a fresh delivery guard. */
+export function createDeliveryGuard(): DeliveryGuard {
+  let generation = 0;
+  return {
+    start() {
+      return ++generation;
+    },
+    isCurrent(token: number) {
+      return token === generation;
+    },
+    invalidate() {
+      generation++;
+    },
+  };
+}
+
 /** Actions the pill press and the adapters can dispatch. */
 export type CaptureAction =
   /**

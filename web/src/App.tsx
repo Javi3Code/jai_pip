@@ -5,7 +5,7 @@ import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
 import { submitPrompt } from './prompt/submit.ts';
-import { captureReducer, initialCaptureState } from './stt/capture.ts';
+import { captureReducer, createDeliveryGuard, initialCaptureState } from './stt/capture.ts';
 import { deliverWav } from './stt/client.ts';
 import { startMicCapture, type MicSession } from './stt/mic.ts';
 import { encodeWav } from './stt/wav.ts';
@@ -32,6 +32,9 @@ export default function App() {
   const captureRef = useRef(capture);
   captureRef.current = capture;
   const micRef = useRef<MicSession | null>(null);
+  // In-flight delivery guard (R3-001): a result resolving after the shell
+  // was closed (or after a new capture started) is ignored, never a reopen.
+  const deliveryRef = useRef(createDeliveryGuard());
 
   const submit = useCallback(() => {
     const s = stateRef.current;
@@ -60,6 +63,7 @@ export default function App() {
 
     // Pressing the pill again from `error` returns to rest (S4).
     if (s.status === 'error') {
+      deliveryRef.current.invalidate();
       dispatchCapture({ type: 'reset' });
       dispatch({ type: 'close' });
       return;
@@ -67,12 +71,16 @@ export default function App() {
 
     // First press: start the mic capture.
     if (s.status === 'idle') {
+      const delivery = deliveryRef.current.start();
       dispatchCapture({ type: 'press' }); // -> listening
       startMicCapture()
         .then((session) => {
-          micRef.current = session;
+          if (deliveryRef.current.isCurrent(delivery)) {
+            micRef.current = session;
+          }
         })
         .catch((err: unknown) => {
+          if (!deliveryRef.current.isCurrent(delivery)) return;
           const detail = err instanceof Error ? err.message : String(err);
           failCapture('mic', `microphone unavailable: ${detail}`);
         });
@@ -87,13 +95,16 @@ export default function App() {
         return;
       }
       micRef.current = null;
+      const delivery = deliveryRef.current.start();
       dispatchCapture({ type: 'press' }); // -> capturing
       void session
         .stop()
         .then((samples) => {
+          if (!deliveryRef.current.isCurrent(delivery)) return;
           const wav = encodeWav(samples, session.sampleRate);
           dispatchCapture({ type: 'deliver' }); // -> delivering
           void deliverWav(wav).then((result) => {
+            if (!deliveryRef.current.isCurrent(delivery)) return;
             if (result.ok) {
               dispatchCapture({ type: 'success' });
               // The transcript lands in the shell draft; an empty transcript
@@ -105,6 +116,7 @@ export default function App() {
           });
         })
         .catch((err: unknown) => {
+          if (!deliveryRef.current.isCurrent(delivery)) return;
           const detail = err instanceof Error ? err.message : String(err);
           failCapture('mic', `microphone capture failed: ${detail}`);
         });
@@ -113,6 +125,9 @@ export default function App() {
 
   /** Closing the shell returns to rest (S4): cancel any live capture. */
   const handleClose = useCallback(() => {
+    // Invalidate any in-flight STT delivery so a late result cannot re-open
+    // the shell the user just closed (R3-001).
+    deliveryRef.current.invalidate();
     dispatch({ type: 'close' });
     if (captureRef.current.status !== 'idle') {
       void micRef.current?.stop();
