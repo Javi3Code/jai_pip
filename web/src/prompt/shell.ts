@@ -56,7 +56,18 @@ export type ShellAction =
   /** Server answered `{"ok": true, "response": ..., "exitCode": 0}`. */
   | { type: 'submitSuccess'; response: string; exitCode: number }
   /** Server answered `{"ok": false, "error": ..., "exitCode": n}`. */
-  | { type: 'submitFailure'; error: string; exitCode: number };
+  | { type: 'submitFailure'; error: string; exitCode: number }
+  /**
+   * STT delivered a transcript (PIP-08 T1): open the shell with the
+   * transcript as the draft. An empty transcript still opens the shell with
+   * an empty draft — the bridge stays honest, the shell decides meaning.
+   */
+  | { type: 'sttDelivered'; text: string }
+  /**
+   * STT capture failed (PIP-08 T1, S4): open the shell with the honest
+   * error message naming the failing component; never fake text.
+   */
+  | { type: 'sttFailed'; error: string; exitCode: number };
 
 /** True when the draft can actually be submitted (open + non-blank). */
 export function canSubmit(state: ShellState): boolean {
@@ -90,5 +101,16 @@ export function shellReducer(state: ShellState, action: ShellAction): ShellState
       return state.status === 'submitting'
         ? { ...state, status: 'error', response: null, error: action.error, exitCode: action.exitCode }
         : state;
+    case 'sttDelivered':
+      // Always opens fresh with the transcript as the draft, even when empty.
+      return { ...initialShellState, open: true, draft: action.text };
+    case 'sttFailed':
+      return {
+        ...initialShellState,
+        open: true,
+        status: 'error',
+        error: action.error,
+        exitCode: action.exitCode,
+      };
   }
 }

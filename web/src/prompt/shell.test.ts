@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  canSubmit,
   initialShellState,
   shellReducer,
   type ShellState,
@@ -149,6 +150,63 @@ test('closing mid-flight discards the lifecycle; a late result is ignored', () =
     apply(closed, { type: 'submitSuccess', response: 'late', exitCode: 0 }),
     initialShellState,
   );
+});
+
+test('sttDelivered opens the shell with the transcript as the draft', () => {
+  const delivered = apply(initialShellState, { type: 'sttDelivered', text: 'open the loop' });
+  assert.equal(delivered.open, true);
+  assert.equal(delivered.draft, 'open the loop');
+  assert.equal(delivered.status, 'idle');
+  assert.equal(delivered.response, null);
+  assert.equal(delivered.error, null);
+});
+
+test('an empty transcript still opens the shell with an empty draft', () => {
+  // The bridge stays honest: an empty capture is a success; the shell decides
+  // what an empty capture means (PIP-08 API contract).
+  const delivered = apply(initialShellState, { type: 'sttDelivered', text: '' });
+  assert.equal(delivered.open, true);
+  assert.equal(delivered.draft, '');
+  assert.equal(delivered.status, 'idle');
+  // An empty draft is never submittable.
+  assert.equal(canSubmit(delivered), false);
+});
+
+test('sttDelivered resets a previous lifecycle and replaces the draft', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'old' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'old response', exitCode: 0 },
+  );
+  const delivered = apply(done, { type: 'sttDelivered', text: 'new capture' });
+  assert.equal(delivered.open, true);
+  assert.equal(delivered.draft, 'new capture');
+  assert.equal(delivered.status, 'idle');
+  assert.equal(delivered.response, null);
+});
+
+test('sttFailed opens the shell with the honest error message', () => {
+  const failed = apply(initialShellState, {
+    type: 'sttFailed',
+    error: 'stt upstream failure: connection refused',
+    exitCode: 2,
+  });
+  assert.equal(failed.open, true);
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.error, 'stt upstream failure: connection refused');
+  assert.equal(failed.exitCode, 2);
+  assert.equal(failed.draft, '');
+});
+
+test('closing the shell after an STT failure returns to rest', () => {
+  const failed = apply(initialShellState, {
+    type: 'sttFailed',
+    error: 'mic denied',
+    exitCode: 2,
+  });
+  assert.deepEqual(apply(failed, { type: 'close' }), initialShellState);
 });
 
 test('reopening after a completed run starts fresh', () => {

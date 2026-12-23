@@ -5,6 +5,10 @@ import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
 import { submitPrompt } from './prompt/submit.ts';
+import { captureReducer, initialCaptureState } from './stt/capture.ts';
+import { deliverWav } from './stt/client.ts';
+import { startMicCapture, type MicSession } from './stt/mic.ts';
+import { encodeWav } from './stt/wav.ts';
 
 /**
  * The whole UI is the ball and its gadgets: a full-viewport canvas with the
@@ -12,11 +16,22 @@ import { submitPrompt } from './prompt/submit.ts';
  * is part of the mascot's surface (the shell, PIP-07 S2/S4): pressing an eye
  * opens the mouth wide and the glassy bar takes the text; it submits to the
  * same-origin `POST /api/prompt` and renders the honest result.
+ *
+ * The STT gadget (PIP-08 T1, S1/S2/S4) is the HUD callout pill at the upper
+ * right — the only STT affordance on the surface. Press starts a capture
+ * (listening), press again stops it (capturing → delivering); the wav is
+ * POSTed to same-origin `POST /api/stt` and the transcript lands in the
+ * prompt shell draft. Any failure lands the mascot in `error` with a message
+ * naming the failing component — never fake text, never a silent fallback.
  */
 export default function App() {
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
+  const [capture, dispatchCapture] = useReducer(captureReducer, initialCaptureState);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const captureRef = useRef(capture);
+  captureRef.current = capture;
+  const micRef = useRef<MicSession | null>(null);
 
   const submit = useCallback(() => {
     const s = stateRef.current;
@@ -31,6 +46,90 @@ export default function App() {
     });
   }, []);
 
+  /** Honest failure: mascot `error` + the shell carries the message (S4). */
+  const failCapture = useCallback(
+    (component: 'mic' | 'stt', message: string, exitCode = 2) => {
+      dispatchCapture({ type: 'failure', component, message });
+      dispatch({ type: 'sttFailed', error: message, exitCode });
+    },
+    [],
+  );
+
+  const handleSttPress = useCallback(() => {
+    const s = captureRef.current;
+
+    // Pressing the pill again from `error` returns to rest (S4).
+    if (s.status === 'error') {
+      dispatchCapture({ type: 'reset' });
+      dispatch({ type: 'close' });
+      return;
+    }
+
+    // First press: start the mic capture.
+    if (s.status === 'idle') {
+      dispatchCapture({ type: 'press' }); // -> listening
+      startMicCapture()
+        .then((session) => {
+          micRef.current = session;
+        })
+        .catch((err: unknown) => {
+          const detail = err instanceof Error ? err.message : String(err);
+          failCapture('mic', `microphone unavailable: ${detail}`);
+        });
+      return;
+    }
+
+    // Second press: stop the mic, encode, deliver.
+    if (s.status === 'listening') {
+      const session = micRef.current;
+      if (!session) {
+        failCapture('mic', 'microphone session was lost before the capture stopped');
+        return;
+      }
+      micRef.current = null;
+      dispatchCapture({ type: 'press' }); // -> capturing
+      void session
+        .stop()
+        .then((samples) => {
+          const wav = encodeWav(samples, session.sampleRate);
+          dispatchCapture({ type: 'deliver' }); // -> delivering
+          void deliverWav(wav).then((result) => {
+            if (result.ok) {
+              dispatchCapture({ type: 'success' });
+              // The transcript lands in the shell draft; an empty transcript
+              // still opens the shell (the bridge stays honest).
+              dispatch({ type: 'sttDelivered', text: result.text });
+            } else {
+              failCapture('stt', result.error, result.exitCode);
+            }
+          });
+        })
+        .catch((err: unknown) => {
+          const detail = err instanceof Error ? err.message : String(err);
+          failCapture('mic', `microphone capture failed: ${detail}`);
+        });
+    }
+  }, [failCapture]);
+
+  /** Closing the shell returns to rest (S4): cancel any live capture. */
+  const handleClose = useCallback(() => {
+    dispatch({ type: 'close' });
+    if (captureRef.current.status !== 'idle') {
+      void micRef.current?.stop();
+      micRef.current = null;
+      dispatchCapture({ type: 'reset' });
+    }
+  }, []);
+
+  const pillClass = [
+    'stt-pill',
+    capture.status === 'listening' ? 'stt-pill-listening' : '',
+    capture.status === 'capturing' || capture.status === 'delivering' ? 'stt-pill-busy' : '',
+    capture.status === 'error' ? 'stt-pill-error' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
     <div className="stage">
       <Canvas
@@ -42,9 +141,47 @@ export default function App() {
         <Stage />
         <Mascot
           mouthOpen={state.open}
+          error={capture.status === 'error'}
           onEyePress={() => dispatch({ type: 'toggle' })}
         />
       </Canvas>
+
+      {/* STT HUD callout pill (PIP-08, design/pip-mascot.md): floating glassy
+          dark rounded pill with a light blue border at the upper right — 5-bar
+          cyan waveform icon, "STT" label, cyan status dot — connected to the
+          right ear cup by a thin curved cyan leader line. It is the only STT
+          affordance on the surface (S2). */}
+      <svg
+        className="stt-leader"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <path
+          d="M 87 12 C 78 20, 74 38, 67 57"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      <button
+        type="button"
+        className={pillClass}
+        aria-label="STT capture"
+        aria-pressed={capture.status === 'listening'}
+        onClick={handleSttPress}
+      >
+        <span className="stt-wave" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+          <span />
+          <span />
+        </span>
+        <span className="stt-label">STT</span>
+        <span className="stt-dot" aria-hidden="true" />
+      </button>
 
       {state.open && (
         <div className="prompt-shell">
@@ -73,7 +210,7 @@ export default function App() {
               className="prompt-close"
               type="button"
               aria-label="close prompt shell"
-              onClick={() => dispatch({ type: 'close' })}
+              onClick={handleClose}
             >
               ×
             </button>

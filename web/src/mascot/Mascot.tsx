@@ -95,6 +95,14 @@ const glowMaterialProps = {
   toneMapped: false,
 } as const;
 
+/**
+ * Warning accent for the mascot `error` state (design/pip-mascot.md, state
+ * table): the cyan accents — eye glow, visor rim, mic bar, HUD dot — shift
+ * to a warning amber/red. The contract palette lives in ./contract.ts (PIP-06,
+ * untouched), so the warning colour is local to the error rendering.
+ */
+const WARNING_AMBER = '#ffb020';
+
 export interface MascotProps {
   /**
    * Called when an eye pill is pressed (a click, not a drag) — the prompt
@@ -104,9 +112,16 @@ export interface MascotProps {
   onEyePress?: () => void;
   /** When true the mouth opens wide for the prompt shell (S2). */
   mouthOpen?: boolean;
+  /**
+   * When true the mascot is in the `error` state (PIP-08 T1, S4): the cyan
+   * accents shift to warning amber and a warning glyph appears in the visor.
+   * Recovery is an interaction with the mascot (visor press / pill press),
+   * not a control on the error state itself.
+   */
+  error?: boolean;
 }
 
-export function Mascot({ onEyePress, mouthOpen = false }: MascotProps = {}) {
+export function Mascot({ onEyePress, mouthOpen = false, error = false }: MascotProps = {}) {
   const visorGeo = useMemo(
     () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 0.09, 1.015),
     [],
@@ -143,6 +158,9 @@ export function Mascot({ onEyePress, mouthOpen = false }: MascotProps = {}) {
   const eyeLeftPos = onSphere(EYE_SHELL, EYE_THETA, Math.PI / 2 - EYE_PHI_OFFSET);
   const eyeRightPos = onSphere(EYE_SHELL, EYE_THETA, Math.PI / 2 + EYE_PHI_OFFSET);
   const mouthPos = onSphere(1.03, 1.78, Math.PI / 2);
+
+  // Error state: cyan accents shift to warning amber (S4).
+  const accent = error ? WARNING_AMBER : PALETTE.cyanGlow;
 
   // --- Physics wiring (PIP-06 T2): the pure simulation in ./physics.ts is
   // stepped every frame and its state applied to the scene here. ---
@@ -244,8 +262,8 @@ export function Mascot({ onEyePress, mouthOpen = false }: MascotProps = {}) {
       {/* visor — dark glossy faceplate with a thin cyan rim light along its edge */}
       <mesh geometry={visorRimGeo}>
         <meshStandardMaterial
-          color={PALETTE.cyanGlow}
-          emissive={PALETTE.cyanGlow}
+          color={accent}
+          emissive={accent}
           {...glowMaterialProps}
         />
       </mesh>
@@ -280,8 +298,8 @@ export function Mascot({ onEyePress, mouthOpen = false }: MascotProps = {}) {
           <mesh rotation-z={side * 0.12}>
             <capsuleGeometry args={[EYE_RADIUS, EYE_LENGTH, 8, 20]} />
             <meshStandardMaterial
-              color={PALETTE.cyanGlow}
-              emissive={PALETTE.cyanGlow}
+              color={accent}
+              emissive={accent}
               {...glowMaterialProps}
             />
           </mesh>
@@ -348,11 +366,33 @@ export function Mascot({ onEyePress, mouthOpen = false }: MascotProps = {}) {
       <mesh position={[0.5, -0.63, 0.9]}>
         <boxGeometry args={[0.02, 0.13, 0.016]} />
         <meshStandardMaterial
-          color={PALETTE.cyanGlow}
-          emissive={PALETTE.cyanGlow}
+          color={accent}
+          emissive={accent}
           {...glowMaterialProps}
         />
       </mesh>
+
+      {/* warning glyph — a small amber "!" on the visor, only in `error` */}
+      {error && (
+        <group position={[0, 0.24, 1.09]}>
+          <mesh>
+            <boxGeometry args={[0.05, 0.17, 0.02]} />
+            <meshStandardMaterial
+              color={WARNING_AMBER}
+              emissive={WARNING_AMBER}
+              {...glowMaterialProps}
+            />
+          </mesh>
+          <mesh position={[0, -0.14, 0]}>
+            <boxGeometry args={[0.05, 0.05, 0.02]} />
+            <meshStandardMaterial
+              color={WARNING_AMBER}
+              emissive={WARNING_AMBER}
+              {...glowMaterialProps}
+            />
+          </mesh>
+        </group>
+      )}
 
       {/* feet — two small dark hemispherical feet, angled outward like little shoes */}
       {([-1, 1] as const).map((side) => (

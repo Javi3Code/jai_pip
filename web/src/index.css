@@ -126,3 +126,135 @@ body {
 .prompt-error {
   color: #ffb9cd;
 }
+
+/* STT HUD callout pill (PIP-08 T1, design/pip-mascot.md): a floating glassy
+ * dark rounded pill with a light blue border at the upper right — cyan 5-bar
+ * waveform icon, "STT" label in light sans-serif, small cyan status dot —
+ * joined to the right ear cup by a thin curved cyan leader line. It is the
+ * STT affordance; no other chrome (S2 surface rule). */
+.stt-pill {
+  position: fixed;
+  top: 2rem;
+  right: 2.2rem;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.95rem;
+  border-radius: 999px;
+  border: 1px solid rgba(159, 199, 255, 0.55); /* light blue border */
+  background: rgba(11, 14, 20, 0.55); /* glassy dark */
+  box-shadow:
+    0 0 18px rgba(63, 217, 255, 0.18),
+    inset 0 0 10px rgba(63, 217, 255, 0.06);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  cursor: pointer;
+}
+
+.stt-pill:hover {
+  border-color: rgba(159, 199, 255, 0.85);
+  box-shadow:
+    0 0 24px rgba(63, 217, 255, 0.3),
+    inset 0 0 12px rgba(63, 217, 255, 0.1);
+}
+
+/* Waveform icon: exactly five cyan bars. */
+.stt-wave {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+
+.stt-wave > span {
+  width: 2px;
+  border-radius: 1px;
+  background: #3fd9ff;
+  box-shadow: 0 0 6px rgba(63, 217, 255, 0.7);
+}
+
+.stt-wave > span:nth-child(1) { height: 6px; }
+.stt-wave > span:nth-child(2) { height: 10px; }
+.stt-wave > span:nth-child(3) { height: 14px; }
+.stt-wave > span:nth-child(4) { height: 10px; }
+.stt-wave > span:nth-child(5) { height: 6px; }
+
+/* "STT" label in light sans-serif. */
+.stt-label {
+  font-family: inherit;
+  font-weight: 300;
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  color: rgba(245, 248, 252, 0.92);
+}
+
+/* Small cyan status dot: steady at rest, pulsing while listening. */
+.stt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3fd9ff;
+  box-shadow: 0 0 8px rgba(63, 217, 255, 0.8);
+}
+
+/* Thin curved cyan leader line to the right ear cup (SVG, fixed overlay). */
+.stt-leader {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  color: #3fd9ff;
+  opacity: 0.75;
+}
+
+/* Listening: waveform bars animate, status dot pulses (state table). */
+@keyframes stt-bar-pulse {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.stt-pill-listening .stt-wave > span {
+  animation: stt-bar-pulse 0.9s ease-in-out infinite;
+}
+
+.stt-pill-listening .stt-wave > span:nth-child(2) { animation-delay: 0.12s; }
+.stt-pill-listening .stt-wave > span:nth-child(3) { animation-delay: 0.24s; }
+.stt-pill-listening .stt-wave > span:nth-child(4) { animation-delay: 0.36s; }
+.stt-pill-listening .stt-wave > span:nth-child(5) { animation-delay: 0.48s; }
+
+@keyframes stt-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.stt-pill-listening .stt-dot {
+  animation: stt-dot-pulse 1s ease-in-out infinite;
+}
+
+/* Capturing/delivering: dot steady and bright, bars held high. */
+.stt-pill-busy .stt-wave > span {
+  transform: scaleY(0.8);
+}
+
+.stt-pill-busy .stt-dot {
+  box-shadow: 0 0 12px rgba(63, 217, 255, 1);
+}
+
+/* Error: the HUD dot (and the pill border) shift to warning amber — the
+ * mascot's cyan accents do the same in the scene (S4). */
+.stt-pill-error {
+  border-color: rgba(255, 176, 32, 0.6);
+}
+
+.stt-pill-error .stt-dot {
+  background: #ffb020;
+  box-shadow: 0 0 8px rgba(255, 176, 32, 0.8);
+}
+
+.stt-pill-error .stt-wave > span {
+  background: #ffb020;
+  box-shadow: 0 0 6px rgba(255, 176, 32, 0.7);
+}
