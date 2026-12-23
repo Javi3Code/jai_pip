@@ -10,6 +10,7 @@ import { deliverWav } from './stt/client.ts';
 import { startMicCapture, type MicSession } from './stt/mic.ts';
 import { encodeWav } from './stt/wav.ts';
 import { requestSpeech } from './tts/client.ts';
+import { createUtteranceGuard } from './tts/guard.ts';
 import { playWav, type WavPlayback } from './tts/player.ts';
 import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
 
@@ -50,8 +51,9 @@ export default function App() {
   const [tts, dispatchTts] = useReducer(speakingReducer, initialSpeakingState);
   const ttsRef = useRef(tts);
   ttsRef.current = tts;
-  // The live utterance, so a toggle off or a new response stops the audio.
-  const playbackRef = useRef<WavPlayback | null>(null);
+  // Live-utterance guard (R4-001): a new utterance or a toggle off stops all
+  // live handles; an orphan can never touch the current one.
+  const guardRef = useRef(createUtteranceGuard());
 
   /**
    * Speak a response (PIP-09 T1, S1/S4): POST the text to /api/tts, play the
@@ -60,9 +62,9 @@ export default function App() {
    * silently — never a fake success, never a gate on the text.
    */
   const speak = useCallback(async (text: string) => {
-    // A new utterance stops the previous one.
-    playbackRef.current?.stop();
-    playbackRef.current = null;
+    // A new utterance stops ALL live handles and invalidates the previous
+    // generation before any await (R4-001).
+    const token = guardRef.current.begin();
 
     const result = await requestSpeech(text);
     if (!result.ok) {
@@ -75,7 +77,9 @@ export default function App() {
     let handle: WavPlayback;
     try {
       handle = await playWav(result.wav, () => {
-        playbackRef.current = null;
+        // An orphaned utterance (stale token) never ends the current one.
+        if (!guardRef.current.isCurrent(token)) return;
+        guardRef.current.release(token);
         dispatchTts({ type: 'endSpeaking' });
       });
     } catch (err) {
@@ -83,7 +87,11 @@ export default function App() {
       dispatch({ type: 'ttsFailed', error: detail });
       return;
     }
-    playbackRef.current = handle;
+    // A stale token never adopts: the late handle is stopped here.
+    if (!guardRef.current.adopt(token, handle)) {
+      handle.stop();
+      return;
+    }
     if (ttsRef.current.mode !== 'on') {
       handle.stop();
       return;
@@ -206,10 +214,8 @@ export default function App() {
    * next response renders silently.
    */
   const handleTtsToggle = useCallback(() => {
-    if (ttsRef.current.phase === 'speaking') {
-      playbackRef.current?.stop();
-      playbackRef.current = null;
-    }
+    // Stop all live handles and invalidate the generation (R4-001).
+    guardRef.current.stopAll();
     dispatchTts({ type: 'toggleMode' });
   }, []);
 
