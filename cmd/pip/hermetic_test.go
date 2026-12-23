@@ -341,6 +341,21 @@ func TestPackagedBinaryScrubbedEnvReadsNoHiddenState(t *testing.T) {
 	}
 }
 
+// TestPackageScriptRelativeOutputPath pins R3/R4: a relative <output-path> resolves against the caller's cwd, not the repo root.
+func TestPackageScriptRelativeOutputPath(t *testing.T) {
+	script, _ := filepath.Abs(packageScriptRel)
+	cwd, rel := t.TempDir(), "sub/pip"
+	for i, wantErr := range []bool{false, true} {
+		cmd := &exec.Cmd{Path: "/bin/sh", Args: []string{"sh", script, rel}, Dir: cwd}
+		if err := cmd.Run(); (err != nil) != wantErr {
+			t.Fatalf("run %d: err = %v, wantErr = %v", i, err, wantErr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cwd, rel)); err != nil {
+		t.Fatalf("artifact not at the requested relative path: %v", err)
+	}
+}
+
 // TestPackageScriptRefusesOverwriteWithoutForce pins the packaging
 // script's overwrite guard: an existing artifact is refused (non-zero
 // exit) unless --force is given.
