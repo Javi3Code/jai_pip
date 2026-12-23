@@ -14,7 +14,7 @@ const fakeScriptRel = "../../internal/faust/testdata/fake_faust.sh"
 
 func TestRunSuccess(t *testing.T) {
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -50,7 +50,7 @@ func TestRunUsageErrorOnMissingPrompt(t *testing.T) {
 
 func TestRunLoopFailureOnMissingRepo(t *testing.T) {
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", "../testdata/does-not-exist", "-resolver", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", "../testdata/does-not-exist", "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
 	if code != 2 {
 		t.Errorf("exit code = %d, want 2", code)
 	}
@@ -63,12 +63,12 @@ func TestRunLoopFailureOnMissingRepo(t *testing.T) {
 // same input must produce byte-identical stdout.
 func TestRunDeterministicStdout(t *testing.T) {
 	var out1, err1 bytes.Buffer
-	code1 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub"}, &out1, &err1)
+	code1 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out1, &err1)
 	if code1 != 0 {
 		t.Fatalf("first run exit code = %d, want 0 (stderr: %s)", code1, err1.String())
 	}
 	var out2, err2 bytes.Buffer
-	code2 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub"}, &out2, &err2)
+	code2 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out2, &err2)
 	if code2 != 0 {
 		t.Fatalf("second run exit code = %d, want 0 (stderr: %s)", code2, err2.String())
 	}
@@ -113,7 +113,7 @@ func set(t *testing.T, dir, cmd, stdout string, exit int) {
 func TestRunFaustResolverEndToEnd(t *testing.T) {
 	bin := fakeFaust(t)
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", bin}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", bin, "-provider", "commands"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -125,16 +125,26 @@ func TestRunFaustResolverEndToEnd(t *testing.T) {
 	}
 }
 
-func TestRunFaustResolverIsDefault(t *testing.T) {
+// TestRunDefaultConnectorMissingTransportUnderFaust pins the S2 honesty
+// rule on the faust wiring: with nothing declared, the default connector
+// name jai_inference has no registered transport (the jai_inference
+// repository does not exist yet — feature doc Log L6), so the CLI fails
+// with a loop failure naming the missing connector. Never a silent
+// fallback to another provider, never a fake success.
+func TestRunDefaultConnectorMissingTransportUnderFaust(t *testing.T) {
 	bin := fakeFaust(t)
+	t.Setenv("PIP_PROVIDER", "")
 	var out, errBuf bytes.Buffer
 	// No -resolver flag: the faust wiring is the production default.
 	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", bin}, &out, &errBuf)
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (loop failure; stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "PIP report") {
-		t.Errorf("stdout does not contain the report:\n%s", out.String())
+	if !strings.Contains(errBuf.String(), "jai_inference") {
+		t.Errorf("stderr does not name the missing connector:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on loop failure: %q", out.String())
 	}
 }
 
@@ -142,7 +152,7 @@ func TestRunFaustBinEnvVar(t *testing.T) {
 	bin := fakeFaust(t)
 	t.Setenv("PIP_FAUST_BIN", bin)
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", fixtureRepo}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-provider", "commands"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -165,7 +175,7 @@ func TestRunGuardDenyBlocksCommand(t *testing.T) {
 
 	repo := t.TempDir()
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", abs}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", abs, "-provider", "commands"}, &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2 (loop failure on deny; stderr: %s)", code, errBuf.String())
 	}
@@ -180,7 +190,7 @@ func TestRunGuardDenyBlocksCommand(t *testing.T) {
 func TestRunFaustResolverMissingBinary(t *testing.T) {
 	t.Setenv("FAKE_FAUST_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", filepath.Join(t.TempDir(), "no-such-jai_faust")}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", filepath.Join(t.TempDir(), "no-such-jai_faust"), "-provider", "commands"}, &out, &errBuf)
 	if code != 2 {
 		t.Errorf("exit code = %d, want 2 (loop failure)", code)
 	}
@@ -197,5 +207,117 @@ func TestRunInvalidResolverValue(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "resolver") {
 		t.Errorf("stderr does not mention the resolver flag:\n%s", errBuf.String())
+	}
+}
+
+// ---- declared provider connector (T3, S2) -----------------------------------
+
+// TestRunDeclaredConnectorSwapChangesProvider proves the S2 exit criterion
+// at the CLI level: declaring connector A vs connector B changes the
+// provider in the report with NO code change in the loop — the same loop
+// code runs both times; only the declared connector differs.
+func TestRunDeclaredConnectorSwapChangesProvider(t *testing.T) {
+	var outA, errA bytes.Buffer
+	codeA := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &outA, &errA)
+	if codeA != 0 {
+		t.Fatalf("stub run exit code = %d, want 0 (stderr: %s)", codeA, errA.String())
+	}
+	if !strings.Contains(outA.String(), "provider: stub") {
+		t.Errorf("stub run does not report the stub provider:\n%s", outA.String())
+	}
+
+	var outB, errB bytes.Buffer
+	codeB := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo"}, &outB, &errB)
+	if codeB != 0 {
+		t.Fatalf("echo run exit code = %d, want 0 (stderr: %s)", codeB, errB.String())
+	}
+	if !strings.Contains(outB.String(), "provider: echo") {
+		t.Errorf("echo run does not report the echo provider:\n%s", outB.String())
+	}
+
+	if outA.String() == outB.String() {
+		t.Errorf("swapping the declared connector did not change the report:\n%s", outA.String())
+	}
+	if !strings.Contains(outB.String(), "PIP report") {
+		t.Errorf("echo run does not contain the report:\n%s", outB.String())
+	}
+}
+
+// TestRunDefaultConnectorMissingTransport pins the S2 honesty rule: with
+// nothing declared, the default connector name jai_inference has no
+// registered transport, so the CLI fails with a loop failure (exit 2)
+// naming the missing connector — never a silent fallback, never a fake
+// success.
+func TestRunDefaultConnectorMissingTransport(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (loop failure; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "jai_inference") {
+		t.Errorf("stderr does not name the missing connector:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on loop failure: %q", out.String())
+	}
+}
+
+// TestRunProviderEnvVar pins the env declaration: PIP_PROVIDER declares the
+// connector when -provider is not set.
+func TestRunProviderEnvVar(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "echo")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "provider: echo") {
+		t.Errorf("stdout does not report the env-declared provider:\n%s", out.String())
+	}
+}
+
+// TestRunProviderFlagOverridesEnv pins the precedence: the -provider flag
+// beats env PIP_PROVIDER.
+func TestRunProviderFlagOverridesEnv(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "echo")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "provider: stub") {
+		t.Errorf("flag did not override env:\n%s", out.String())
+	}
+}
+
+// TestRunUnknownDeclaredConnectorIsUsageError pins the contract for an
+// explicitly declared unknown connector: usage error (exit 1), naming the
+// connector and listing the registered ones.
+func TestRunUnknownDeclaredConnectorIsUsageError(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "bogus"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "bogus") {
+		t.Errorf("stderr does not name the unknown connector:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on usage error: %q", out.String())
+	}
+}
+
+// TestRunEnvDeclaredUnknownConnectorIsUsageError pins the same contract for
+// an env-declared unknown connector.
+func TestRunEnvDeclaredUnknownConnectorIsUsageError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "bogus")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "bogus") {
+		t.Errorf("stderr does not name the unknown connector:\n%s", errBuf.String())
 	}
 }

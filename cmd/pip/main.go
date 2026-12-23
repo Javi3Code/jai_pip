@@ -1,7 +1,15 @@
 // Command pip is PIP's CLI entry point. It runs the provider-agnostic mini
 // loop on a repo and prints the report to stdout.
 //
-// Usage: pip -prompt <text> -repo <path> [-resolver faust|stub] [-faust-bin <path>]
+// Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+//
+// The provider connector is declared, the provider is not baked in (S2):
+// -provider names a registered connector (stub, echo, commands), over env
+// PIP_PROVIDER, over the default "jai_inference". The default has no
+// registered transport yet — the jai_inference repository does not exist
+// (feature doc Log L6) — so an undeclared run fails with a loop failure
+// naming the missing connector; never a silent fallback, never a fake
+// success. An explicitly declared unknown connector is a usage error.
 //
 // The production wiring (-resolver faust, the default) resolves the repo's
 // contract through the jai_faust binary and executes every command line
@@ -9,14 +17,16 @@
 // pre-tool` first, in one deterministic verdict; a deny blocks execution.
 // The faust binary path is configurable: -faust-bin, then env PIP_FAUST_BIN,
 // then resolved from PATH. -resolver stub keeps the T1 deterministic stub
-// wiring for tests.
+// wiring for tests. The provider connector is orthogonal to the resolver.
 //
 // Exit codes:
 //
 //	0  ok — the loop completed and the report was printed
-//	1  usage error — missing or invalid flags
+//	1  usage error — missing or invalid flags, or a declared connector
+//	   that is not registered
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
-//	   execution) or the loop itself failed
+//	   execution), a declared connector with no registered transport (the
+//	   default case), or the loop itself failed
 package main
 
 import (
@@ -28,6 +38,7 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/provider"
 )
 
 func main() {
@@ -40,18 +51,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	prompt := fs.String("prompt", "", "prompt for the loop")
 	repo := fs.String("repo", "", "path to the working repo")
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
+	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
+		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
+		fmt.Fprintln(stderr, "jai_inference); the loop speaks only the provider interface. The default")
+		fmt.Fprintln(stderr, "connector has no registered transport yet (jai_inference does not exist")
+		fmt.Fprintln(stderr, "yet), so an undeclared run fails with a loop failure naming it.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
-		fmt.Fprintln(stderr, "  1  usage error")
-		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny)")
+		fmt.Fprintln(stderr, "  1  usage error (including an unknown declared connector)")
+		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny or a missing connector transport)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -70,24 +86,50 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	// Declare the provider connector (S2): the -provider flag wins over env
+	// PIP_PROVIDER, which wins over the default name. The declared connector
+	// resolves through the registry; an unregistered name fails honestly —
+	// an explicit declaration is a usage error, the undeclared default is a
+	// loop failure. Never a silent fallback, never a fake success.
+	explicitProvider := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "provider" {
+			explicitProvider = true
+		}
+	})
+	envProvider := provider.DeclaredFromEnv()
+	declared := provider.DeclaredName(explicitProvider, *providerFlag, envProvider)
+	reg := provider.Default()
+	p, perr := reg.Resolve(declared)
+	if perr != nil {
+		fmt.Fprintf(stderr, "pip: %v\n", perr)
+		if explicitProvider || envProvider != "" {
+			fs.Usage()
+			return 1
+		}
+		return 2
+	}
+
 	ctx := context.Background()
 	var rep agent.Report
 	var err error
 	switch *resolver {
 	case "stub":
-		// T1 deterministic wiring: stub provider + stub resolver, no command
-		// execution. Kept for tests and determinism.
-		rep, err = agent.Run(ctx, *prompt, *repo, agent.StubProvider{}, agent.StubResolver{})
+		// Deterministic wiring: the declared connector + stub resolver, no
+		// command execution. Kept for tests and determinism.
+		rep, err = agent.Run(ctx, *prompt, *repo, p, agent.StubResolver{})
 	case "faust":
 		// Production wiring (S3): faust-backed contract resolver, and every
 		// command line the loop executes passes the guard gate first. The
 		// guard is a decision gate, not a sandbox: allow passes through.
+		// The declared connector fills the Provider seam; the guard-gated
+		// executor seam is unchanged.
 		client := &faust.Client{Bin: *faustBin}
 		guarded := agent.GatedExecutor{
 			Guard: agent.FaustGuard{Client: client, Dir: *repo},
 			Inner: agent.ShellExecutor{Dir: *repo},
 		}
-		rep, err = agent.RunGated(ctx, *prompt, *repo, agent.CommandProvider{}, agent.FaustResolver{Client: client}, guarded)
+		rep, err = agent.RunGated(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pip: %v\n", err)
