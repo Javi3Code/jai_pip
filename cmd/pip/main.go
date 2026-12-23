@@ -10,7 +10,7 @@
 // omlx-client transport (`chat --envelope`); when omlx-client is
 // unavailable the run fails honestly with exit 2 naming the missing
 // transport — never a silent fallback, never a fake success. An explicitly
-// declared unknown connector is a usage error.
+// declared unknown or empty connector is a usage error.
 //
 // The production wiring (-resolver faust, the default) resolves the repo's
 // contract through the jai_faust binary and executes every command line
@@ -67,7 +67,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
-		fmt.Fprintln(stderr, "  1  usage error (including an unknown declared connector)")
+		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector)")
 		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny or an unavailable transport)")
 		fs.PrintDefaults()
 	}
@@ -88,10 +88,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Declare the provider connector (S2): the -provider flag wins over env
-	// PIP_PROVIDER, which wins over the default name. The declared connector
-	// resolves through the registry; an unregistered name fails honestly —
-	// an explicit declaration is a usage error, the undeclared default is a
-	// loop failure. Never a silent fallback, never a fake success.
+	// PIP_PROVIDER, which wins over the default name. "Flag was set" is the
+	// declaration signal, even when the value is empty: a declared name that
+	// is not registered — including a declared-but-empty one — is a usage
+	// error (exit 1). The undeclared default is always registered, so a
+	// resolve failure here always means an explicit or env declaration.
+	// Never a silent fallback, never a fake success.
 	explicitProvider := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "provider" {
@@ -104,11 +106,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	p, perr := reg.Resolve(declared)
 	if perr != nil {
 		fmt.Fprintf(stderr, "pip: %v\n", perr)
-		if explicitProvider || envProvider != "" {
-			fs.Usage()
-			return 1
-		}
-		return 2
+		fs.Usage()
+		return 1
 	}
 
 	ctx := context.Background()
@@ -116,8 +115,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch *resolver {
 	case "stub":
-		// Deterministic wiring: the declared connector + stub resolver, no
-		// command execution. Kept for tests and determinism.
+		// Stub wiring: the contract is resolved from the repo's TASK.md
+		// without invoking jai_faust, and no command line passes the guard
+		// gate. It is NOT hermetic (R2-STUB-DETERMINISM-CLAIM): the declared
+		// connector still runs — with the default jai_inference connector
+		// the run shells out to omlx-client (failing honestly with exit 2
+		// when it is unavailable), and other connectors bring their own
+		// execution behavior. Kept for tests that need a faust-free contract
+		// source.
 		rep, err = agent.Run(ctx, *prompt, *repo, p, agent.StubResolver{})
 	case "faust":
 		// Production wiring (S3): faust-backed contract resolver, and every

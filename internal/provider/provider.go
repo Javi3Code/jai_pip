@@ -33,29 +33,17 @@ import (
 // honestly (exit 2), never a silent fallback.
 const DefaultName = "jai_inference"
 
-// Protocol names the declaration protocol of a connector.
-const (
-	// ProtocolBuiltin marks a connector whose transport is registered
-	// in-process (the deterministic connectors and the command provider).
-	ProtocolBuiltin = "builtin"
-	// ProtocolACP marks a connector declared through jai_faust's `acp`
-	// surface (jai_faust SPEC §10.12: the declarative ACP connector
-	// surface — declared only, never connects). No ACP transport is
-	// registered in this unit; the declaration point is reserved for the
-	// follow-up that ships the concrete transport.
-	ProtocolACP = "acp"
-)
-
 // Connector is a declared provider connector: a name plus the transport
 // that speaks it. The loop never sees a Connector — only the agent.Provider
-// the adapter (Adapt) produces.
+// the adapter (Adapt) produces. Connectors are declared by name only: a
+// protocol-classified surface (e.g. jai_faust's ACP connector) arrives with
+// its own registration when the transport that consumes it ships — a dead
+// classification field that mislabels out-of-process transports (the
+// second review's R2-PROTOCOL-DEAD-AND-MISLEADING) was removed instead.
 type Connector struct {
 	// Name is the declared connector name (e.g. "stub", "echo",
 	// "commands"; the default is "jai_inference").
 	Name string
-	// Protocol names the declaration protocol (ProtocolBuiltin or
-	// ProtocolACP).
-	Protocol string
 	// New builds the agent.Provider for this connector. It is the
 	// registered transport.
 	New func() agent.Provider
@@ -129,31 +117,27 @@ func Default() *Registry {
 	r := NewRegistry()
 	// The deterministic stub stays a declared connector (T1).
 	mustRegister(r, Connector{
-		Name:     "stub",
-		Protocol: ProtocolBuiltin,
-		New:      func() agent.Provider { return agent.StubProvider{} },
+		Name: "stub",
+		New:  func() agent.Provider { return agent.StubProvider{} },
 	})
 	// The second distinct declared connector, used by the swap tests.
 	mustRegister(r, Connector{
-		Name:     "echo",
-		Protocol: ProtocolBuiltin,
-		New:      func() agent.Provider { return EchoProvider{} },
+		Name: "echo",
+		New:  func() agent.Provider { return EchoProvider{} },
 	})
 	// The T2 command provider, now a declared connector: the faust
 	// wiring declares it with -provider commands.
 	mustRegister(r, Connector{
-		Name:     "commands",
-		Protocol: ProtocolBuiltin,
-		New:      func() agent.Provider { return agent.CommandProvider{} },
+		Name: "commands",
+		New:  func() agent.Provider { return agent.CommandProvider{} },
 	})
 	// The default declared connector: the jai-inference transport adapter
 	// (feature odd/tasks/pip-jai-inference.md T1). It speaks
 	// `omlx-client chat --envelope`; an unavailable omlx-client fails the
 	// run honestly, never a fake success.
 	mustRegister(r, Connector{
-		Name:     DefaultName,
-		Protocol: ProtocolBuiltin,
-		New:      func() agent.Provider { return &JaiInferenceProvider{} },
+		Name: DefaultName,
+		New:  func() agent.Provider { return &JaiInferenceProvider{} },
 	})
 	return r
 }
@@ -165,9 +149,13 @@ func mustRegister(r *Registry, c Connector) {
 }
 
 // DeclaredName applies the declaration precedence: an explicitly set flag
-// value wins over env PIP_PROVIDER, which wins over DefaultName.
+// wins over env PIP_PROVIDER, which wins over DefaultName. "Flag was set"
+// is the declaration signal even when the value is empty
+// (R3-EMPTY-PROVIDER-FLAG-IGNORED): a declared-but-empty connector name
+// resolves to nothing and fails as a usage error at the CLI — it never
+// silently falls through to env or the default.
 func DeclaredName(flagSet bool, flagValue, envValue string) string {
-	if flagSet && flagValue != "" {
+	if flagSet {
 		return flagValue
 	}
 	if envValue != "" {

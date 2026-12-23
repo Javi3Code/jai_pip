@@ -1,10 +1,15 @@
 package provider
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 )
@@ -20,17 +25,25 @@ const fakeOmlxScriptRel = "testdata/fake_omlx_client.sh"
 const chatEnvelope = `{"model":"fake-model","text":"step one\nstep two","usage":{"completion_tokens":9}}`
 
 // fakeOmlxClient prepares the fake omlx-client binary with the given chat
-// response and returns its path.
+// response and returns its path. The fixture is copied into the temp dir
+// (the CLI-level helper pattern, cmd/pip/main_test.go): tests never chmod
+// or otherwise mutate the checked-in testdata file, so they run against a
+// read-only checkout too.
 func fakeOmlxClient(t *testing.T, chatOut string, chatExit int, chatErr string) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("FAKE_OMLX_DIR", dir)
-	abs, err := filepath.Abs(fakeOmlxScriptRel)
+	src, err := filepath.Abs(fakeOmlxScriptRel)
 	if err != nil {
 		t.Fatalf("resolve fake omlx-client script: %v", err)
 	}
-	if err := os.Chmod(abs, 0o755); err != nil {
-		t.Fatalf("chmod fake omlx-client script: %v", err)
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read fake omlx-client script: %v", err)
+	}
+	bin := filepath.Join(dir, "omlx-client")
+	if err := os.WriteFile(bin, data, 0o755); err != nil {
+		t.Fatalf("write fake omlx-client: %v", err)
 	}
 	write := func(name, content string) {
 		t.Helper()
@@ -39,23 +52,22 @@ func fakeOmlxClient(t *testing.T, chatOut string, chatExit int, chatErr string) 
 		}
 	}
 	write("chat.out", chatOut)
-	write("chat.exit", itoa(chatExit))
+	write("chat.exit", strconv.Itoa(chatExit))
 	if chatErr != "" {
 		write("chat.err", chatErr)
 	}
-	return abs
+	return bin
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+// fakeOmlxClientSleeping prepares the fake omlx-client binary to sleep for
+// the given duration before answering (cancellation/deadline tests).
+func fakeOmlxClientSleeping(t *testing.T, sleep string) string {
+	t.Helper()
+	bin := fakeOmlxClient(t, chatEnvelope, 0, "")
+	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "chat.sleep"), []byte(sleep), 0o644); err != nil {
+		t.Fatalf("write chat.sleep: %v", err)
 	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
+	return bin
 }
 
 // TestJaiInferenceProviderPlanAct covers the happy path: Plan and Act each
@@ -82,7 +94,8 @@ func TestJaiInferenceProviderPlanAct(t *testing.T) {
 		t.Errorf("Act observation = %q, want the envelope text", obs)
 	}
 	// Pin the documented invocation: every call is `chat --envelope <prompt>`.
-	// (The prompt is multi-line, so count invocations by their prefix, not lines.)
+	// The fixture logs one line per call (newlines inside the multi-line
+	// prompt are replaced with spaces), so count by the command prefix.
 	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
 	if err != nil {
 		t.Fatalf("read calls.log: %v", err)
@@ -170,5 +183,95 @@ func TestJaiInferenceProviderEmptyPlanText(t *testing.T) {
 	_, err := p.Plan(t.Context(), "p", agent.Contract{})
 	if err == nil {
 		t.Fatal("Plan with an empty reply: expected error, got nil")
+	}
+}
+
+// TestJaiInferenceProviderCancelledContextNamesTransport pins the honesty
+// rule for the cancellation path (R3-CTX-ERROR-DOES-NAME-TRANSPORT): a
+// cancelled or timed-out inference fails with an error naming the transport
+// — never a bare context error that leaves the loop's exit-2 message
+// anonymous.
+func TestJaiInferenceProviderCancelledContextNamesTransport(t *testing.T) {
+	bin := fakeOmlxClientSleeping(t, "2")
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	p := &JaiInferenceProvider{Bin: bin}
+	_, err := p.Plan(ctx, "p", agent.Contract{})
+	if err == nil {
+		t.Fatal("Plan with a timed-out context: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "omlx-client") {
+		t.Errorf("error does not name the transport:\n%s", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error does not wrap the context cause:\n%s", err)
+	}
+}
+
+// TestJaiInferenceProviderDefaultDeadlineNamesTransport pins the default
+// invocation deadline (R4-omlx-no-deadline): when the caller's context
+// carries no deadline of its own, the invocation is bounded anyway, and a
+// hung transport fails with an error naming the transport.
+func TestJaiInferenceProviderDefaultDeadlineNamesTransport(t *testing.T) {
+	bin := fakeOmlxClientSleeping(t, "2")
+	p := &JaiInferenceProvider{Bin: bin, callTimeout: 200 * time.Millisecond}
+	_, err := p.Plan(t.Context(), "p", agent.Contract{})
+	if err == nil {
+		t.Fatal("Plan with a hung omlx-client and no caller deadline: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "omlx-client") {
+		t.Errorf("error does not name the transport:\n%s", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error does not wrap the deadline cause:\n%s", err)
+	}
+}
+
+// TestJaiInferenceProviderReplyExceedsIngestionBound pins the ingestion
+// bound (R3-UNBOUNDED-CHILD-STDOUT / R4-unbounded-envelope-buffer): a
+// transport that streams more than the named bound fails with a named
+// error instead of growing PIP's memory without bound.
+func TestJaiInferenceProviderReplyExceedsIngestionBound(t *testing.T) {
+	// One byte past the ingestion bound (maxReplyBytes).
+	bin := fakeOmlxClient(t, strings.Repeat("x", maxReplyBytes+1), 0, "")
+	p := &JaiInferenceProvider{Bin: bin}
+	_, err := p.Plan(t.Context(), "p", agent.Contract{})
+	if err == nil {
+		t.Fatal("Plan with an over-bound reply: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "omlx-client") {
+		t.Errorf("error does not name the transport:\n%s", err)
+	}
+	if !strings.Contains(err.Error(), "bound") {
+		t.Errorf("error does not name the ingestion bound:\n%s", err)
+	}
+}
+
+// TestJaiInferenceProviderMalformedEnvelopePreviewIsRuneSafe pins the
+// diagnostic truncation (R2-MAGIC-120-BYTE-CUT): the malformed-envelope
+// error echoes a bounded preview of the reply, cut on a rune boundary so
+// the honest error is itself valid UTF-8.
+func TestJaiInferenceProviderMalformedEnvelopePreviewIsRuneSafe(t *testing.T) {
+	// "日" is three bytes. "a" + 41 of them is 124 bytes, so a 120-byte
+	// byte cut lands inside a multi-byte sequence (byte 120 is the third
+	// byte of the rune starting at 118).
+	bin := fakeOmlxClient(t, "a"+strings.Repeat("日", 41), 0, "")
+	p := &JaiInferenceProvider{Bin: bin}
+	_, err := p.Plan(t.Context(), "p", agent.Contract{})
+	if err == nil {
+		t.Fatal("Plan with a malformed envelope: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "malformed envelope") {
+		t.Errorf("error does not report the malformed envelope:\n%s", err)
+	}
+	// The reply contains only printable runes ("a" and "日"), so any \xNN
+	// escape in the message is an invalid byte that %q had to escape —
+	// proof the preview cut a multi-byte rune mid-sequence. A rune-aware
+	// cut keeps the preview readable.
+	if strings.Contains(err.Error(), `\x`) {
+		t.Errorf("error preview cuts a multi-byte rune mid-sequence (escaped bytes present): %q", err.Error())
+	}
+	if !utf8.ValidString(err.Error()) {
+		t.Errorf("error message contains invalid UTF-8: %q", err.Error())
 	}
 }

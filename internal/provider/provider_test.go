@@ -11,23 +11,24 @@ import (
 // tests (spec S2 / roadmap PIP-02).
 func echoConnector() Connector {
 	return Connector{
-		Name:     "echo",
-		Protocol: ProtocolBuiltin,
-		New:      func() agent.Provider { return EchoProvider{} },
+		Name: "echo",
+		New:  func() agent.Provider { return EchoProvider{} },
 	}
 }
 
 func stubConnector() Connector {
 	return Connector{
-		Name:     "stub",
-		Protocol: ProtocolBuiltin,
-		New:      func() agent.Provider { return agent.StubProvider{} },
+		Name: "stub",
+		New:  func() agent.Provider { return agent.StubProvider{} },
 	}
 }
 
 // TestDeclaredNamePrecedence pins the declaration resolution: an explicitly
-// set flag value wins over env PIP_PROVIDER, which wins over the default
-// name (jai_inference).
+// set flag wins over env PIP_PROVIDER, which wins over the default name
+// (jai_inference). "Flag was set" is the declaration signal even when the
+// value is empty (R3-EMPTY-PROVIDER-FLAG-IGNORED): a declared-but-empty
+// connector name never silently falls through to env or the default — it
+// resolves to nothing and fails as a usage error at the CLI.
 func TestDeclaredNamePrecedence(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -40,7 +41,7 @@ func TestDeclaredNamePrecedence(t *testing.T) {
 		{"explicit flag at the default name beats env", true, DefaultName, "stub", DefaultName},
 		{"env beats default", false, DefaultName, "stub", "stub"},
 		{"default when nothing is declared", false, DefaultName, "", DefaultName},
-		{"empty flag value falls through to env", true, "", "stub", "stub"},
+		{"explicit empty flag is a declared empty name, not a fall-through", true, "", "stub", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,10 +112,10 @@ func TestRegistryResolveUnknownNamesMissingConnector(t *testing.T) {
 // TestRegistryRegisterRejectsInvalid pins the registration invariants.
 func TestRegistryRegisterRejectsInvalid(t *testing.T) {
 	r := NewRegistry()
-	if err := r.Register(Connector{Name: "", Protocol: ProtocolBuiltin, New: func() agent.Provider { return EchoProvider{} }}); err == nil {
+	if err := r.Register(Connector{Name: "", New: func() agent.Provider { return EchoProvider{} }}); err == nil {
 		t.Error("Register with empty name: expected error, got nil")
 	}
-	if err := r.Register(Connector{Name: "x", Protocol: ProtocolBuiltin, New: nil}); err == nil {
+	if err := r.Register(Connector{Name: "x", New: nil}); err == nil {
 		t.Error("Register with nil transport factory: expected error, got nil")
 	}
 	if err := r.Register(stubConnector()); err != nil {

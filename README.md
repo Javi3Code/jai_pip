@@ -85,15 +85,20 @@ working knowledge are local-only scaffolding, ignored by git.
 ### Build and run
 
 ```sh
-go build ./cmd/pip        # Go 1.27 module, stdlib only
+go build -o pip ./cmd/pip   # Go 1.27 module, stdlib only; emits ./pip in the current directory
 ./pip -prompt "<text>" -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 ```
 
 Declared connectors: `jai_inference` (default — jai-inference's
-`omlx-client` transport), `stub`, `echo`, `commands`. Exit codes: `0` ok,
-`1` usage error, `2` loop failure (including a guard deny or an unavailable
-`omlx-client` transport). The faust wiring resolves the contract through
-`jai_faust` and gates every command line through `guard --stage pre-tool`.
+`omlx-client` transport), `stub`, `echo`, `commands`. The default connector
+requires `omlx-client` on PATH (jai-inference's public CLI); without it the
+run fails honestly with exit 2 naming the missing transport — never a silent
+fallback. For a transport-free smoke run, declare `-provider stub` (or
+`echo`) with `-resolver stub`. Exit codes: `0` ok, `1` usage error (including
+an unknown or explicitly empty declared connector), `2` loop failure
+(including a guard deny or an unavailable `omlx-client` transport). The faust
+wiring resolves the contract through `jai_faust` and gates every command line
+through `guard --stage pre-tool`.
 
 ## Pointers
 

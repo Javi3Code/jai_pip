@@ -345,6 +345,62 @@ func TestRunDefaultConnectorUsesJaiInferenceTransport(t *testing.T) {
 	}
 }
 
+// TestRunEmptyProviderFlagIsUsageError pins R3-EMPTY-PROVIDER-FLAG-IGNORED:
+// an explicitly set but empty -provider is a usage error (exit 1). The CLI
+// treats "flag was set" as the declaration signal, so a declared-but-empty
+// connector name never silently falls through to env PIP_PROVIDER or the
+// default connector — it fails as a usage error naming the empty name.
+func TestRunEmptyProviderFlagIsUsageError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PATH", t.TempDir()) // hermetic: no omlx-client anywhere
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub", "-provider", ""}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "Usage: pip") {
+		t.Errorf("stderr does not document usage:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on usage error: %q", out.String())
+	}
+}
+
+// TestRunDefaultConnectorSuccessUnderFaustWiring pins R3-NO-SUCCESS-TEST-
+// UNDER-FAUST-WIRING: the combination production actually uses — default
+// connector + faust resolver + guard gate — succeeds end to end at the CLI
+// level. The fake omlx-client's reply becomes the plan; every plan step
+// passes the guard gate (`guard --stage pre-tool` runs) and executes
+// through the gated executor.
+func TestRunDefaultConnectorSuccessUnderFaustWiring(t *testing.T) {
+	bin := fakeFaust(t)
+	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"echo hello-from-omlx","usage":{"completion_tokens":9}}`, 0, "")
+	t.Setenv("PIP_PROVIDER", "")
+	var out, errBuf bytes.Buffer
+	// No -resolver flag: the faust wiring is the production default.
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", bin}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "provider: jai_inference") {
+		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "echo hello-from-omlx") {
+		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "hello-from-omlx") {
+		t.Errorf("stdout does not contain the gated command output:\n%s", out.String())
+	}
+	// The guard gate really ran: the fake faust recorded the verdict call.
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_FAUST_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read faust calls.log: %v", err)
+	}
+	if !strings.Contains(string(data), "guard --stage pre-tool") {
+		t.Errorf("the guard gate never ran; faust calls:\n%s", data)
+	}
+}
+
 // TestRunProviderEnvVar pins the env declaration: PIP_PROVIDER declares the
 // connector when -provider is not set.
 func TestRunProviderEnvVar(t *testing.T) {

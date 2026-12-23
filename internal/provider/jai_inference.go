@@ -27,8 +27,33 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
+)
+
+const (
+	// maxReplyBytes bounds how much of one omlx-client reply PIP ingests
+	// into memory: the documented envelope is a single small
+	// {model, text, usage} JSON object, so 1 MiB is a generous ceiling.
+	// A reply beyond the bound fails the run with a named error instead of
+	// growing PIP without bound (R3-UNBOUNDED-CHILD-STDOUT /
+	// R4-unbounded-envelope-buffer).
+	maxReplyBytes = 1 << 20
+
+	// omlxCallTimeout bounds one omlx-client invocation when the caller's
+	// context carries no deadline of its own: a single non-streaming chat
+	// completion against the local OMLX server; a call still running after
+	// this long is a hung transport and fails honestly (exit 2)
+	// (R4-omlx-no-deadline).
+	omlxCallTimeout = 2 * time.Minute
+
+	// maxEnvelopePreviewBytes bounds how much of a malformed reply the
+	// diagnostic echoes — enough to recognize the shape, small enough to
+	// keep the error readable. The cut is rune-aware so the preview never
+	// contains invalid UTF-8 (R2-MAGIC-120-BYTE-CUT).
+	maxEnvelopePreviewBytes = 120
 )
 
 // JaiInferenceProvider adapts the omlx-client CLI to agent.Provider.
@@ -36,6 +61,36 @@ type JaiInferenceProvider struct {
 	// Bin is the omlx-client binary path. Empty resolves "omlx-client"
 	// from PATH at call time.
 	Bin string
+	// callTimeout bounds one invocation when the caller's context carries
+	// no deadline of its own; zero means the package default
+	// (omlxCallTimeout). Unexported: tests may shorten it, the CLI never
+	// sets it.
+	callTimeout time.Duration
+}
+
+// limitedBuffer is a bytes.Buffer that ingests at most limit bytes: it
+// bounds the child's stdout the way io.LimitReader bounds a read, so a
+// transport that streams an unbounded reply cannot grow PIP's memory.
+// Writes beyond the limit are dropped and flagged; the caller turns the
+// flag into an honest, named error.
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int64
+	over  bool
+}
+
+// Write implements io.Writer, ingesting at most limit bytes.
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.over {
+		return len(p), nil
+	}
+	room := l.limit - int64(l.buf.Len())
+	if int64(len(p)) <= room {
+		return l.buf.Write(p)
+	}
+	l.buf.Write(p[:room])
+	l.over = true
+	return len(p), nil
 }
 
 // Name implements agent.Provider.
@@ -71,19 +126,39 @@ func (p *JaiInferenceProvider) Act(ctx context.Context, prompt string, step stri
 // chat runs one `omlx-client chat --envelope <prompt>` invocation and
 // returns the reply text from the `{model, text, usage}` envelope. Every
 // failure names the transport: a missing binary, a non-zero exit (the
-// endpoint being unavailable), or a malformed reply.
+// endpoint being unavailable), a cancelled or timed-out call, an over-bound
+// reply, or a malformed reply.
 func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string) (string, error) {
 	bin, err := p.binary()
 	if err != nil {
 		return "", err
 	}
+	// Bound the invocation: a caller deadline wins; otherwise apply the
+	// package default so a hung omlx-client cannot pin the run forever.
+	if _, ok := ctx.Deadline(); !ok {
+		timeout := p.callTimeout
+		if timeout == 0 {
+			timeout = omlxCallTimeout
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, bin, "chat", "--envelope", prompt)
-	var stdout, stderr bytes.Buffer
+	var stdout limitedBuffer
+	stdout.limit = maxReplyBytes
+	var stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		// Honesty rule: the failure names the transport even when the
+		// cause is cancellation or the call deadline
+		// (R3-CTX-ERROR-DOES-NAME-TRANSPORT) — never a bare ctx.Err().
+		return "", fmt.Errorf("jai_inference: omlx-client chat: %w", ctx.Err())
+	}
+	if stdout.over {
+		return "", fmt.Errorf("jai_inference: omlx-client chat: reply exceeded the %d-byte ingestion bound", maxReplyBytes)
 	}
 	var exitErr *exec.ExitError
 	if runErr != nil && !errors.As(runErr, &exitErr) {
@@ -102,10 +177,16 @@ func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string) (string,
 		Text  string          `json:"text"`
 		Usage json.RawMessage `json:"usage"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
-		raw := stdout.String()
-		if len(raw) > 120 {
-			raw = raw[:120] + "…"
+	if err := json.Unmarshal(stdout.buf.Bytes(), &env); err != nil {
+		raw := stdout.buf.String()
+		if len(raw) > maxEnvelopePreviewBytes {
+			// Cut on a rune boundary so the preview never contains invalid
+			// UTF-8 (R2-MAGIC-120-BYTE-CUT).
+			cut := maxEnvelopePreviewBytes
+			for cut > 0 && !utf8.RuneStart(raw[cut]) {
+				cut--
+			}
+			raw = raw[:cut] + "…"
 		}
 		return "", fmt.Errorf("jai_inference: omlx-client chat: malformed envelope: %v (stdout: %q)", err, raw)
 	}
