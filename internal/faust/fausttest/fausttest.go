@@ -38,6 +38,8 @@ func New(t *testing.T) (*Dir, *faust.Client) {
 	d.Set(t, "plan", EnvDoc("plan", true, `{"context_routes":[]}`, 0), 0)
 	d.Set(t, "show_task", EnvDoc("show", true, `{}`, 0), 0)
 	d.Set(t, "guard", GuardDoc("allow", 0), 0)
+	d.Set(t, "validate", EnvDoc("validate", true, `{"valid":true}`, 0), 0)
+	d.Set(t, "grant", EnvDoc("grant --propose", true, `{"changed":true,"wrote":true,"proposals_path":"grant-proposals.yml","proposals":[]}`, 0), 0)
 	return d, &faust.Client{Bin: d.bin}
 }
 
@@ -69,6 +71,18 @@ func (d *Dir) Set(t *testing.T, cmd, stdout string, exit int) {
 	t.Helper()
 	writeFile(t, filepath.Join(d.dir, cmd+".out"), stdout)
 	writeFile(t, filepath.Join(d.dir, cmd+".exit"), fmt.Sprint(exit))
+}
+
+// SetSeq writes one numbered response for a command: the i-th invocation
+// (0-based) serves the numbered response <cmd>.<i>.out/.exit when it exists;
+// invocations beyond the numbered ones serve the base response set by Set.
+// The fake script tracks the per-command call count. This is how a test
+// serves a failing response once and an accepting one after (the validate
+// iteration loop).
+func (d *Dir) SetSeq(t *testing.T, cmd string, i int, stdout string, exit int) {
+	t.Helper()
+	writeFile(t, filepath.Join(d.dir, fmt.Sprintf("%s.%d.out", cmd, i)), stdout)
+	writeFile(t, filepath.Join(d.dir, fmt.Sprintf("%s.%d.exit", cmd, i)), fmt.Sprint(exit))
 }
 
 // Calls returns the recorded invocation argv lines, one per call.
@@ -133,6 +147,17 @@ func GuardDoc(decision string, exitCode int) string {
 	return fmt.Sprintf(
 		`{"schema":"faust/v1","command":"guard","ok":%v,"data":%s,"warnings":[],"error":%s,"meta":{"exit_code":%d},"next":[]}`,
 		ok, data, errPart, exitCode,
+	)
+}
+
+// ValidateViolationDoc builds a `validate` exit-2 envelope carrying the
+// given error.violations array (the jai_faust internal/manifest.Issue wire
+// shape: {code,message,field} objects). The violations parameter is the raw
+// JSON array, e.g. `[{"code":"invalid_name",...}]`.
+func ValidateViolationDoc(violations string) string {
+	return fmt.Sprintf(
+		`{"schema":"faust/v1","command":"validate","ok":false,"data":null,"warnings":[],"error":{"code":"config_invalid","message":"violation(s) in jai_faust.yml","path":"jai_faust.yml","retryable":false,"violations":%s},"meta":{"exit_code":2},"next":[]}`,
+		violations,
 	)
 }
 

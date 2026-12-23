@@ -302,6 +302,67 @@ func TestRunInvalidResolverValue(t *testing.T) {
 	}
 }
 
+// ---- config flow subcommand (feature pip-config-flow T1, S1-S4) -------------
+
+// TestRunConfigSubcommandSuccess pins the CLI happy path: `pip config -repo
+// <path>` on a Go fixture repo without a manifest proposes a manifest, the
+// fake faust validates it, and the grant proposal is recorded — exit 0.
+func TestRunConfigSubcommandSuccess(t *testing.T) {
+	f, _ := fausttest.New(t)
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module x\n"), 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	var out, errBuf bytes.Buffer
+	code := run([]string{"config", "-repo", repo, "-faust-bin", f.Bin()}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, "jai_faust.yml")); err != nil {
+		t.Errorf("the proposed manifest was not written: %v", err)
+	}
+	if !strings.Contains(out.String(), "grant-proposals.yml") {
+		t.Errorf("stdout does not report the grant proposal path:\n%s", out.String())
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_FAUST_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read faust calls.log: %v", err)
+	}
+	if strings.Contains(string(data), "--allow") {
+		t.Errorf("PIP ran grant --allow — the propose-only boundary is broken; faust calls:\n%s", data)
+	}
+}
+
+// TestRunConfigSubcommandLoopFailure pins exit 2: a manifest that does not
+// validate (unknown violation) fails the config flow honestly.
+func TestRunConfigSubcommandLoopFailure(t *testing.T) {
+	f, _ := fausttest.New(t)
+	f.Set(t, "validate", fausttest.ValidateViolationDoc(
+		`[{"code":"unknown_section","message":"unknown section: frobnicator","field":""}]`,
+	), 2)
+	repo := t.TempDir()
+	var out, errBuf bytes.Buffer
+	code := run([]string{"config", "-repo", repo, "-faust-bin", f.Bin()}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (loop failure; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "unknown_section") {
+		t.Errorf("stderr does not name the violation:\n%s", errBuf.String())
+	}
+}
+
+// TestRunConfigSubcommandUsageErrors pins exit 1: a missing -repo and an
+// unknown flag are usage errors.
+func TestRunConfigSubcommandUsageErrors(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"config"}, &out, &errBuf); code != 1 {
+		t.Errorf("config without -repo: exit code = %d, want 1", code)
+	}
+	if code := run([]string{"config", "-bogus", "x"}, &out, &errBuf); code != 1 {
+		t.Errorf("config with an unknown flag: exit code = %d, want 1", code)
+	}
+}
+
 // ---- declared provider connector (T3, S2) -----------------------------------
 
 // TestRunDeclaredConnectorSwapChangesProvider proves the S2 exit criterion

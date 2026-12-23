@@ -85,6 +85,10 @@ The core is implemented on `main` (commits through the hardening units):
   surface); when `omlx-client` is unavailable the run fails honestly with
   exit 2 naming the missing transport — never a silent fallback, never a
   fake success.
+- **Config flow** (feature `pip-config-flow` T1, PIP-04): `pip config -repo
+  <path>` — inspect, propose a `jai_faust.yml` iteratively until it
+  validates, and walk the owner through the grant boundary propose-only
+  (see [Config flow](#config-flow)).
 
 What is still open: the PIP-04..PIP-10 roadmap (faust-config expertise
 flows, deployable isolated packaging, the 3D mascot, the eye → mouth prompt
@@ -111,6 +115,44 @@ an unknown or explicitly empty declared connector), `2` loop failure
 (including a guard deny or an unavailable `omlx-client` transport). The faust
 wiring resolves the contract through `jai_faust` and gates every command line
 through `guard --stage pre-tool`.
+
+## Config flow
+
+`pip config -repo <path> [-faust-bin <path>]` runs the faust config
+expertise flow (roadmap PIP-04, feature `odd/tasks/pip-config-flow.md`):
+
+1. **Inspect** the repo through jai_faust's public surface (`validate`,
+   `show --json`, `plan --json`). A repo without a manifest makes
+   `validate` exit 3 (`not_found`) — that is the propose path, not an
+   error.
+2. **Propose** a deterministic `jai_faust.yml` skeleton — required fields
+   (version 1, name/short sanitized from the repo directory, purpose,
+   path), detected commands (`go.mod` → `go test ./...` + `go vet ./...`,
+   Makefile targets, `package.json` scripts, `Cargo.toml` → `cargo test`),
+   deny boundaries (`.git/**`, `secrets/**`, `**/*.pem`, `**/*.key`) and
+   default budgets. The manifest is written only when absent; an existing
+   manifest is inspected and **never overwritten**.
+3. **Validate iteratively**: `validate --manifest <path> --json`; on exit 2
+   the envelope's violations are parsed and known patterns fixed (name/short
+   re-sanitization, missing required fields) in a bounded loop (5
+   iterations). Unknown violations or budget exhaustion fail honestly,
+   naming the violations — never a fake success.
+4. **Grant propose (propose-only)**: for the capabilities the proposed
+   manifest declares (per jai_faust's declaration source — `commands.*` are
+   guard-gated and `boundaries`/`budgets` are declarative, never
+   grant-gated), PIP runs
+   `jai_faust grant --propose <cap-id> --requested-by pip --context "pip config flow"`,
+   prints the proposal path and the exact owner command
+   `jai_faust grant --allow <cap> --from-proposal`, and states the
+   boundary: *the proposal records what was requested and by whom; it
+   grants nothing — every consumption point keeps refusing (exit 5) until
+   the owner runs `grant --allow`.* **PIP never runs `grant --allow`** —
+   the agent never grants itself anything, on any path. A manifest that
+   declares no capabilities reports zero proposals honestly instead of
+   faking one.
+
+Exit codes: `0` ok, `1` usage error, `2` loop failure (a manifest that does
+not validate, a failed grant proposal) — the same contract as the loop.
 
 ## Pointers
 

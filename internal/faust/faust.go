@@ -89,12 +89,18 @@ type NextEntry struct {
 	Description string  `json:"description"`
 }
 
-// Violation is one boundary violation carried by a guard verdict
-// (jai_faust internal/guard.Violation wire shape).
+// Violation is one violation entry on the faust wire. The members are a
+// superset populated per producer: guard verdicts (jai_faust
+// internal/guard.Violation) carry code/pattern/input/boundary/rule/reason;
+// validate envelopes (jai_faust internal/manifest.Issue) carry
+// code/message/field. Every member is omitempty, so a producer that does
+// not populate one emits no JSON for it.
 type Violation struct {
 	Code     string `json:"code"`
-	Pattern  string `json:"pattern"`
-	Input    string `json:"input"`
+	Message  string `json:"message,omitempty"`
+	Field    string `json:"field,omitempty"`
+	Pattern  string `json:"pattern,omitempty"`
+	Input    string `json:"input,omitempty"`
 	Boundary string `json:"boundary,omitempty"`
 	Rule     string `json:"rule,omitempty"`
 	Reason   string `json:"reason,omitempty"`
@@ -381,6 +387,72 @@ func (c *Client) Plan(ctx context.Context, dir string) (*Envelope, error) {
 // `jai_faust show --task "<task>" --json`.
 func (c *Client) ShowTask(ctx context.Context, dir, task string) (*Envelope, error) {
 	return c.read(ctx, dir, "show", "--task", task, "--json")
+}
+
+// Validate runs `jai_faust validate --manifest <path> --json` in dir. Both
+// exit 0 and exit 2 return the parsed envelope with a nil error: exit 2 is
+// the config iteration loop's input (the envelope's error.violations carries
+// the violations to fix, jai_faust internal/manifest.Issue wire shape), and
+// every other non-zero exit maps to its typed error via MapExit (exit 3
+// not_found is the propose path: no manifest exists yet). Exit 0 requires
+// ok=true — a disagreement fails closed as a *MalformedError.
+func (c *Client) Validate(ctx context.Context, dir, manifestPath string) (*Envelope, error) {
+	env, exit, err := c.run(ctx, dir, nil, "validate", "--manifest", manifestPath, "--json")
+	if err != nil {
+		return nil, err
+	}
+	if exit == ExitConfigInvalid {
+		if env == nil {
+			return nil, &MalformedError{Reason: "validate exit 2 with no envelope", Raw: ""}
+		}
+		return env, nil
+	}
+	if exit != ExitOK {
+		return nil, MapExit(exit, env)
+	}
+	if env == nil {
+		return nil, &MalformedError{Reason: "validate exit 0 with no envelope", Raw: ""}
+	}
+	if !env.OK {
+		return nil, &MalformedError{
+			Reason: fmt.Sprintf("validate exit 0 but envelope ok=false (error code %q): fail closed", env.ErrorCode()),
+			Raw:    "",
+		}
+	}
+	return env, nil
+}
+
+// GrantPropose runs `jai_faust grant --propose <cap-id>... --requested-by
+// <by> --context <ctx> --json` in dir: the agent asks, the owner disposes.
+// It records what was requested and by whom; it grants nothing — every
+// consumption point keeps refusing (exit 5) until the owner runs `grant
+// --allow` (S4, the propose-only grant boundary). PIP NEVER calls `grant
+// --allow`: this method exists only to write proposals. Exit 0 returns the
+// envelope; every other exit maps to its typed error (exit 3: a capability
+// is not declared in the manifest).
+func (c *Client) GrantPropose(ctx context.Context, dir string, capIDs []string, requestedBy, context string) (*Envelope, error) {
+	args := []string{"grant"}
+	for _, id := range capIDs {
+		args = append(args, "--propose", id)
+	}
+	args = append(args, "--requested-by", requestedBy, "--context", context, "--json")
+	env, exit, err := c.run(ctx, dir, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	if exit != ExitOK {
+		return nil, MapExit(exit, env)
+	}
+	if env == nil {
+		return nil, &MalformedError{Reason: "grant --propose exit 0 with no envelope", Raw: ""}
+	}
+	if !env.OK {
+		return nil, &MalformedError{
+			Reason: fmt.Sprintf("grant --propose exit 0 but envelope ok=false (error code %q): fail closed", env.ErrorCode()),
+			Raw:    "",
+		}
+	}
+	return env, nil
 }
 
 // GuardPreTool judges one command line: `jai_faust guard --stage pre-tool

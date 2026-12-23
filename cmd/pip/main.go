@@ -1,7 +1,10 @@
 // Command pip is PIP's CLI entry point. It runs the provider-agnostic mini
-// loop on a repo and prints the report to stdout.
+// loop on a repo and prints the report to stdout, and carries the faust
+// config expertise flow as the `config` subcommand.
 //
 // Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+//
+//	pip config -repo <path> [-faust-bin <path>]
 //
 // The provider connector is declared, the provider is not baked in (S2):
 // -provider names a registered connector (stub, echo, commands, or the
@@ -28,6 +31,13 @@
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
 //	   execution), an unavailable transport (e.g. omlx-client missing for
 //	   the default jai_inference connector), or the loop itself failed
+//
+// The `config` subcommand (feature pip-config-flow, S1-S4) runs the faust
+// config expertise flow: inspect the repo, propose a jai_faust.yml
+// iteratively until it validates, and walk the owner through the grant
+// boundary propose-only. It exits 0 on success, 1 on usage error, 2 on
+// loop failure (a manifest that does not validate, a grant proposal that
+// fails) — the same exit-code contract.
 package main
 
 import (
@@ -38,6 +48,7 @@ import (
 	"os"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
+	"github.com/Javi3Code/jai_pip/internal/config"
 	"github.com/Javi3Code/jai_pip/internal/faust"
 	"github.com/Javi3Code/jai_pip/internal/provider"
 )
@@ -47,6 +58,9 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "config" {
+		return runConfig(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("pip", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	prompt := fs.String("prompt", "", "prompt for the loop")
@@ -56,6 +70,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
@@ -64,6 +79,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "omlx-client is unavailable the run fails honestly with exit 2.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
+		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
+		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
+		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
@@ -142,5 +160,49 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fmt.Fprint(stdout, rep.Render())
+	return 0
+}
+
+// runConfig runs the `pip config` subcommand (feature pip-config-flow T1,
+// S1-S4): the faust config expertise flow. Exit 0 on success, 1 usage
+// error, 2 loop failure — consistent with the loop's exit-code contract.
+func runConfig(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pip config", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repo := fs.String("repo", "", "path to the target repo")
+	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: pip config -repo <path> [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Inspects the repo through jai_faust (validate/show/plan), proposes a")
+		fmt.Fprintln(stderr, "jai_faust.yml iteratively until it validates (never overwriting an existing")
+		fmt.Fprintln(stderr, "manifest), and walks the owner through the grant boundary propose-only:")
+		fmt.Fprintln(stderr, "PIP runs `grant --propose` for the declared capabilities and prints the")
+		fmt.Fprintln(stderr, "owner command — it never runs `grant --allow`.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Exit codes:")
+		fmt.Fprintln(stderr, "  0  ok")
+		fmt.Fprintln(stderr, "  1  usage error")
+		fmt.Fprintln(stderr, "  2  loop failure (a manifest that does not validate, a failed proposal)")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if *repo == "" || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "pip config: -repo <path> is required and no positional arguments are accepted")
+		fs.Usage()
+		return 1
+	}
+	client := &faust.Client{Bin: *faustBin}
+	if _, err := config.Run(context.Background(), config.Options{
+		Repo:   *repo,
+		Client: client,
+		Stdout: stdout,
+		Stderr: stderr,
+	}); err != nil {
+		fmt.Fprintf(stderr, "pip config: %v\n", err)
+		return 2
+	}
 	return 0
 }
