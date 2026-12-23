@@ -116,6 +116,43 @@ an unknown or explicitly empty declared connector), `2` loop failure
 wiring resolves the contract through `jai_faust` and gates every command line
 through `guard --stage pre-tool`.
 
+## Packaging
+
+PIP ships as a **single static artifact** that runs from anywhere over any
+repo's faust contract — isolated, and not necessarily installed (roadmap
+PIP-05):
+
+```sh
+scripts/package.sh <output-path> [--force]   # POSIX sh; needs only the Go toolchain
+```
+
+The script builds `./cmd/pip` with `CGO_ENABLED=0`, `-trimpath` and stripped
+ldflags (`-s -w`), prints the artifact's sha256, and refuses to overwrite an
+existing artifact unless `--force` is given.
+
+Run it from any directory, against any repo:
+
+```sh
+/path/to/pip -prompt "<text>" -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+/path/to/pip config -repo <path> [-faust-bin <path>]
+```
+
+Flags and environment (the complete configuration surface): `-prompt`,
+`-repo`, `-resolver faust|stub`, `-provider` (env `PIP_PROVIDER`),
+`-faust-bin` (env `PIP_FAUST_BIN`, then PATH). Exit codes: `0` ok, `1` usage
+error, `2` loop failure (including a guard deny or an unavailable transport).
+
+**Isolation statement.** The artifact installs nothing into the host and
+keeps no hidden host state. The only configuration surface is `-provider` /
+`PIP_PROVIDER`, `-faust-bin` / `PIP_FAUST_BIN`, and jai_faust's own
+`FAUST_STATE_DIR` (consumed by jai_faust itself, never by PIP). The only
+writes are the proposed `jai_faust.yml` manifest in the target repo (the
+`config` subcommand, only when absent) and grant proposals made through
+`jai_faust grant --propose` (propose-only; PIP never grants). A hermetic
+test (`cmd/pip/hermetic_test.go`) proves it: the packaged binary runs from
+an arbitrary directory against a fixture repo with an empty PATH and only
+`-faust-bin`, exits 0, and writes nothing outside the fixture repo.
+
 ## Config flow
 
 `pip config -repo <path> [-faust-bin <path>]` runs the faust config
