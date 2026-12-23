@@ -1,0 +1,24 @@
+/* PIP's surface is ONLY the mascot: the canvas fills the viewport and there
+ * is no page chrome, panel, legend or button (design/pip-mascot.md,
+ * "The surface"). */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: #0a0f1a; /* deep navy stage, matches PALETTE.backgroundNavy */
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+}
+
+.stage canvas {
+  display: block;
+  touch-action: none;
+}
