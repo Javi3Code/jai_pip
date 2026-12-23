@@ -33,6 +33,23 @@ never modifies, patches or forks faust. Per `jai_faust` SPEC §13.2, faust
 ships no model-calling runtime: a consumer that wants model execution brings
 its own harness and provider — that is PIP.
 
+## Built on
+
+PIP is built on pinned base versions:
+
+| Base | Pinned version | How PIP consumes it |
+| --- | --- | --- |
+| jai_faust | `v1.6.1` | a separate binary; PIP reads its contract only through the public interfaces |
+| Rhizoma | `v0.6.7` | through an adapter |
+
+The pins live in code as the `FaustVersion` and `RhizomaVersion` constants in
+`internal/version`, guarded by a test that fails on drift. A pin is a
+deliberate request: it is updated only by a future wave that re-checks the
+consumption surfaces (faust/v1 envelope, exit codes 0-5,
+`guard --stage pre-tool` verdict shape, ACP/connector surface, Rhizoma
+adapter) — never silently. The upgrade/readaptation policy is documented in
+`docs/versions-policy.md` (local-only scaffolding, ignored by git).
+
 ## Seed status
 
 This repository is at **v0.1.0**: a design seed. What exists is the design —
