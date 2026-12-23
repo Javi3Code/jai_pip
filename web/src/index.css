@@ -22,3 +22,107 @@ body {
   display: block;
   touch-action: none;
 }
+
+/* Prompt shell (PIP-07): the floating glassy bar is part of the mascot's
+ * surface (design/pip-mascot.md, S2/S4) — translucent glass over the stage,
+ * cyan glow accents from the contract palette, no page chrome. */
+.prompt-shell {
+  position: fixed;
+  left: 50%;
+  bottom: 11%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: min(26rem, 82vw);
+  padding: 0.55rem 0.7rem;
+  border-radius: 1.1rem;
+  background: rgba(11, 14, 20, 0.5);
+  border: 1px solid rgba(63, 217, 255, 0.45);
+  box-shadow:
+    0 0 26px rgba(63, 217, 255, 0.22),
+    inset 0 0 14px rgba(63, 217, 255, 0.07);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+}
+
+.prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.prompt-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f5f8fc;
+  caret-color: #3fd9ff;
+  font: inherit;
+  font-size: 1rem;
+  letter-spacing: 0.02em;
+}
+
+.prompt-input::placeholder {
+  color: rgba(245, 248, 252, 0.4);
+}
+
+.prompt-send,
+.prompt-close {
+  flex: none;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: 50%;
+  border: 1px solid rgba(63, 217, 255, 0.5);
+  background: rgba(63, 217, 255, 0.12);
+  color: #3fd9ff;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.prompt-send:hover:not(:disabled),
+.prompt-close:hover {
+  background: rgba(63, 217, 255, 0.28);
+  box-shadow: 0 0 12px rgba(63, 217, 255, 0.45);
+}
+
+.prompt-send:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.prompt-close {
+  border-color: rgba(255, 185, 205, 0.5);
+  background: rgba(255, 185, 205, 0.1);
+  color: #ffb9cd;
+}
+
+.prompt-close:hover {
+  background: rgba(255, 185, 205, 0.25);
+  box-shadow: 0 0 12px rgba(255, 185, 205, 0.4);
+}
+
+.prompt-busy,
+.prompt-response,
+.prompt-error {
+  padding: 0 0.25rem;
+  font-size: 0.9rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.prompt-busy {
+  color: rgba(63, 217, 255, 0.8);
+}
+
+.prompt-response {
+  color: #f5f8fc;
+}
+
+.prompt-error {
+  color: #ffb9cd;
+}

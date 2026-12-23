@@ -1,0 +1,168 @@
+// Unit test for the pure prompt-shell state module (PIP-07 T1, S1/S2/S4).
+// Asserts state transitions only — no DOM, no fetch, no three.js.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  initialShellState,
+  shellReducer,
+  type ShellState,
+} from './shell.ts';
+
+/** Helper: apply a sequence of actions and return the final state. */
+function apply(state: ShellState, ...actions: Parameters<typeof shellReducer>[1][]): ShellState {
+  return actions.reduce(shellReducer, state);
+}
+
+test('initial state is closed, empty and idle', () => {
+  assert.equal(initialShellState.open, false);
+  assert.equal(initialShellState.draft, '');
+  assert.equal(initialShellState.status, 'idle');
+  assert.equal(initialShellState.response, null);
+  assert.equal(initialShellState.error, null);
+  assert.equal(initialShellState.exitCode, null);
+});
+
+test('toggle opens the shell and toggling again closes it back to rest', () => {
+  const opened = apply(initialShellState, { type: 'toggle' });
+  assert.equal(opened.open, true);
+  assert.equal(opened.status, 'idle');
+
+  const closed = apply(opened, { type: 'toggle' });
+  assert.deepEqual(closed, initialShellState, 'closing must return to the rest pose');
+});
+
+test('open when already open and close when closed are no-ops', () => {
+  const opened = apply(initialShellState, { type: 'open' });
+  assert.deepEqual(apply(opened, { type: 'open' }), opened);
+  assert.deepEqual(apply(initialShellState, { type: 'close' }), initialShellState);
+});
+
+test('close resets an open shell with a draft back to rest', () => {
+  const withDraft = apply(initialShellState, { type: 'open' }, { type: 'draft', text: 'hello' });
+  assert.equal(withDraft.draft, 'hello');
+  assert.deepEqual(apply(withDraft, { type: 'close' }), initialShellState);
+});
+
+test('draft updates the text without changing open or lifecycle state', () => {
+  const state = apply(initialShellState, { type: 'draft', text: 'fix the build' });
+  assert.equal(state.draft, 'fix the build');
+  assert.equal(state.open, false);
+  assert.equal(state.status, 'idle');
+});
+
+test('submit is ignored while closed or with an empty/blank draft', () => {
+  // Closed shell: submit must not start a lifecycle.
+  assert.deepEqual(
+    apply(initialShellState, { type: 'submit' }),
+    initialShellState,
+  );
+  // Open but empty draft: no submission.
+  const openEmpty = apply(initialShellState, { type: 'open' });
+  assert.deepEqual(apply(openEmpty, { type: 'submit' }), openEmpty);
+  const openBlank = apply(openEmpty, { type: 'draft', text: '   ' });
+  assert.deepEqual(apply(openBlank, { type: 'submit' }), openBlank);
+});
+
+test('submit with text while open moves the lifecycle to submitting', () => {
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'run the loop' },
+    { type: 'submit' },
+  );
+  assert.equal(submitting.open, true);
+  assert.equal(submitting.status, 'submitting');
+  assert.equal(submitting.draft, 'run the loop', 'draft is kept while submitting');
+});
+
+test('submitSuccess only applies from submitting and records the response', () => {
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+  );
+  const done = apply(submitting, {
+    type: 'submitSuccess',
+    response: 'loop finished',
+    exitCode: 0,
+  });
+  assert.equal(done.status, 'done');
+  assert.equal(done.response, 'loop finished');
+  assert.equal(done.exitCode, 0);
+  assert.equal(done.error, null);
+});
+
+test('submitFailure only applies from submitting and records the honest error', () => {
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+  );
+  const failed = apply(submitting, {
+    type: 'submitFailure',
+    error: 'transport failure: faust resolver missing',
+    exitCode: 2,
+  });
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.error, 'transport failure: faust resolver missing');
+  assert.equal(failed.exitCode, 2);
+  assert.equal(failed.response, null);
+});
+
+test('a success or failure outside submitting never fakes a result', () => {
+  // Idle shell: a stray success must not render as a response.
+  assert.deepEqual(
+    apply(initialShellState, { type: 'submitSuccess', response: 'x', exitCode: 0 }),
+    initialShellState,
+  );
+  assert.deepEqual(
+    apply(initialShellState, { type: 'submitFailure', error: 'x', exitCode: 2 }),
+    initialShellState,
+  );
+  // Done shell: a second result cannot overwrite the first.
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'ok', exitCode: 0 },
+  );
+  assert.deepEqual(
+    apply(done, { type: 'submitFailure', error: 'late', exitCode: 2 }),
+    done,
+  );
+});
+
+test('closing mid-flight discards the lifecycle; a late result is ignored', () => {
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+  );
+  const closed = apply(submitting, { type: 'close' });
+  assert.deepEqual(closed, initialShellState);
+  assert.deepEqual(
+    apply(closed, { type: 'submitSuccess', response: 'late', exitCode: 0 }),
+    initialShellState,
+  );
+});
+
+test('reopening after a completed run starts fresh', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'ok', exitCode: 0 },
+  );
+  const reopened = apply(done, { type: 'toggle' }, { type: 'toggle' }, { type: 'open' });
+  assert.equal(reopened.open, true);
+  assert.equal(reopened.status, 'idle');
+  assert.equal(reopened.response, null);
+  assert.equal(reopened.error, null);
+  assert.equal(reopened.draft, '');
+});

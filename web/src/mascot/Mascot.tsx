@@ -95,7 +95,18 @@ const glowMaterialProps = {
   toneMapped: false,
 } as const;
 
-export function Mascot() {
+export interface MascotProps {
+  /**
+   * Called when an eye pill is pressed (a click, not a drag) — the prompt
+   * shell opens/closes (PIP-07 T1, S1). Optional so the rest pose keeps
+   * working without it.
+   */
+  onEyePress?: () => void;
+  /** When true the mouth opens wide for the prompt shell (S2). */
+  mouthOpen?: boolean;
+}
+
+export function Mascot({ onEyePress, mouthOpen = false }: MascotProps = {}) {
   const visorGeo = useMemo(
     () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 0.09, 1.015),
     [],
@@ -142,6 +153,10 @@ export function Mascot() {
   const dragRef = useRef({ active: false, x: 0, y: 0 });
   const rootRef = useRef<THREE.Group>(null);
   const eyeRefs = useRef<Array<THREE.Group | null>>([null, null]);
+  const mouthRef = useRef<THREE.Group>(null);
+  // Where an eye press started (screen px), so pointerup can tell a press
+  // from a drag without breaking the drag wiring.
+  const eyePressRef = useRef<{ x: number; y: number } | null>(null);
 
   useFrame((_, delta) => {
     // Clamp the step so a backgrounded tab cannot fling the ball on return.
@@ -167,6 +182,15 @@ export function Mascot() {
     for (const eye of eyeRefs.current) {
       eye?.scale.set(1, blink, 1);
     }
+
+    // Mouth: ease wide open while the prompt shell is up, back to the smile
+    // at rest (PIP-07, S2: the shell is the mouth opening wide).
+    const mouth = mouthRef.current;
+    if (mouth) {
+      const target = mouthOpen ? 2.6 : 1;
+      const next = mouth.scale.x + (target - mouth.scale.x) * Math.min(1, dt * 12);
+      mouth.scale.setScalar(next);
+    }
   });
 
   const onPointerDown = (e: ThreeEvent<PointerEvent>) => {
@@ -184,8 +208,17 @@ export function Mascot() {
     dragRef.current.x = e.clientX;
     dragRef.current.y = e.clientY;
   };
-  const endDrag = () => {
+  const endDrag = (e?: ThreeEvent<PointerEvent>) => {
     dragRef.current.active = false;
+    // A pointerup that barely moved after starting on an eye is a press on
+    // that eye, not a drag (PIP-07, S1). Anything else leaves drag alone.
+    const press = eyePressRef.current;
+    eyePressRef.current = null;
+    if (press && e && onEyePress) {
+      const dx = e.clientX - press.x;
+      const dy = e.clientY - press.y;
+      if (dx * dx + dy * dy <= 64) onEyePress(); // <= 8px of travel
+    }
   };
 
   return (
@@ -238,6 +271,11 @@ export function Mascot() {
             eyeRefs.current[i] = g;
           }}
           onUpdate={(g) => g.lookAt(0, 0, 0)}
+          onPointerDown={(e) => {
+            // Record the press; do NOT stopPropagation so the root still
+            // starts its drag. The press is confirmed on pointerup.
+            eyePressRef.current = { x: e.clientX, y: e.clientY };
+          }}
         >
           <mesh rotation-z={side * 0.12}>
             <capsuleGeometry args={[EYE_RADIUS, EYE_LENGTH, 8, 20]} />
@@ -250,16 +288,19 @@ export function Mascot() {
         </group>
       ))}
 
-      {/* mouth — small pink/lilac smile below and centred on the visor */}
-      <mesh position={mouthPos} rotation-x={-0.2} rotation-z={Math.PI * 1.12}>
-        <torusGeometry args={[0.14, 0.032, 12, 40, Math.PI * 0.76]} />
-        <meshStandardMaterial
-          color={PALETTE.smilePink}
-          emissive={PALETTE.smilePink}
-          emissiveIntensity={1.4}
-          toneMapped={false}
-        />
-      </mesh>
+      {/* mouth — small pink/lilac smile below and centred on the visor;
+          the group scales wide open while the prompt shell is up */}
+      <group ref={mouthRef} position={mouthPos}>
+        <mesh rotation-x={-0.2} rotation-z={Math.PI * 1.12}>
+          <torusGeometry args={[0.14, 0.032, 12, 40, Math.PI * 0.76]} />
+          <meshStandardMaterial
+            color={PALETTE.smilePink}
+            emissive={PALETTE.smilePink}
+            emissiveIntensity={1.4}
+            toneMapped={false}
+          />
+        </mesh>
+      </group>
 
       {/* headband — charcoal arc over the top with a thin cyan light strip */}
       <mesh rotation-z={Math.PI * 0.12} castShadow>
