@@ -50,14 +50,46 @@ consumption surfaces (faust/v1 envelope, exit codes 0-5,
 adapter) — never silently. The upgrade/readaptation policy is documented in
 `docs/versions-policy.md` (local-only scaffolding, ignored by git).
 
-## Seed status
+## Implementation status
 
-This repository is at **v0.1.0**: a design seed. What exists is the design —
-the mascot's visual and interaction contract (`design/pip-mascot.md`) and the
-living 3D artboard direction (`design/pip-mascot-3d/01-living-ball.html`).
-What does not exist is any implementation: no agent loop, no runtime, nothing
-runnable. The roadmap and the rest of the working knowledge are local-only
+The core is implemented on branch `feat/core-loop`:
+
+- **Mini loop + `pip` CLI** (PIP-01, commit `3d1fe57`): the
+  provider-agnostic loop — receive a prompt, resolve the repo's contract,
+  plan, act, report — with a deterministic stub provider.
+- **Version pins** (commit `8427b6e`): jai_faust `v1.6.1` and Rhizoma
+  `v0.6.7`, pinned in `internal/version` with the upgrade/readaptation policy
+  in `docs/versions-policy.md` (local-only).
+- **Faust harness + guard gate** (PIP-03, commit `bb268ee`): contract reads
+  (`show --json`, `session --json`, `plan --json`, `show --task`) consuming
+  the faust/v1 envelope and honoring exit codes 0-5, and every command line
+  judged through `jai_faust guard --stage pre-tool` before execution; a deny
+  blocks execution.
+- **Declared provider connector seam** (PIP-02, commit `762ad27`): the loop
+  speaks only the provider interface; the connector is declared, the provider
+  is not baked in.
+
+What is still open: the PIP-04..PIP-10 roadmap (faust-config expertise
+flows, deployable isolated packaging, the 3D mascot, the eye → mouth prompt
+shell, STT gadget, TTS mode, gadget extensibility); the concrete
+`jai_inference` transport adapter (the default declared name `jai_inference`
+has no transport yet — the repo does not exist yet — so a default run exits
+honestly with code 2 until it does); and the advisory follow-ups from the
+core review. Nothing is published or installed; delivery remains the user's
+decision. The roadmap and the rest of the working knowledge are local-only
 scaffolding, ignored by git.
+
+### Build and run
+
+```sh
+go build ./cmd/pip        # Go 1.27 module, stdlib only
+./pip -prompt "<text>" -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+```
+
+Declared connectors: `stub`, `echo`, `commands`. Exit codes: `0` ok,
+`1` usage error, `2` loop failure (including a guard deny or the missing
+`jai_inference` transport). The faust wiring resolves the contract through
+`jai_faust` and gates every command line through `guard --stage pre-tool`.
 
 ## Pointers
 
