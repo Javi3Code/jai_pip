@@ -563,7 +563,7 @@ func TestRunServeHelpDescribesSubcommand(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (flag.ErrHelp; stderr: %s)", code, errBuf.String())
 	}
-	for _, want := range []string{"pip serve", "-addr", "127.0.0.1:8798", "-dist", "web/dist", "-repo", "-provider", "-resolver", "-faust-bin"} {
+	for _, want := range []string{"pip serve", "-addr", "127.0.0.1:8798", "-dist", "web/dist", "-stt-url", "127.0.0.1:8082", "POST /api/stt", "-repo", "-provider", "-resolver", "-faust-bin"} {
 		if !strings.Contains(errBuf.String(), want) {
 			t.Errorf("serve help does not mention %q:\n%s", want, errBuf.String())
 		}

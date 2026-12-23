@@ -5,7 +5,7 @@
 // Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 //	pip config -repo <path> [-faust-bin <path>]
-//	pip serve [-addr <host:port>] [-dist <dir>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+//	pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 // The `serve` subcommand (PIP-07 T2, S1+S3) bridges the browser prompt shell
 // to the loop: it serves the built web/dist assets and exposes
@@ -14,7 +14,16 @@
 // the frozen JSON contract {"ok": true, "response": ..., "exitCode": 0} on
 // success or {"ok": false, "error": ..., "exitCode": n} on failure — the
 // loop's honest error, never a silent fallback. It binds loopback by
-// default (127.0.0.1:8798) and exposes only those two routes.
+// default (127.0.0.1:8798) and exposes only those routes.
+//
+// The STT bridge (PIP-08 T2, S1+S3) adds POST /api/stt: a multipart wav
+// capture is forwarded to the host's omlx STT upstream (-stt-url, default
+// http://127.0.0.1:8082) at /v1/audio/transcriptions with model
+// parakeet-tdt-0.6b-v3, answering {"ok": true, "text": ..., "exitCode": 0}
+// on success or {"ok": false, "error": ..., "exitCode": n} on failure —
+// honest 400s for a missing or non-wav capture, honest 502s when the STT
+// upstream fails, is unreachable or times out; never a silent fallback,
+// never fake text.
 //
 // The provider connector is declared, the provider is not baked in (S2):
 // -provider names a registered connector (stub, echo, commands, or the
@@ -86,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
-		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
@@ -101,6 +110,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "The serve subcommand bridges the browser prompt shell to the loop: it serves")
 		fmt.Fprintln(stderr, "the built web/dist assets and POST /api/prompt runs the mini loop once per")
 		fmt.Fprintln(stderr, "prompt, answering with the frozen JSON contract (see `pip serve -h`).")
+		fmt.Fprintln(stderr, "POST /api/stt bridges a wav capture to the host's omlx STT upstream")
+		fmt.Fprintln(stderr, "(-stt-url, default http://127.0.0.1:8082; see `pip serve -h`).")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
@@ -182,10 +193,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runServe runs the `pip serve` subcommand (PIP-07 T2, S1+S3): the browser
-// prompt shell bridge. It serves the built web/dist assets and exposes
-// POST /api/prompt, which runs the mini loop once per prompt with the same
-// wiring as `pip -prompt` (declared connector + resolver). Exit 0 while the
+// runServe runs the `pip serve` subcommand (PIP-07 T2, S1+S3; PIP-08 T2):
+// the browser prompt shell bridge. It serves the built web/dist assets,
+// exposes POST /api/prompt (the mini loop once per prompt, same wiring as
+// `pip -prompt`) and POST /api/stt (the STT gadget bridge: a multipart wav
+// capture forwarded to the host's omlx STT upstream). Exit 0 while the
 // server runs, 1 on usage error (including an unregistered declared
 // connector), 2 when the server cannot start or dies.
 func runServe(args []string, stdout, stderr io.Writer) int {
@@ -193,12 +205,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", serve.DefaultAddr, "listen address (default: 127.0.0.1:8798 — loopback only)")
 	dist := fs.String("dist", "web/dist", "built web assets directory to serve (default: web/dist)")
+	sttURL := fs.String("stt-url", serve.DefaultSTTURL, "STT upstream base URL the /api/stt bridge forwards to (default: http://127.0.0.1:8082 — the host's omlx forwarder)")
 	repo := fs.String("repo", "", "path to the working repo the prompt loop runs against")
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Serves the built web prompt shell (the -dist directory) and bridges the")
 		fmt.Fprintln(stderr, "browser to the agent loop: POST /api/prompt with body {\"prompt\": \"<text>\"}")
@@ -206,8 +219,20 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "`pip -prompt`) and answers {\"ok\": true, \"response\": ..., \"exitCode\": 0} on")
 		fmt.Fprintln(stderr, "success or {\"ok\": false, \"error\": ..., \"exitCode\": n} on failure — the")
 		fmt.Fprintln(stderr, "loop's honest error (exit 2 naming the failing component), never a silent")
-		fmt.Fprintln(stderr, "fallback. GET / and static assets serve -dist; when the build is absent,")
-		fmt.Fprintln(stderr, "GET / fails with 503 naming the missing build. Only these two routes are")
+		fmt.Fprintln(stderr, "fallback.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "POST /api/stt bridges the STT gadget (PIP-08): a multipart wav capture")
+		fmt.Fprintln(stderr, "(field \"file\") is forwarded to the STT upstream (-stt-url, default")
+		fmt.Fprintln(stderr, "http://127.0.0.1:8082 — the host's omlx forwarder) at")
+		fmt.Fprintln(stderr, "/v1/audio/transcriptions with model parakeet-tdt-0.6b-v3, answering")
+		fmt.Fprintln(stderr, "{\"ok\": true, \"text\": ..., \"exitCode\": 0} on success (an empty transcript")
+		fmt.Fprintln(stderr, "is a success with \"text\": \"\") or {\"ok\": false, \"error\": ..., \"exitCode\": n}")
+		fmt.Fprintln(stderr, "on failure: 400 exitCode 1 for a missing or non-wav capture, 502 exitCode")
+		fmt.Fprintln(stderr, "2 when the STT upstream fails, is unreachable or times out — the error")
+		fmt.Fprintln(stderr, "names the failing component, never a silent fallback, never fake text.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "GET / and static assets serve -dist; when the build is absent,")
+		fmt.Fprintln(stderr, "GET / fails with 503 naming the missing build. Only these routes are")
 		fmt.Fprintln(stderr, "exposed; everything else is 404. Binds loopback by default.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
@@ -256,13 +281,14 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		Provider: p,
 		Resolver: *resolver,
 		FaustBin: *faustBin,
+		STTURL:   *sttURL,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, resolver: %s, provider: %s)\n",
-		*addr, *dist, *repo, *resolver, declared)
+	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, resolver: %s, provider: %s, stt-url: %s)\n",
+		*addr, *dist, *repo, *resolver, declared, *sttURL)
 	srv := &http.Server{Addr: *addr, Handler: handler}
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)
