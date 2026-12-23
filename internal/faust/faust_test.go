@@ -1,4 +1,4 @@
-package faust
+package faust_test
 
 import (
 	"context"
@@ -9,149 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
 )
-
-// fakeScript is the fake jai_faust binary: a shell script under testdata that
-// emits canned faust/v1 documents and exit codes. Committed tests never
-// depend on the real jai_faust binary.
-const fakeScript = "testdata/fake_faust.sh"
-
-// envelope builds one faust/v1 document (SPEC §4.2): every member present.
-func envelope(command string, ok bool, data string, exitCode int) string {
-	errPart := "null"
-	if !ok {
-		errPart = `{"code":"` + errorCodeFor(exitCode) + `","message":"faust failure","retryable":false}`
-	}
-	return fmt.Sprintf(
-		`{"schema":"faust/v1","command":%q,"ok":%v,"data":%s,"warnings":[],"error":%s,"meta":{"exit_code":%d},"next":[]}`,
-		command, ok, data, errPart, exitCode,
-	)
-}
-
-func errorCodeFor(exitCode int) string {
-	switch exitCode {
-	case 1:
-		return "usage"
-	case 2:
-		return "config_invalid"
-	case 3:
-		return "not_found"
-	case 4:
-		return "external_failure"
-	case 5:
-		return "capability_not_granted"
-	}
-	return "unknown"
-}
-
-// fakeDir is the fake binary's response directory.
-type fakeDir struct{ dir string }
-
-// newFake prepares the fake binary: response files for every command
-// (default: a valid ok envelope, exit 0) and a fresh call log.
-func newFake(t *testing.T) (*fakeDir, *Client) {
-	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("FAKE_FAUST_DIR", dir)
-	f := &fakeDir{dir: dir}
-	f.set(t, "show", envelope("show", true, `{"name":"demo"}`, 0), 0)
-	f.set(t, "session", envelope("session", true, `{"capabilities":[]}`, 0), 0)
-	f.set(t, "plan", envelope("plan", true, `{"context_routes":[]}`, 0), 0)
-	f.set(t, "show_task", envelope("show", true, `{"task":"t","route":"none"}`, 0), 0)
-	f.set(t, "guard", guardEnvelope("allow", 0), 0)
-	bin := fakeBin(t)
-	return f, &Client{Bin: bin}
-}
-
-// set writes one canned response: stdout document and exit code.
-func (f *fakeDir) set(t *testing.T, cmd, stdout string, exit int) {
-	t.Helper()
-	mustWrite(t, filepath.Join(f.dir, cmd+".out"), stdout)
-	mustWrite(t, filepath.Join(f.dir, cmd+".exit"), fmt.Sprint(exit))
-}
-
-func (f *fakeDir) calls(t *testing.T) []string {
-	t.Helper()
-	return readLines(t, filepath.Join(f.dir, "calls.log"))
-}
-
-func (f *fakeDir) pwd(t *testing.T) string {
-	t.Helper()
-	lines := readLines(t, filepath.Join(f.dir, "pwd.log"))
-	if len(lines) == 0 {
-		t.Fatal("fake binary was never called")
-	}
-	return lines[0]
-}
-
-func (f *fakeDir) guardStdin(t *testing.T) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.dir, "guard.stdin"))
-	if err != nil {
-		t.Fatalf("guard stdin not recorded: %v", err)
-	}
-	return string(data)
-}
-
-func fakeBin(t *testing.T) string {
-	t.Helper()
-	abs, err := filepath.Abs(fakeScript)
-	if err != nil {
-		t.Fatalf("resolve fake script: %v", err)
-	}
-	if err := os.Chmod(abs, 0o755); err != nil {
-		t.Fatalf("chmod fake script: %v", err)
-	}
-	return abs
-}
-
-func mustWrite(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
-func readLines(t *testing.T, path string) []string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	s := string(data)
-	if s == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimRight(s, "\n"), "\n")
-}
-
-func guardEnvelope(decision string, exitCode int) string {
-	violations := "[]"
-	next := "[]"
-	if decision == "deny" {
-		violations = `[{"code":"deny_path","pattern":"odd/**","input":"odd/x.md","boundary":"boundaries.deny_paths[0]","rule":"deny_paths[0]","reason":"this path is denied"}]`
-		next = `["this path is denied"]`
-	}
-	data := fmt.Sprintf(
-		`{"stage":"pre-tool","decision":%q,"violations":%s,"limits":[],"next":%s,"provenance":"declared"}`,
-		decision, violations, next,
-	)
-	ok := decision == "allow"
-	errPart := "null"
-	if !ok {
-		errPart = `{"code":"guard_violations","message":"pre-tool: 1 violation(s) detected","retryable":false}`
-	}
-	return fmt.Sprintf(
-		`{"schema":"faust/v1","command":"guard","ok":%v,"data":%s,"warnings":[],"error":%s,"meta":{"exit_code":%d},"next":[]}`,
-		ok, data, errPart, exitCode,
-	)
-}
 
 // ---- envelope parsing -----------------------------------------------------
 
 func TestShowParsesValidEnvelope(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "show", envelope("show", true, `{"name":"demo","short":"d"}`, 0), 0)
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"demo","short":"d"}`, 0), 0)
 	env, err := c.Show(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("Show: %v", err)
@@ -177,16 +44,16 @@ func TestShowParsesValidEnvelope(t *testing.T) {
 }
 
 func TestShowRunsInRepoDirAndSendsJSONFlag(t *testing.T) {
-	f, c := newFake(t)
+	f, c := fausttest.New(t)
 	repo := t.TempDir()
 	if _, err := c.Show(context.Background(), repo); err != nil {
 		t.Fatalf("Show: %v", err)
 	}
-	calls := f.calls(t)
+	calls := f.Calls(t)
 	if len(calls) != 1 || calls[0] != "show --json" {
 		t.Errorf("calls = %q, want [show --json]", calls)
 	}
-	if got := f.pwd(t); got != repo {
+	if got := f.Pwd(t); got != repo {
 		t.Errorf("fake ran in %q, want repo dir %q", got, repo)
 	}
 }
@@ -203,10 +70,10 @@ func TestMalformedEnvelopeIsTypedError(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, c := newFake(t)
-			f.set(t, "show", tc.stdout, 0)
+			f, c := fausttest.New(t)
+			f.Set(t, "show", tc.stdout, 0)
 			_, err := c.Show(context.Background(), t.TempDir())
-			var malformed *MalformedError
+			var malformed *faust.MalformedError
 			if !errors.As(err, &malformed) {
 				t.Fatalf("Show error = %v (%T), want *MalformedError", err, err)
 			}
@@ -221,16 +88,16 @@ func TestExitCodeMapping(t *testing.T) {
 		exit int
 		want any // typed error to errors.As against
 	}{
-		{1, &UsageError{}},
-		{2, &ConfigInvalidError{}},
-		{3, &NotFoundError{}},
-		{4, &ExternalFailureError{}},
-		{5, &CapabilityNotGrantedError{}},
+		{1, &faust.UsageError{}},
+		{2, &faust.ConfigInvalidError{}},
+		{3, &faust.NotFoundError{}},
+		{4, &faust.ExternalFailureError{}},
+		{5, &faust.CapabilityNotGrantedError{}},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("exit-%d", tc.exit), func(t *testing.T) {
-			f, c := newFake(t)
-			f.set(t, "show", envelope("show", false, "null", tc.exit), tc.exit)
+			f, c := fausttest.New(t)
+			f.Set(t, "show", fausttest.EnvDoc("show", false, "null", tc.exit), tc.exit)
 			_, err := c.Show(context.Background(), t.TempDir())
 			if err == nil {
 				t.Fatalf("Show: expected error for exit %d", tc.exit)
@@ -240,7 +107,7 @@ func TestExitCodeMapping(t *testing.T) {
 			if got != want {
 				t.Fatalf("error type = %s, want %s (err: %v)", got, want, err)
 			}
-			fe, ok := err.(FaustError)
+			fe, ok := err.(faust.FaustError)
 			if !ok {
 				t.Fatalf("error %v does not implement FaustError", err)
 			}
@@ -257,10 +124,10 @@ func TestExitCodeMapping(t *testing.T) {
 func TestExitCodeMappingWithoutParseableEnvelope(t *testing.T) {
 	// Failure paths must still map by exit code even when stdout carries no
 	// parseable document (the typed error carries a nil envelope).
-	f, c := newFake(t)
-	f.set(t, "show", "", 3)
+	f, c := fausttest.New(t)
+	f.Set(t, "show", "", 3)
 	_, err := c.Show(context.Background(), t.TempDir())
-	var nf *NotFoundError
+	var nf *faust.NotFoundError
 	if !errors.As(err, &nf) {
 		t.Fatalf("error = %v (%T), want *NotFoundError", err, err)
 	}
@@ -270,7 +137,7 @@ func TestExitCodeMappingWithoutParseableEnvelope(t *testing.T) {
 }
 
 func TestExitZeroIsNotAnError(t *testing.T) {
-	_, c := newFake(t)
+	_, c := fausttest.New(t)
 	if _, err := c.Show(context.Background(), t.TempDir()); err != nil {
 		t.Fatalf("Show on exit 0: %v", err)
 	}
@@ -278,15 +145,15 @@ func TestExitZeroIsNotAnError(t *testing.T) {
 
 func TestBinaryMissingIsNotAnExitCodeError(t *testing.T) {
 	t.Setenv("FAKE_FAUST_DIR", t.TempDir())
-	c := &Client{Bin: filepath.Join(t.TempDir(), "no-such-jai_faust")}
+	c := &faust.Client{Bin: filepath.Join(t.TempDir(), "no-such-jai_faust")}
 	_, err := c.Show(context.Background(), t.TempDir())
-	var binErr *BinaryError
+	var binErr *faust.BinaryError
 	if !errors.As(err, &binErr) {
 		t.Fatalf("error = %v (%T), want *BinaryError", err, err)
 	}
 	// A missing binary is a local condition: it must never masquerade as a
 	// faust exit code inside 0-5.
-	var fe FaustError
+	var fe faust.FaustError
 	if errors.As(err, &fe) {
 		t.Fatalf("BinaryError must not implement FaustError: %v", err)
 	}
@@ -298,7 +165,7 @@ func TestBinaryMissingIsNotAnExitCodeError(t *testing.T) {
 // contract, never a typed exit error and never a silent acceptance.
 func TestMapExitRejectsOutOfRangeCode(t *testing.T) {
 	for _, exit := range []int{-1, 6, 99} {
-		err := MapExit(exit, nil)
+		err := faust.MapExit(exit, nil)
 		if err == nil {
 			t.Fatalf("MapExit(%d, nil) = nil, want an error", exit)
 		}
@@ -308,7 +175,7 @@ func TestMapExitRejectsOutOfRangeCode(t *testing.T) {
 		if !strings.Contains(err.Error(), "0-5") {
 			t.Errorf("MapExit(%d) error = %q, want it to mention the 0-5 contract", exit, err)
 		}
-		var fe FaustError
+		var fe faust.FaustError
 		if errors.As(err, &fe) {
 			t.Errorf("MapExit(%d) error %v must not be a FaustError (no code inside 0-5 is invented)", exit, err)
 		}
@@ -318,12 +185,12 @@ func TestMapExitRejectsOutOfRangeCode(t *testing.T) {
 // ---- show --task ------------------------------------------------------------
 
 func TestShowTaskPassesTaskAndJSON(t *testing.T) {
-	f, c := newFake(t)
+	f, c := fausttest.New(t)
 	_, err := c.ShowTask(context.Background(), t.TempDir(), "build the thing")
 	if err != nil {
 		t.Fatalf("ShowTask: %v", err)
 	}
-	calls := f.calls(t)
+	calls := f.Calls(t)
 	if len(calls) != 1 || calls[0] != "show --task build the thing --json" {
 		t.Errorf("calls = %q, want [show --task build the thing --json]", calls)
 	}
@@ -332,8 +199,8 @@ func TestShowTaskPassesTaskAndJSON(t *testing.T) {
 // ---- guard --stage pre-tool -------------------------------------------------
 
 func TestGuardAllowVerdict(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "guard", guardEnvelope("allow", 0), 0)
+	f, c := fausttest.New(t)
+	f.Set(t, "guard", fausttest.GuardDoc("allow", 0), 0)
 	v, err := c.GuardPreTool(context.Background(), t.TempDir(), "go test ./...")
 	if err != nil {
 		t.Fatalf("GuardPreTool: %v", err)
@@ -347,18 +214,18 @@ func TestGuardAllowVerdict(t *testing.T) {
 	if len(v.Violations) != 0 {
 		t.Errorf("Violations = %v, want none on allow", v.Violations)
 	}
-	calls := f.calls(t)
+	calls := f.Calls(t)
 	if len(calls) != 1 || calls[0] != "guard --stage pre-tool --json" {
 		t.Errorf("calls = %q, want [guard --stage pre-tool --json]", calls)
 	}
-	if got := f.guardStdin(t); got != "go test ./...\n" {
+	if got := f.GuardStdin(t); got != "go test ./...\n" {
 		t.Errorf("guard stdin = %q, want %q", got, "go test ./...\n")
 	}
 }
 
 func TestGuardDenyVerdictIsNotAnError(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "guard", guardEnvelope("deny", 5), 5)
+	f, c := fausttest.New(t)
+	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
 	v, err := c.GuardPreTool(context.Background(), t.TempDir(), "cat odd/tasks/feature.md")
 	if err != nil {
 		t.Fatalf("GuardPreTool on deny: %v (deny is a verdict, not an error)", err)
@@ -379,10 +246,10 @@ func TestGuardDenyVerdictIsNotAnError(t *testing.T) {
 }
 
 func TestGuardNonVerdictExitIsTypedError(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "guard", envelope("guard", false, "null", 2), 2)
+	f, c := fausttest.New(t)
+	f.Set(t, "guard", fausttest.EnvDoc("guard", false, "null", 2), 2)
 	_, err := c.GuardPreTool(context.Background(), t.TempDir(), "go test ./...")
-	var ci *ConfigInvalidError
+	var ci *faust.ConfigInvalidError
 	if !errors.As(err, &ci) {
 		t.Fatalf("error = %v (%T), want *ConfigInvalidError", err, err)
 	}
@@ -394,14 +261,14 @@ func TestGuardNonVerdictExitIsTypedError(t *testing.T) {
 // not-ok envelope is an inconsistent document — the gate fails closed and
 // never serves an allow it cannot trust.
 func TestGuardAllowPathWithNotOkEnvelopeFailsClosed(t *testing.T) {
-	f, c := newFake(t)
+	f, c := fausttest.New(t)
 	doc := `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"inconsistent envelope","retryable":false},"meta":{"exit_code":0},"next":[]}`
-	f.set(t, "guard", doc, 0)
+	f.Set(t, "guard", doc, 0)
 	_, err := c.GuardPreTool(context.Background(), t.TempDir(), "go test ./...")
 	if err == nil {
 		t.Fatal("GuardPreTool with exit 0 and envelope ok=false: expected fail-closed error, got nil")
 	}
-	var malformed *MalformedError
+	var malformed *faust.MalformedError
 	if !errors.As(err, &malformed) {
 		t.Fatalf("error = %v (%T), want *MalformedError", err, err)
 	}
@@ -414,9 +281,9 @@ func TestGuardAllowPathWithNotOkEnvelopeFailsClosed(t *testing.T) {
 // the deny path (exit 5) carries ok=false with the guard_violations error.
 // A deny verdict served on an ok envelope is inconsistent — fail closed.
 func TestGuardDenyPathWithOkEnvelopeFailsClosed(t *testing.T) {
-	f, c := newFake(t)
+	f, c := fausttest.New(t)
 	doc := `{"schema":"faust/v1","command":"guard","ok":true,"data":{"stage":"pre-tool","decision":"deny","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":null,"meta":{"exit_code":5},"next":[]}`
-	f.set(t, "guard", doc, 5)
+	f.Set(t, "guard", doc, 5)
 	if _, err := c.GuardPreTool(context.Background(), t.TempDir(), "cat secret/x"); err == nil {
 		t.Fatal("GuardPreTool with exit 5 and envelope ok=true: expected fail-closed error, got nil")
 	}
@@ -425,13 +292,13 @@ func TestGuardDenyPathWithOkEnvelopeFailsClosed(t *testing.T) {
 func TestGuardInconsistentVerdictFailsClosed(t *testing.T) {
 	// exit 0 but decision deny: inconsistent — the client must not serve an
 	// allow verdict; the gate fails closed on the error.
-	f, c := newFake(t)
-	f.set(t, "guard", guardEnvelope("deny", 0), 0)
+	f, c := fausttest.New(t)
+	f.Set(t, "guard", fausttest.GuardDoc("deny", 0), 0)
 	if _, err := c.GuardPreTool(context.Background(), t.TempDir(), "go test ./..."); err == nil {
 		t.Fatal("expected error for exit 0 with decision deny, got nil")
 	}
 	// exit 5 but decision allow: same discipline.
-	f.set(t, "guard", guardEnvelope("allow", 5), 5)
+	f.Set(t, "guard", fausttest.GuardDoc("allow", 5), 5)
 	if _, err := c.GuardPreTool(context.Background(), t.TempDir(), "go test ./..."); err == nil {
 		t.Fatal("expected error for exit 5 with decision allow, got nil")
 	}
@@ -443,31 +310,23 @@ func TestGuardInconsistentVerdictFailsClosed(t *testing.T) {
 // faust binary resolution (R3-path-faust-bin-unproved): with Bin empty, the
 // client resolves "jai_faust" from PATH at call time and runs it.
 func TestBinaryResolvedFromPathWhenBinEmpty(t *testing.T) {
+	// The shared harness prepares FAKE_FAUST_DIR and the canned show
+	// response; install the fake script as `jai_faust` at the front of
+	// PATH so the client resolves it from PATH at call time.
+	f, _ := fausttest.New(t)
 	dir := t.TempDir()
-	t.Setenv("FAKE_FAUST_DIR", dir)
-	src, err := filepath.Abs(fakeScript)
-	if err != nil {
-		t.Fatalf("resolve fake script: %v", err)
-	}
-	data, err := os.ReadFile(src)
+	data, err := os.ReadFile(fausttest.Script(t))
 	if err != nil {
 		t.Fatalf("read fake script: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "jai_faust"), data, 0o755); err != nil {
 		t.Fatalf("install fake jai_faust on PATH: %v", err)
 	}
-	// Canned show response for the fake binary.
-	if err := os.WriteFile(filepath.Join(dir, "show.out"), []byte(`{"schema":"faust/v1","command":"show","ok":true,"data":{"name":"demo"},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`), 0o644); err != nil {
-		t.Fatalf("write show.out: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "show.exit"), []byte("0"), 0o644); err != nil {
-		t.Fatalf("write show.exit: %v", err)
-	}
 	// The fake dir wins; the rest of PATH stays intact for the shell
 	// utilities the fake script needs (cat, etc.).
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	c := &Client{Bin: ""} // empty Bin: resolve from PATH
+	c := &faust.Client{Bin: ""} // empty Bin: resolve from PATH
 	env, err := c.Show(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("Show via PATH-resolved binary: %v", err)
@@ -475,7 +334,7 @@ func TestBinaryResolvedFromPathWhenBinEmpty(t *testing.T) {
 	if !env.OK {
 		t.Error("envelope ok = false, want true")
 	}
-	calls := readLines(t, filepath.Join(dir, "calls.log"))
+	calls := f.Calls(t)
 	if len(calls) != 1 || calls[0] != "show --json" {
 		t.Errorf("calls = %q, want [show --json] (the PATH-resolved binary really ran)", calls)
 	}
@@ -487,16 +346,16 @@ func TestBinaryResolvedFromPathWhenBinEmpty(t *testing.T) {
 func TestBinaryMissingFromPathIsBinaryError(t *testing.T) {
 	t.Setenv("FAKE_FAUST_DIR", t.TempDir())
 	t.Setenv("PATH", t.TempDir()) // hermetic: no jai_faust anywhere
-	c := &Client{Bin: ""}
+	c := &faust.Client{Bin: ""}
 	_, err := c.Show(context.Background(), t.TempDir())
-	var binErr *BinaryError
+	var binErr *faust.BinaryError
 	if !errors.As(err, &binErr) {
 		t.Fatalf("error = %v (%T), want *BinaryError", err, err)
 	}
 	if !strings.Contains(binErr.Path, "jai_faust") {
 		t.Errorf("BinaryError.Path = %q, want it to name jai_faust", binErr.Path)
 	}
-	var fe FaustError
+	var fe faust.FaustError
 	if errors.As(err, &fe) {
 		t.Errorf("BinaryError must not implement FaustError: %v", err)
 	}
@@ -505,9 +364,9 @@ func TestBinaryMissingFromPathIsBinaryError(t *testing.T) {
 // ---- session / plan ----------------------------------------------------------
 
 func TestSessionAndPlanConsumeEnvelope(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "session", envelope("session", true, `{"capabilities":[{"id":"checks/declared","status":"granted"}]}`, 0), 0)
-	f.set(t, "plan", envelope("plan", true, `{"context_routes":["guard-rules"]}`, 0), 0)
+	f, c := fausttest.New(t)
+	f.Set(t, "session", fausttest.EnvDoc("session", true, `{"capabilities":[{"id":"checks/declared","status":"granted"}]}`, 0), 0)
+	f.Set(t, "plan", fausttest.EnvDoc("plan", true, `{"context_routes":["guard-rules"]}`, 0), 0)
 	sess, err := c.Session(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("Session: %v", err)
@@ -522,7 +381,7 @@ func TestSessionAndPlanConsumeEnvelope(t *testing.T) {
 	if plan.Command != "plan" {
 		t.Errorf("plan Command = %q", plan.Command)
 	}
-	calls := f.calls(t)
+	calls := f.Calls(t)
 	want := []string{"session --json", "plan --json"}
 	if strings.Join(calls, "|") != strings.Join(want, "|") {
 		t.Errorf("calls = %q, want %q", calls, want)

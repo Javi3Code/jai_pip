@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -100,8 +101,19 @@ func (r Report) Render() string {
 	return b.String()
 }
 
-// Run executes the mini loop: resolve the contract, plan, act, report.
-func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolver) (Report, error) {
+// stepAct is the shared loop's per-step execution seam: the loop drives
+// every plan step through it. Run wires it to the provider's Act; RunGated
+// (faust.go) wires it to the Executor seam so every command line passes the
+// guard gate first. attrs carries the step's declared command attributes
+// (cwd/env/timeout_s) when the step is a declared command.
+type stepAct func(ctx context.Context, step string, attrs DeclaredCommand) (string, error)
+
+// runLoop is the single mini loop implementation shared by Run and RunGated
+// (R2-DUP-LOOP): resolve the contract, plan, act through the seam, report.
+// Completed steps are preserved on failure: the report carries the
+// observations of the steps that ran plus the failure (R4-partial-progress-
+// lost) — completed progress is never discarded.
+func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct) (Report, error) {
 	contract, err := r.Resolve(ctx, repo)
 	if err != nil {
 		return Report{}, fmt.Errorf("resolve contract: %w", err)
@@ -117,14 +129,45 @@ func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolve
 		Contract: contract,
 		Plan:     plan,
 	}
+	// declaredByCmd maps each declared command line to its declared
+	// attributes so the loop honors cwd/env/timeout_s per step
+	// (R3-declared-command-attrs-dropped). Deterministic: names are
+	// visited in sorted order, so the first declaration of a command
+	// line wins.
+	declaredByCmd := make(map[string]DeclaredCommand, len(contract.Commands))
+	cmdNames := make([]string, 0, len(contract.Commands))
+	for name := range contract.Commands {
+		cmdNames = append(cmdNames, name)
+	}
+	sort.Strings(cmdNames)
+	for _, name := range cmdNames {
+		dc := contract.Commands[name]
+		if _, dup := declaredByCmd[dc.Cmd]; !dup {
+			declaredByCmd[dc.Cmd] = dc
+		}
+	}
 	for _, step := range plan {
-		out, err := p.Act(ctx, prompt, step)
+		out, err := act(ctx, step, declaredByCmd[step])
 		if err != nil {
-			return Report{}, fmt.Errorf("act %q: %w", step, err)
+			// Preserve the completed steps: the report carries the
+			// observations of the steps that ran plus the failure —
+			// completed progress is never discarded
+			// (R4-partial-progress-lost).
+			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
+			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
 		rep.Results = append(rep.Results, fmt.Sprintf("%s => %s", step, out))
 	}
 	return rep, nil
+}
+
+// Run executes the mini loop: resolve the contract, plan, act, report. The
+// act phase goes through the provider's Act seam; the gated wiring
+// (RunGated) shares this same loop with an Executor seam instead.
+func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolver) (Report, error) {
+	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
+		return p.Act(ctx, prompt, step)
+	})
 }
 
 // StubProvider is a deterministic stand-in used until the declared connector

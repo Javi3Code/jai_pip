@@ -33,6 +33,16 @@ never modifies, patches or forks faust. Per `jai_faust` SPEC §13.2, faust
 ships no model-calling runtime: a consumer that wants model execution brings
 its own harness and provider — that is PIP.
 
+## Trust boundary
+
+The faust guard is a **decision gate, not a sandbox**: `guard --stage
+pre-tool` serves one deterministic verdict per command line and a deny blocks
+execution, but an allow verdict does not cage what runs — PIP is the PEP,
+faust is the PDP. PIP must therefore only be pointed at **trusted
+repositories**: repos whose contract and declared commands you trust, since
+an allow verdict means the command runs with PIP's own privileges. Pointing
+PIP at an untrusted repo is an owner decision the gate cannot undo.
+
 ## Built on
 
 PIP is built on pinned base versions:
@@ -48,7 +58,8 @@ deliberate request: it is updated only by a future wave that re-checks the
 consumption surfaces (faust/v1 envelope, exit codes 0-5,
 `guard --stage pre-tool` verdict shape, ACP/connector surface, Rhizoma
 adapter) — never silently. The upgrade/readaptation policy is documented in
-`docs/versions-policy.md` (local-only scaffolding, ignored by git).
+[`docs/versions-policy.md`](docs/versions-policy.md) — tracked in the repo,
+the single source of truth for the pins.
 
 ## Implementation status
 
@@ -59,7 +70,7 @@ The core is implemented on branch `feat/core-loop`:
   plan, act, report — with a deterministic stub provider.
 - **Version pins** (commit `8427b6e`): jai_faust `v1.6.1` and Rhizoma
   `v0.6.7`, pinned in `internal/version` with the upgrade/readaptation policy
-  in `docs/versions-policy.md` (local-only).
+  in `docs/versions-policy.md`.
 - **Faust harness + guard gate** (PIP-03, commit `bb268ee`): contract reads
   (`show --json`, `session --json`, `plan --json`, `show --task`) consuming
   the faust/v1 envelope and honoring exit codes 0-5, and every command line
@@ -77,8 +88,9 @@ The core is implemented on branch `feat/core-loop`:
 
 What is still open: the PIP-04..PIP-10 roadmap (faust-config expertise
 flows, deployable isolated packaging, the 3D mascot, the eye → mouth prompt
-shell, STT gadget, TTS mode, gadget extensibility); and the advisory
-follow-ups from the core review. Nothing is published or installed;
+shell, STT gadget, TTS mode, gadget extensibility). The advisory follow-ups
+from the core review are closed (hardening units T1+T2 of
+`odd/tasks/pip-hardening-faust.md`). Nothing is published or installed;
 delivery remains the user's decision. The roadmap and the rest of the
 working knowledge are local-only scaffolding, ignored by git.
 

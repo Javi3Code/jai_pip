@@ -1,0 +1,77 @@
+# Version pinning and upgrade/readaptation policy
+
+This document is tracked in the repo and is the single source of truth for
+the version pins (R2-MISSING-CONTEXT-POLICY: the README "Built on" section
+and `internal/version` point here, so the policy must be reachable from the
+repo). The durable mirrors are the **Built on** section of `README.md` and
+the code-level pins — the constants in `internal/version` (`FaustVersion`,
+`RhizomaVersion`), pinned by `internal/version/version_test.go`.
+
+## Current pins
+
+| Base | Pinned version | How PIP consumes it |
+| --- | --- | --- |
+| jai_faust | `v1.6.1` | separate binary; PIP reads the contract only through its public interfaces |
+| Rhizoma | `v0.6.7` | through an adapter |
+
+Verified in `odd/tasks/pip-core.md` Log L4 (2026-12-23): jai_faust tag
+`v1.6.1` (HEAD `0c8a596`), Rhizoma tag `v0.6.7` (HEAD `4f59dc5`).
+
+## The rule: the pin is a deliberate request, never silent
+
+A base-version pin changes only when a **future wave explicitly requests the
+bump**. No wave, refactor, or dependency update may move a pin silently:
+
+1. The request names the new jai_faust and/or Rhizoma version and why.
+2. The wave updates, in the same change: the constant in `internal/version`,
+   the pin test's expected values (so the test fails first on drift), and the
+   **Built on** section of `README.md`.
+3. The re-check checklist below is executed and its results recorded before
+   the wave closes.
+
+If a base version moves upstream without a request, PIP stays on the pin;
+the drift is reported, not absorbed.
+
+## Re-check checklist when moving to a new base version
+
+For each surface PIP consumes, re-verify against the new version before and
+after the bump:
+
+- **faust/v1 envelope shape** — every contract read (`show --json`,
+  `session --json`, `plan --json`, `show --task`) still emits the faust/v1
+  envelope PIP's harness parses. Any field added, renamed, removed, or
+  restructured is a readaptation point.
+- **Exit codes 0-5** — the full exit-code contract still holds for every
+  command PIP invokes; PIP's handling of each code (success, not-found,
+  invalid input, etc.) still matches the new version's behavior.
+- **`guard --stage pre-tool` verdict shape** — the guard verdict PIP consumes
+  as its decision gate (allow/deny and its payload) is unchanged. The guard
+  is a decision gate, not a sandbox; PIP is the PEP, faust is the PDP. Any
+  change to the verdict shape blocks execution semantics and must be
+  readapted before the bump lands.
+- **ACP/connector surface** — the declared provider connector seam (ACP and
+  the default `jai_inference` wiring) still connects through the same
+  interfaces; changing the connector must still change the provider without
+  a code change in the loop.
+- **Rhizoma adapter surface** — the adapter's contract with Rhizoma still
+  matches; any interface change in the new Rhizoma version is readapted in
+  the adapter, never leaked into the loop.
+
+## Readaptation procedure
+
+1. Build the new jai_faust from source (it is a Go module, `cmd/jai_faust`;
+   it is not expected on PATH) and the target Rhizoma version.
+2. Bump the pins per the rule above (test first: watch the pin test fail on
+   the old values, then update).
+3. Walk the re-check checklist; fix every readaptation point in the harness,
+   the guard gate, the connector seam, or the Rhizoma adapter.
+4. Re-run the end-to-end verification against the real `jai_faust` binary on
+   the fixture repo (the T5-style check): one task through the loop with a
+   guard verdict before every executed command.
+5. Record the outcome in the wave that requested the bump.
+
+## Out of scope
+
+- Forking, patching, or vendoring jai_faust or Rhizoma into PIP: PIP is a
+  consumer only.
+- Bumping pins as a side effect of unrelated work.

@@ -330,62 +330,33 @@ func (CommandProvider) Plan(ctx context.Context, prompt string, c Contract) ([]s
 	return steps, nil
 }
 
+// ErrCommandProviderCannotAct is the named error CommandProvider.Act
+// returns (R2-MISLEADING-PROVIDER-ACT): the commands provider has no
+// execution path of its own — its plan steps are the repo's declared
+// command lines, and executing them requires the faust guard gate, which
+// only the gated loop (RunGated) provides. A direct Act would run declared
+// commands with no guard verdict, so Act refuses honestly with this named
+// error instead of pretending to execute.
+var ErrCommandProviderCannotAct = errors.New("commands provider cannot act directly: its steps are declared command lines that must pass the faust guard gate, which only the gated loop (RunGated) provides; direct execution would bypass the gate — use the gated wiring (-resolver faust) or a provider with its own execution path (stub, echo, jai_inference)")
+
 // Act implements Provider. CommandProvider has no execution path of its
-// own: it executes through the loop's Executor seam (RunGated), which is
-// where the guard gate lives.
+// own: its steps are the repo's declared command lines, and executing them
+// requires the guard gate that only the gated loop provides. Act refuses
+// with the named error naming exactly that, instead of a misleading
+// "executes through the loop executor" claim (R2-MISLEADING-PROVIDER-ACT).
 func (CommandProvider) Act(ctx context.Context, prompt string, step string) (string, error) {
-	return "", fmt.Errorf("commands provider executes through the loop executor (use RunGated)")
+	return "", fmt.Errorf("%w (step %q)", ErrCommandProviderCannotAct, step)
 }
 
 // RunGated executes the mini loop with a command-execution seam: planning
 // goes through the Provider; every command line the loop executes in the act
 // phase goes through ex. In production ex is a GatedExecutor, so every
 // command PIP executes is preceded by a guard verdict and a deny blocks
-// execution. Plan steps are command lines.
+// execution. Plan steps are command lines. RunGated shares the single loop
+// implementation (runLoop in agent.go) with the non-gated Run — the gate is
+// the seam, not a duplicated loop (R2-DUP-LOOP).
 func RunGated(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor) (Report, error) {
-	contract, err := r.Resolve(ctx, repo)
-	if err != nil {
-		return Report{}, fmt.Errorf("resolve contract: %w", err)
-	}
-	plan, err := p.Plan(ctx, prompt, contract)
-	if err != nil {
-		return Report{}, fmt.Errorf("plan: %w", err)
-	}
-	rep := Report{
-		Provider: p.Name(),
-		Repo:     filepath.Clean(repo),
-		Prompt:   prompt,
-		Contract: contract,
-		Plan:     plan,
-	}
-	// declaredByCmd maps each declared command line to its declared
-	// attributes so the loop honors cwd/env/timeout_s per step
-	// (R3-declared-command-attrs-dropped). Deterministic: names are
-	// visited in sorted order, so the first declaration of a command
-	// line wins.
-	declaredByCmd := make(map[string]DeclaredCommand, len(contract.Commands))
-	cmdNames := make([]string, 0, len(contract.Commands))
-	for name := range contract.Commands {
-		cmdNames = append(cmdNames, name)
-	}
-	sort.Strings(cmdNames)
-	for _, name := range cmdNames {
-		dc := contract.Commands[name]
-		if _, dup := declaredByCmd[dc.Cmd]; !dup {
-			declaredByCmd[dc.Cmd] = dc
-		}
-	}
-	for _, step := range plan {
-		out, err := ex.Execute(ctx, step, declaredByCmd[step])
-		if err != nil {
-			// Preserve the completed steps: the report carries the
-			// observations of the steps that ran plus the failure —
-			// completed progress is never discarded
-			// (R4-partial-progress-lost).
-			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
-			return rep, fmt.Errorf("act %q: %w", step, err)
-		}
-		rep.Results = append(rep.Results, fmt.Sprintf("%s => %s", step, out))
-	}
-	return rep, nil
+	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
+		return ex.Execute(ctx, step, attrs)
+	})
 }

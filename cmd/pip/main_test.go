@@ -7,10 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
 )
 
 const fixtureRepo = "../../internal/agent/testdata/fixture-repo"
-const fakeScriptRel = "../../internal/faust/testdata/fake_faust.sh"
 const fakeOmlxScriptRel = "../../internal/provider/testdata/fake_omlx_client.sh"
 
 func TestRunSuccess(t *testing.T) {
@@ -80,25 +81,18 @@ func TestRunDeterministicStdout(t *testing.T) {
 
 // ---- faust wiring (T2, S3) ----------------------------------------------------
 
-// fakeFaust prepares the fake jai_faust binary and returns its path.
+// fakeFaust prepares the shared fake jai_faust harness (fausttest) with
+// the fixture contract's default responses and returns the fake binary
+// path.
 func fakeFaust(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("FAKE_FAUST_DIR", dir)
-	abs, err := filepath.Abs(fakeScriptRel)
-	if err != nil {
-		t.Fatalf("resolve fake script: %v", err)
-	}
-	if err := os.Chmod(abs, 0o755); err != nil {
-		t.Fatalf("chmod fake script: %v", err)
-	}
-	// Default responses: a fixture contract with one declared command.
-	set(t, dir, "show", `{"schema":"faust/v1","command":"show","ok":true,"data":{"name":"fixture-repo","purpose":"fixture","commands":{"greet":{"cmd":"echo hello-from-fixture","cwd":"","timeout_s":30,"env":{}}}},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "session", `{"schema":"faust/v1","command":"session","ok":true,"data":{"capabilities":[]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "plan", `{"schema":"faust/v1","command":"plan","ok":true,"data":{"context_routes":["fixture-task"]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "show_task", `{"schema":"faust/v1","command":"show","ok":true,"data":{},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "guard", `{"schema":"faust/v1","command":"guard","ok":true,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"provenance":"declared"},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	return abs
+	f, _ := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"fixture-repo","purpose":"fixture","commands":{"greet":{"cmd":"echo hello-from-fixture","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
+	f.Set(t, "session", fausttest.EnvDoc("session", true, `{"capabilities":[]}`, 0), 0)
+	f.Set(t, "plan", fausttest.EnvDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
+	f.Set(t, "show_task", fausttest.EnvDoc("show", true, `{}`, 0), 0)
+	f.Set(t, "guard", fausttest.GuardDoc("allow", 0), 0)
+	return f.Bin()
 }
 
 func set(t *testing.T, dir, cmd, stdout string, exit int) {
@@ -240,23 +234,13 @@ func TestRunFaustBinFlagOverridesEnv(t *testing.T) {
 }
 
 func TestRunGuardDenyBlocksCommand(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("FAKE_FAUST_DIR", dir)
-	abs, err := filepath.Abs(fakeScriptRel)
-	if err != nil {
-		t.Fatalf("resolve fake script: %v", err)
-	}
-	if err := os.Chmod(abs, 0o755); err != nil {
-		t.Fatalf("chmod fake script: %v", err)
-	}
-	set(t, dir, "show", `{"schema":"faust/v1","command":"show","ok":true,"data":{"name":"fixture-repo","commands":{"mark":{"cmd":"touch pip-deny-marker","cwd":"","timeout_s":30,"env":{}}}},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "session", `{"schema":"faust/v1","command":"session","ok":true,"data":{"capabilities":[]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "plan", `{"schema":"faust/v1","command":"plan","ok":true,"data":{"context_routes":[]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "guard", `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"deny","violations":[{"code":"deny_path","pattern":"**","input":"touch pip-deny-marker","boundary":"boundaries.deny_paths[0]","rule":"deny_paths[0]","reason":"this path is denied"}],"limits":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"pre-tool: 1 violation(s) detected","retryable":false},"meta":{"exit_code":5},"next":[]}`, 5)
+	f, _ := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"fixture-repo","commands":{"mark":{"cmd":"touch pip-deny-marker","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
+	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
 
 	repo := t.TempDir()
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", abs, "-provider", "commands"}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands"}, &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2 (loop failure on deny; stderr: %s)", code, errBuf.String())
 	}
@@ -273,23 +257,14 @@ func TestRunGuardDenyBlocksCommand(t *testing.T) {
 // a guard response with exit 0 but envelope ok=false fails the loop with
 // exit 2, naming the guard — the command never runs.
 func TestRunGuardNotOkEnvelopeFailsClosed(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("FAKE_FAUST_DIR", dir)
-	abs, err := filepath.Abs(fakeScriptRel)
-	if err != nil {
-		t.Fatalf("resolve fake script: %v", err)
-	}
-	if err := os.Chmod(abs, 0o755); err != nil {
-		t.Fatalf("chmod fake script: %v", err)
-	}
-	set(t, dir, "show", `{"schema":"faust/v1","command":"show","ok":true,"data":{"name":"fixture-repo","commands":{"mark":{"cmd":"touch pip-notok-marker","cwd":"","timeout_s":30,"env":{}}}},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "session", `{"schema":"faust/v1","command":"session","ok":true,"data":{"capabilities":[]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "plan", `{"schema":"faust/v1","command":"plan","ok":true,"data":{"context_routes":[]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
-	set(t, dir, "guard", `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"inconsistent envelope","retryable":false},"meta":{"exit_code":0},"next":[]}`, 0)
+	f, _ := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"fixture-repo","commands":{"mark":{"cmd":"touch pip-notok-marker","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
+	doc := `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"inconsistent envelope","retryable":false},"meta":{"exit_code":0},"next":[]}`
+	f.Set(t, "guard", doc, 0)
 
 	repo := t.TempDir()
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", abs, "-provider", "commands"}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands"}, &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2 (loop failure on not-ok guard envelope; stderr: %s)", code, errBuf.String())
 	}

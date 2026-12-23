@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -132,5 +133,39 @@ func TestStubResolverReadsFixtureTask(t *testing.T) {
 func TestRunFailsOnMissingRepo(t *testing.T) {
 	if _, err := Run(context.Background(), "p", "testdata/does-not-exist", StubProvider{}, StubResolver{}); err == nil {
 		t.Fatal("Run on missing repo: expected error, got nil")
+	}
+}
+
+// failingProvider succeeds on every step except failOn, which it fails.
+type failingProvider struct{ failOn string }
+
+func (p failingProvider) Name() string { return "failing" }
+
+func (p failingProvider) Plan(ctx context.Context, prompt string, c Contract) ([]string, error) {
+	return []string{"step one", "step two", "step three"}, nil
+}
+
+func (p failingProvider) Act(ctx context.Context, prompt string, step string) (string, error) {
+	if step == p.failOn {
+		return "", fmt.Errorf("boom")
+	}
+	return "done: " + step, nil
+}
+
+// TestRunPreservesCompletedStepsOnFailure pins the folded-in T1 handoff
+// (R2-DUP-LOOP / R4-partial-progress-lost): the non-gated Run preserves
+// completed steps on failure — the report carries the observations of the
+// steps that ran plus the failure; completed progress is never discarded.
+func TestRunPreservesCompletedStepsOnFailure(t *testing.T) {
+	rep, err := Run(context.Background(), "p", fixtureRepo, failingProvider{failOn: "step two"}, StubResolver{})
+	if err == nil {
+		t.Fatal("Run with a failing later step: expected error, got nil")
+	}
+	joined := strings.Join(rep.Results, "\n")
+	if !strings.Contains(joined, "step one => done: step one") {
+		t.Errorf("report lost the completed step:\nResults = %q\nerr = %v", rep.Results, err)
+	}
+	if !strings.Contains(joined, "step two") {
+		t.Errorf("report does not carry the failure:\nResults = %q\nerr = %v", rep.Results, err)
 	}
 }

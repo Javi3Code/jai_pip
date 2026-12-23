@@ -11,102 +11,23 @@ import (
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
 )
-
-// The fake jai_faust binary lives under internal/faust/testdata; committed
-// tests never depend on the real binary.
-
-const fakeScriptRel = "../faust/testdata/fake_faust.sh"
-
-type fakeDir struct{ dir string }
-
-func newFake(t *testing.T) (*fakeDir, *faust.Client) {
-	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("FAKE_FAUST_DIR", dir)
-	f := &fakeDir{dir: dir}
-	f.set(t, "show", envDoc("show", true, `{"name":"demo","purpose":"demo purpose","commands":{}}`, 0), 0)
-	f.set(t, "session", envDoc("session", true, `{"capabilities":[]}`, 0), 0)
-	f.set(t, "plan", envDoc("plan", true, `{"context_routes":[]}`, 0), 0)
-	f.set(t, "show_task", envDoc("show", true, `{}`, 0), 0)
-	f.set(t, "guard", guardDoc("allow", 0), 0)
-	abs, err := filepath.Abs(fakeScriptRel)
-	if err != nil {
-		t.Fatalf("resolve fake script: %v", err)
-	}
-	if err := os.Chmod(abs, 0o755); err != nil {
-		t.Fatalf("chmod fake script: %v", err)
-	}
-	return f, &faust.Client{Bin: abs}
-}
-
-func (f *fakeDir) set(t *testing.T, cmd, stdout string, exit int) {
-	t.Helper()
-	mustWrite(t, filepath.Join(f.dir, cmd+".out"), stdout)
-	mustWrite(t, filepath.Join(f.dir, cmd+".exit"), fmt.Sprint(exit))
-}
-
-func (f *fakeDir) calls(t *testing.T) []string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.dir, "calls.log"))
-	if err != nil {
-		return nil
-	}
-	return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-}
-
-func mustWrite(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
-func envDoc(command string, ok bool, data string, exitCode int) string {
-	errPart := "null"
-	if !ok {
-		errPart = `{"code":"faust_failure","message":"faust failure","retryable":false}`
-	}
-	return fmt.Sprintf(
-		`{"schema":"faust/v1","command":%q,"ok":%v,"data":%s,"warnings":[],"error":%s,"meta":{"exit_code":%d},"next":[]}`,
-		command, ok, data, errPart, exitCode,
-	)
-}
-
-func guardDoc(decision string, exitCode int) string {
-	violations := "[]"
-	if decision == "deny" {
-		violations = `[{"code":"deny_path","pattern":"secret/**","input":"secret/x","boundary":"boundaries.deny_paths[0]","rule":"deny_paths[0]","reason":"this path is denied"}]`
-	}
-	data := fmt.Sprintf(
-		`{"stage":"pre-tool","decision":%q,"violations":%s,"limits":[],"provenance":"declared"}`,
-		decision, violations,
-	)
-	ok := decision == "allow"
-	errPart := "null"
-	if !ok {
-		errPart = `{"code":"guard_violations","message":"pre-tool: 1 violation(s) detected","retryable":false}`
-	}
-	return fmt.Sprintf(
-		`{"schema":"faust/v1","command":"guard","ok":%v,"data":%s,"warnings":[],"error":%s,"meta":{"exit_code":%d},"next":[]}`,
-		ok, data, errPart, exitCode,
-	)
-}
 
 // ---- faust-backed ContractResolver ------------------------------------------
 
 func TestFaustResolverReadsContractFromShowAndSession(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "show", envDoc("show", true, `{
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{
 		"name":"fixture-repo","short":"fixture","purpose":"the fixture contract",
 		"commands":{"build":{"cmd":"echo built","cwd":"","timeout_s":30,"env":{}},
 		            "test":{"cmd":"echo tested","cwd":"","timeout_s":30,"env":{}}},
 		"context":{"links":[],"docs":[]}}`, 0), 0)
-	f.set(t, "session", envDoc("session", true, `{
+	f.Set(t, "session", fausttest.EnvDoc("session", true, `{
 		"repo_root":"/repo","rules":{},"tools":{},"subagents":[],"prompts":[],
 		"capabilities":[{"id":"checks/declared","type":"checks","name":"declared","fingerprint":"sha256:x","status":"granted","source":{"repo":"nearest","path":"/repo/jai_faust.yml"}}],
 		"contract_generation":"gen-1"}`, 0), 0)
-	f.set(t, "plan", envDoc("plan", true, `{"context_routes":["guard-rules","build"]}`, 0), 0)
+	f.Set(t, "plan", fausttest.EnvDoc("plan", true, `{"context_routes":["guard-rules","build"]}`, 0), 0)
 
 	repo := t.TempDir()
 	contract, err := FaustResolver{Client: c}.Resolve(context.Background(), repo)
@@ -132,7 +53,7 @@ func TestFaustResolverReadsContractFromShowAndSession(t *testing.T) {
 	if contract.Commands["build"].TimeoutS != 30 {
 		t.Errorf("Commands[build].TimeoutS = %d, want 30", contract.Commands["build"].TimeoutS)
 	}
-	calls := f.calls(t)
+	calls := f.Calls(t)
 	joined := strings.Join(calls, "|")
 	for _, want := range []string{"show --json", "session --json", "plan --json"} {
 		if !strings.Contains(joined, want) {
@@ -142,8 +63,8 @@ func TestFaustResolverReadsContractFromShowAndSession(t *testing.T) {
 }
 
 func TestFaustResolverMapsTypedErrors(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "show", "", 3) // not found: no manifest
+	f, c := fausttest.New(t)
+	f.Set(t, "show", "", 3) // not found: no manifest
 	_, err := FaustResolver{Client: c}.Resolve(context.Background(), t.TempDir())
 	var nf *faust.NotFoundError
 	if !errors.As(err, &nf) {
@@ -152,7 +73,7 @@ func TestFaustResolverMapsTypedErrors(t *testing.T) {
 }
 
 func TestFaustResolverRejectsMissingRepo(t *testing.T) {
-	_, c := newFake(t)
+	_, c := fausttest.New(t)
 	if _, err := (FaustResolver{Client: c}).Resolve(context.Background(), filepath.Join(t.TempDir(), "nope")); err == nil {
 		t.Fatal("Resolve on missing repo: expected error, got nil")
 	}
@@ -169,8 +90,8 @@ func (e *recordingExecutor) Execute(ctx context.Context, cmdline string, attrs D
 }
 
 func TestGatedExecutorDenyBlocksExecution(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "guard", guardDoc("deny", 5), 5)
+	f, c := fausttest.New(t)
+	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
 	inner := &recordingExecutor{}
 	gx := GatedExecutor{Guard: FaustGuard{Client: c, Dir: t.TempDir()}, Inner: inner}
 	_, err := gx.Execute(context.Background(), "cat secret/keys.txt", DeclaredCommand{})
@@ -189,7 +110,7 @@ func TestGatedExecutorDenyBlocksExecution(t *testing.T) {
 }
 
 func TestGatedExecutorAllowPassesThrough(t *testing.T) {
-	_, c := newFake(t) // default guard: allow
+	_, c := fausttest.New(t) // default guard: allow
 	inner := &recordingExecutor{}
 	gx := GatedExecutor{Guard: FaustGuard{Client: c, Dir: t.TempDir()}, Inner: inner}
 	out, err := gx.Execute(context.Background(), "go test ./...", DeclaredCommand{})
@@ -205,8 +126,8 @@ func TestGatedExecutorAllowPassesThrough(t *testing.T) {
 }
 
 func TestGatedExecutorFailsClosedOnGuardError(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "guard", "", 2) // guard itself fails: invalid config
+	f, c := fausttest.New(t)
+	f.Set(t, "guard", "", 2) // guard itself fails: invalid config
 	inner := &recordingExecutor{}
 	gx := GatedExecutor{Guard: FaustGuard{Client: c, Dir: t.TempDir()}, Inner: inner}
 	_, err := gx.Execute(context.Background(), "go test ./...", DeclaredCommand{})
@@ -226,9 +147,9 @@ func TestGatedExecutorFailsClosedOnGuardError(t *testing.T) {
 // unchecked): a guard response with exit 0 but envelope ok=false is an
 // inconsistent document — the gate fails closed and the command never runs.
 func TestGatedExecutorFailsClosedOnNotOkAllowEnvelope(t *testing.T) {
-	f, c := newFake(t)
+	f, c := fausttest.New(t)
 	doc := `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"inconsistent envelope","retryable":false},"meta":{"exit_code":0},"next":[]}`
-	f.set(t, "guard", doc, 0)
+	f.Set(t, "guard", doc, 0)
 	inner := &recordingExecutor{}
 	gx := GatedExecutor{Guard: FaustGuard{Client: c, Dir: t.TempDir()}, Inner: inner}
 	_, err := gx.Execute(context.Background(), "go test ./...", DeclaredCommand{})
@@ -246,11 +167,11 @@ func TestGatedExecutorFailsClosedOnNotOkAllowEnvelope(t *testing.T) {
 // ---- the gated loop end-to-end on the fixture repo ----------------------------
 
 func TestRunGatedEndToEndOnFixtureRepo(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "show", envDoc("show", true, `{
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{
 		"name":"fixture-repo","purpose":"fixture",
 		"commands":{"greet":{"cmd":"echo hello-from-fixture","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
-	f.set(t, "plan", envDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
+	f.Set(t, "plan", fausttest.EnvDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
 
 	// Run against a copy of the committed fixture (R4-fixture-mutation-
 	// nondeterminism): the committed fixture stays pristine even when a
@@ -286,7 +207,7 @@ func TestRunGatedEndToEndOnFixtureRepo(t *testing.T) {
 	// One guard verdict per executed command line: the loop ran twice
 	// (determinism check), so two verdicts for the same command.
 	guardCalls := 0
-	for _, call := range f.calls(t) {
+	for _, call := range f.Calls(t) {
 		if strings.HasPrefix(call, "guard --stage pre-tool --json") {
 			guardCalls++
 		}
@@ -294,17 +215,17 @@ func TestRunGatedEndToEndOnFixtureRepo(t *testing.T) {
 	if guardCalls != 2 {
 		t.Errorf("guard calls = %d, want 2 (one verdict per executed command, loop ran twice)", guardCalls)
 	}
-	if got := readGuardStdin(t, f); got != "echo hello-from-fixture\n" {
+	if got := f.GuardStdin(t); got != "echo hello-from-fixture\n" {
 		t.Errorf("guard stdin = %q", got)
 	}
 }
 
 func TestRunGatedDenyBlocksTheCommand(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "show", envDoc("show", true, `{
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{
 		"name":"fixture-repo","purpose":"fixture",
 		"commands":{"mark":{"cmd":"touch gated-marker","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
-	f.set(t, "guard", guardDoc("deny", 5), 5)
+	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
 
 	repo := t.TempDir()
 	gx := GatedExecutor{
@@ -321,15 +242,6 @@ func TestRunGatedDenyBlocksTheCommand(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(repo, "gated-marker")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("denied command ran anyway: gated-marker exists (stat err: %v)", statErr)
 	}
-}
-
-func readGuardStdin(t *testing.T, f *fakeDir) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.dir, "guard.stdin"))
-	if err != nil {
-		t.Fatalf("guard stdin not recorded: %v", err)
-	}
-	return string(data)
 }
 
 // ---- partial progress and bounded output ------------------------------------
@@ -534,11 +446,11 @@ func copyDir(src, dst string) error {
 // nondeterminism end to end: a declared command with side effects runs
 // against the copy, and the committed fixture stays pristine.
 func TestRunGatedDoesNotMutateCommittedFixture(t *testing.T) {
-	f, c := newFake(t)
-	f.set(t, "show", envDoc("show", true, `{
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{
 		"name":"fixture-repo","purpose":"fixture",
 		"commands":{"mark":{"cmd":"touch pip-mutation-marker","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
-	f.set(t, "plan", envDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
+	f.Set(t, "plan", fausttest.EnvDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
 
 	repo := copyFixture(t)
 	gx := GatedExecutor{
@@ -559,6 +471,27 @@ func TestRunGatedDoesNotMutateCommittedFixture(t *testing.T) {
 }
 
 // ---- CommandProvider -----------------------------------------------------------
+
+// TestCommandProviderActRefusesHonestNamedError pins R2-MISLEADING-
+// PROVIDER-ACT: CommandProvider has no execution path of its own — its
+// steps are the repo's declared command lines, and executing them requires
+// the faust guard gate that only the gated loop provides. Act must refuse
+// with a clear, named error saying exactly that (never a misleading
+// "executes through the loop executor" claim, never a fake success).
+func TestCommandProviderActRefusesHonestNamedError(t *testing.T) {
+	_, err := CommandProvider{}.Act(context.Background(), "p", "echo hi")
+	if err == nil {
+		t.Fatal("Act: expected error, got nil")
+	}
+	if !errors.Is(err, ErrCommandProviderCannotAct) {
+		t.Errorf("error = %v, want it to wrap ErrCommandProviderCannotAct", err)
+	}
+	for _, want := range []string{"guard", "RunGated"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to name %q (why the commands provider cannot act)", err, want)
+		}
+	}
+}
 
 func TestCommandProviderPlansDeclaredCommandsDeterministically(t *testing.T) {
 	c := Contract{Commands: map[string]DeclaredCommand{
