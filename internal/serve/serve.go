@@ -40,6 +40,22 @@
 //	"text": "" — the bridge stays honest: never a silent fallback, never
 //	fake text.
 //
+// The TTS bridge (PIP-09 T2, S1+S3) adds one more route:
+//
+//	POST /api/tts, Content-Type application/json, body {"text": "<string>"}.
+//	The handler forwards the text to the configured TTS upstream (the host's
+//	omlx forwarder, -tts-url, default http://127.0.0.1:8082) at
+//	/v1/audio/speech with model Qwen3-TTS-12Hz-0.6B-Base-8bit:
+//
+//	  success: HTTP 200, Content-Type audio/wav, the upstream wav bytes as
+//	  the body (bounded to maxTTSBodyBytes; beyond it, an honest failure).
+//	  failure: {"ok": false, "error": "<message naming the component>",
+//	           "exitCode": <n>} JSON
+//
+//	empty/missing text or malformed JSON → exitCode 1, HTTP 400
+//	upstream non-2xx, unreachable, timeout, empty body, or a body beyond the
+//	cap → exitCode 2, HTTP 502. Never a silent fallback, never fake audio.
+//
 // Only these routes are exposed; everything else is 404.
 package serve
 
@@ -72,9 +88,26 @@ const DefaultSTTURL = "http://127.0.0.1:8082"
 // cannot pin the request.
 const DefaultSTTTimeout = 60 * time.Second
 
+// DefaultTTSURL is the default TTS upstream: the host's omlx audio runtime
+// loopback forwarder (PIP-09 S3, stock local-audio-runtime).
+const DefaultTTSURL = "http://127.0.0.1:8082"
+
+// DefaultTTSTimeout bounds the upstream TTS call so a hung TTS server
+// cannot pin the request.
+const DefaultTTSTimeout = 60 * time.Second
+
 // sttModel is the frozen transcription model of the host's omlx runtime
 // (PIP-08 S3): parakeet-tdt-0.6b-v3, model_type audio_stt.
 const sttModel = "parakeet-tdt-0.6b-v3"
+
+// ttsModel is the frozen synthesis model of the host's omlx runtime
+// (PIP-09 S3): Qwen3-TTS-12Hz-0.6B-Base-8bit, model_type audio_tts.
+const ttsModel = "Qwen3-TTS-12Hz-0.6B-Base-8bit"
+
+// maxTTSBodyBytes bounds the upstream wav body the bridge relays: a
+// spoken response is a few MB at most; beyond the cap the bridge fails
+// honestly instead of serving a truncated wav as success.
+const maxTTSBodyBytes = 32 << 20
 
 // maxSTTUploadBytes bounds the accepted wav capture (and the forwarded
 // multipart body): a browser capture is a few MB at most.
@@ -99,6 +132,11 @@ type Options struct {
 	STTURL string
 	// STTTimeout bounds the upstream STT call (default 60s).
 	STTTimeout time.Duration
+	// TTSURL is the TTS upstream base URL the /api/tts bridge forwards to
+	// (the host's omlx forwarder; default http://127.0.0.1:8082).
+	TTSURL string
+	// TTSTimeout bounds the upstream TTS call (default 60s).
+	TTSTimeout time.Duration
 }
 
 // Server is the pip serve HTTP handler.
@@ -133,12 +171,19 @@ func New(opts Options) (http.Handler, error) {
 	if opts.STTTimeout <= 0 {
 		opts.STTTimeout = DefaultSTTTimeout
 	}
+	if opts.TTSURL == "" {
+		opts.TTSURL = DefaultTTSURL
+	}
+	if opts.TTSTimeout <= 0 {
+		opts.TTSTimeout = DefaultTTSTimeout
+	}
 	return &Server{opts: opts, files: http.FileServer(http.Dir(opts.Dist))}, nil
 }
 
 // ServeHTTP routes the exposed surfaces: POST /api/prompt runs the mini
-// loop once, POST /api/stt bridges a wav capture to the STT upstream, and
-// GET / and static assets serve the dist directory. Everything else is 404.
+// loop once, POST /api/stt bridges a wav capture to the STT upstream,
+// POST /api/tts bridges response text to the TTS upstream, and GET / and
+// static assets serve the dist directory. Everything else is 404.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/prompt":
@@ -153,6 +198,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleSTT(w, r)
+	case r.URL.Path == "/api/tts":
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleTTS(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/"):
 		http.NotFound(w, r)
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
@@ -319,6 +370,100 @@ func (s *Server) handleSTT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSTT(w, http.StatusOK, sttResponse{OK: true, Text: up.Text, ExitCode: 0})
+}
+
+// ttsRequest is the frozen request body: {"text": "<string>"}.
+type ttsRequest struct {
+	Text string `json:"text"`
+}
+
+// ttsResponse is the frozen TTS failure shape: {"ok": false, "error":
+// "<message>", "exitCode": <n>}. Success is not JSON: it is HTTP 200 with
+// Content-Type audio/wav and the wav bytes as the body.
+type ttsResponse struct {
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	ExitCode int    `json:"exitCode"`
+}
+
+// writeTTSFailure answers with the frozen failure shape: an honest error
+// naming the failing component and the exit code (1 = bad request, 2 = TTS
+// upstream failure). Never a silent fallback, never fake audio.
+func writeTTSFailure(w http.ResponseWriter, status, exitCode int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(ttsResponse{Error: msg, ExitCode: exitCode})
+}
+
+// handleTTS bridges one response text to the TTS upstream (PIP-09 T2,
+// S1+S3): it validates the JSON request (a non-empty "text"), forwards the
+// text to <tts-url>/v1/audio/speech with model
+// Qwen3-TTS-12Hz-0.6B-Base-8bit and voice "default", and answers with the
+// upstream wav bytes (HTTP 200, Content-Type audio/wav) or the frozen JSON
+// failure contract. The upstream call is bounded by the configured timeout
+// and the body by maxTTSBodyBytes so a hung or runaway TTS server cannot
+// pin the request or serve a truncated wav as success.
+func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
+	var req ttsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeTTSFailure(w, http.StatusBadRequest, 1, "tts request: malformed JSON body: "+err.Error())
+		return
+	}
+	if req.Text == "" {
+		writeTTSFailure(w, http.StatusBadRequest, 1, "tts request: text is empty")
+		return
+	}
+
+	fwd, err := json.Marshal(map[string]string{
+		"model": ttsModel,
+		"input": req.Text,
+		"voice": "default",
+	})
+	if err != nil {
+		writeTTSFailure(w, http.StatusInternalServerError, 2, "tts: cannot build the upstream request: "+err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), s.opts.TTSTimeout)
+	defer cancel()
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.opts.TTSURL+"/v1/audio/speech", bytes.NewReader(fwd))
+	if err != nil {
+		writeTTSFailure(w, http.StatusBadGateway, 2, fmt.Sprintf("tts: upstream %s (omlx): %v", s.opts.TTSURL, err))
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		// Unreachable or timed out: name the component (the TTS upstream
+		// URL / omlx) honestly. Never a silent fallback, never fake audio.
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeTTSFailure(w, http.StatusBadGateway, 2, fmt.Sprintf("tts: upstream %s (omlx) timed out after %s", s.opts.TTSURL, s.opts.TTSTimeout))
+			return
+		}
+		writeTTSFailure(w, http.StatusBadGateway, 2, fmt.Sprintf("tts: upstream %s (omlx) unreachable: %v", s.opts.TTSURL, err))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		writeTTSFailure(w, http.StatusBadGateway, 2, fmt.Sprintf("tts: upstream %s (omlx) returned HTTP %d", s.opts.TTSURL, resp.StatusCode))
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTTSBodyBytes+1))
+	if err != nil {
+		writeTTSFailure(w, http.StatusBadGateway, 2, fmt.Sprintf("tts: upstream %s (omlx): cannot read the response body: %v", s.opts.TTSURL, err))
+		return
+	}
+	if len(data) > maxTTSBodyBytes {
+		writeTTSFailure(w, http.StatusBadGateway, 2, fmt.Sprintf("tts: upstream %s (omlx) returned a body exceeding the %d byte limit", s.opts.TTSURL, maxTTSBodyBytes))
+		return
+	}
+	if len(data) == 0 {
+		writeTTSFailure(w, http.StatusBadGateway, 2, fmt.Sprintf("tts: upstream %s (omlx) returned an empty body", s.opts.TTSURL))
+		return
+	}
+	w.Header().Set("Content-Type", "audio/wav")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 // isWav reports whether data carries the RIFF/WAVE magic: "RIFF" at offset

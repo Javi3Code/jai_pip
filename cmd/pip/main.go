@@ -5,7 +5,7 @@
 // Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 //	pip config -repo <path> [-faust-bin <path>]
-//	pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+//	pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 // The `serve` subcommand (PIP-07 T2, S1+S3) bridges the browser prompt shell
 // to the loop: it serves the built web/dist assets and exposes
@@ -24,6 +24,15 @@
 // honest 400s for a missing or non-wav capture, honest 502s when the STT
 // upstream fails, is unreachable or times out; never a silent fallback,
 // never fake text.
+//
+// The TTS bridge (PIP-09 T2, S1+S3) adds POST /api/tts: JSON {"text": ...}
+// is forwarded to the host's omlx TTS upstream (-tts-url, default
+// http://127.0.0.1:8082) at /v1/audio/speech with model
+// Qwen3-TTS-12Hz-0.6B-Base-8bit, answering HTTP 200 audio/wav bytes on
+// success or {"ok": false, "error": ..., "exitCode": n} on failure —
+// honest 400s for empty/missing text, honest 502s when the TTS upstream
+// fails, is unreachable, times out or returns an empty body; never a
+// silent fallback, never fake audio.
 //
 // The provider connector is declared, the provider is not baked in (S2):
 // -provider names a registered connector (stub, echo, commands, or the
@@ -95,7 +104,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
-		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
@@ -112,6 +121,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "prompt, answering with the frozen JSON contract (see `pip serve -h`).")
 		fmt.Fprintln(stderr, "POST /api/stt bridges a wav capture to the host's omlx STT upstream")
 		fmt.Fprintln(stderr, "(-stt-url, default http://127.0.0.1:8082; see `pip serve -h`).")
+		fmt.Fprintln(stderr, "POST /api/tts bridges response text to the host's omlx TTS upstream")
+		fmt.Fprintln(stderr, "(-tts-url, default http://127.0.0.1:8082; see `pip serve -h`).")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
@@ -193,11 +204,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runServe runs the `pip serve` subcommand (PIP-07 T2, S1+S3; PIP-08 T2):
-// the browser prompt shell bridge. It serves the built web/dist assets,
-// exposes POST /api/prompt (the mini loop once per prompt, same wiring as
-// `pip -prompt`) and POST /api/stt (the STT gadget bridge: a multipart wav
-// capture forwarded to the host's omlx STT upstream). Exit 0 while the
+// runServe runs the `pip serve` subcommand (PIP-07 T2, S1+S3; PIP-08 T2;
+// PIP-09 T2): the browser prompt shell bridge. It serves the built web/dist
+// assets, exposes POST /api/prompt (the mini loop once per prompt, same
+// wiring as `pip -prompt`), POST /api/stt (the STT gadget bridge: a
+// multipart wav capture forwarded to the host's omlx STT upstream) and
+// POST /api/tts (the TTS bridge: response text forwarded to the host's
+// omlx TTS upstream, wav bytes out). Exit 0 while the
 // server runs, 1 on usage error (including an unregistered declared
 // connector), 2 when the server cannot start or dies.
 func runServe(args []string, stdout, stderr io.Writer) int {
@@ -206,12 +219,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	addr := fs.String("addr", serve.DefaultAddr, "listen address (default: 127.0.0.1:8798 — loopback only)")
 	dist := fs.String("dist", "web/dist", "built web assets directory to serve (default: web/dist)")
 	sttURL := fs.String("stt-url", serve.DefaultSTTURL, "STT upstream base URL the /api/stt bridge forwards to (default: http://127.0.0.1:8082 — the host's omlx forwarder)")
+	ttsURL := fs.String("tts-url", serve.DefaultTTSURL, "TTS upstream base URL the /api/tts bridge forwards to (default: http://127.0.0.1:8082 — the host's omlx forwarder)")
 	repo := fs.String("repo", "", "path to the working repo the prompt loop runs against")
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Serves the built web prompt shell (the -dist directory) and bridges the")
 		fmt.Fprintln(stderr, "browser to the agent loop: POST /api/prompt with body {\"prompt\": \"<text>\"}")
@@ -230,6 +244,16 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "on failure: 400 exitCode 1 for a missing or non-wav capture, 502 exitCode")
 		fmt.Fprintln(stderr, "2 when the STT upstream fails, is unreachable or times out — the error")
 		fmt.Fprintln(stderr, "names the failing component, never a silent fallback, never fake text.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "POST /api/tts bridges the TTS gadget (PIP-09): JSON body {\"text\": \"<text>\"}")
+		fmt.Fprintln(stderr, "is forwarded to the TTS upstream (-tts-url, default")
+		fmt.Fprintln(stderr, "http://127.0.0.1:8082 — the host's omlx forwarder) at")
+		fmt.Fprintln(stderr, "/v1/audio/speech with model Qwen3-TTS-12Hz-0.6B-Base-8bit, answering")
+		fmt.Fprintln(stderr, "HTTP 200 with Content-Type audio/wav and the wav bytes as the body on")
+		fmt.Fprintln(stderr, "success, or {\"ok\": false, \"error\": ..., \"exitCode\": n} on failure: 400")
+		fmt.Fprintln(stderr, "exitCode 1 for empty/missing text, 502 exitCode 2 when the TTS upstream")
+		fmt.Fprintln(stderr, "fails, is unreachable, times out or returns an empty body — the error")
+		fmt.Fprintln(stderr, "names the failing component, never a silent fallback, never fake audio.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "GET / and static assets serve -dist; when the build is absent,")
 		fmt.Fprintln(stderr, "GET / fails with 503 naming the missing build. Only these routes are")
@@ -282,13 +306,14 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		Resolver: *resolver,
 		FaustBin: *faustBin,
 		STTURL:   *sttURL,
+		TTSURL:   *ttsURL,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, resolver: %s, provider: %s, stt-url: %s)\n",
-		*addr, *dist, *repo, *resolver, declared, *sttURL)
+	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, resolver: %s, provider: %s, stt-url: %s, tts-url: %s)\n",
+		*addr, *dist, *repo, *resolver, declared, *sttURL, *ttsURL)
 	srv := &http.Server{Addr: *addr, Handler: handler}
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)
