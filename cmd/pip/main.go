@@ -5,6 +5,16 @@
 // Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 //	pip config -repo <path> [-faust-bin <path>]
+//	pip serve [-addr <host:port>] [-dist <dir>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+//
+// The `serve` subcommand (PIP-07 T2, S1+S3) bridges the browser prompt shell
+// to the loop: it serves the built web/dist assets and exposes
+// POST /api/prompt, which runs the mini loop once per prompt with the same
+// wiring as `pip -prompt` (declared connector + resolver), answering with
+// the frozen JSON contract {"ok": true, "response": ..., "exitCode": 0} on
+// success or {"ok": false, "error": ..., "exitCode": n} on failure — the
+// loop's honest error, never a silent fallback. It binds loopback by
+// default (127.0.0.1:8798) and exposes only those two routes.
 //
 // The provider connector is declared, the provider is not baked in (S2):
 // -provider names a registered connector (stub, echo, commands, or the
@@ -45,12 +55,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/config"
 	"github.com/Javi3Code/jai_pip/internal/faust"
 	"github.com/Javi3Code/jai_pip/internal/provider"
+	"github.com/Javi3Code/jai_pip/internal/serve"
 )
 
 func main() {
@@ -60,6 +72,9 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "config" {
 		return runConfig(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "serve" {
+		return runServe(args[1:], stdout, stderr)
 	}
 	fs := flag.NewFlagSet("pip", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -71,6 +86,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
@@ -82,6 +98,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
 		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
 		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
+		fmt.Fprintln(stderr, "The serve subcommand bridges the browser prompt shell to the loop: it serves")
+		fmt.Fprintln(stderr, "the built web/dist assets and POST /api/prompt runs the mini loop once per")
+		fmt.Fprintln(stderr, "prompt, answering with the frozen JSON contract (see `pip serve -h`).")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
@@ -160,6 +179,95 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fmt.Fprint(stdout, rep.Render())
+	return 0
+}
+
+// runServe runs the `pip serve` subcommand (PIP-07 T2, S1+S3): the browser
+// prompt shell bridge. It serves the built web/dist assets and exposes
+// POST /api/prompt, which runs the mini loop once per prompt with the same
+// wiring as `pip -prompt` (declared connector + resolver). Exit 0 while the
+// server runs, 1 on usage error (including an unregistered declared
+// connector), 2 when the server cannot start or dies.
+func runServe(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pip serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", serve.DefaultAddr, "listen address (default: 127.0.0.1:8798 — loopback only)")
+	dist := fs.String("dist", "web/dist", "built web assets directory to serve (default: web/dist)")
+	repo := fs.String("repo", "", "path to the working repo the prompt loop runs against")
+	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
+	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
+	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Serves the built web prompt shell (the -dist directory) and bridges the")
+		fmt.Fprintln(stderr, "browser to the agent loop: POST /api/prompt with body {\"prompt\": \"<text>\"}")
+		fmt.Fprintln(stderr, "runs the mini loop once (declared connector + resolver, same wiring as")
+		fmt.Fprintln(stderr, "`pip -prompt`) and answers {\"ok\": true, \"response\": ..., \"exitCode\": 0} on")
+		fmt.Fprintln(stderr, "success or {\"ok\": false, \"error\": ..., \"exitCode\": n} on failure — the")
+		fmt.Fprintln(stderr, "loop's honest error (exit 2 naming the failing component), never a silent")
+		fmt.Fprintln(stderr, "fallback. GET / and static assets serve -dist; when the build is absent,")
+		fmt.Fprintln(stderr, "GET / fails with 503 naming the missing build. Only these two routes are")
+		fmt.Fprintln(stderr, "exposed; everything else is 404. Binds loopback by default.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Exit codes:")
+		fmt.Fprintln(stderr, "  0  ok — the server is listening")
+		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector)")
+		fmt.Fprintln(stderr, "  2  server failure (the listener could not start or died)")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if *repo == "" || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "pip serve: -repo <path> is required and no positional arguments are accepted")
+		fs.Usage()
+		return 1
+	}
+	switch *resolver {
+	case "faust", "stub":
+	default:
+		fmt.Fprintf(stderr, "pip serve: -resolver must be faust or stub, got %q\n", *resolver)
+		fs.Usage()
+		return 1
+	}
+
+	// Declare the provider connector with the same precedence as the mini
+	// loop: the -provider flag wins over env PIP_PROVIDER, which wins over
+	// the default name. An explicitly declared unknown (or empty) connector
+	// is a usage error — never a silent fallback.
+	explicitProvider := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "provider" {
+			explicitProvider = true
+		}
+	})
+	declared := provider.DeclaredName(explicitProvider, *providerFlag, provider.DeclaredFromEnv())
+	p, perr := provider.Default().Resolve(declared)
+	if perr != nil {
+		fmt.Fprintf(stderr, "pip serve: %v\n", perr)
+		fs.Usage()
+		return 1
+	}
+
+	handler, err := serve.New(serve.Options{
+		Dist:     *dist,
+		Repo:     *repo,
+		Provider: p,
+		Resolver: *resolver,
+		FaustBin: *faustBin,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "pip serve: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, resolver: %s, provider: %s)\n",
+		*addr, *dist, *repo, *resolver, declared)
+	srv := &http.Server{Addr: *addr, Handler: handler}
+	if err := srv.ListenAndServe(); err != nil {
+		fmt.Fprintf(stderr, "pip serve: %v\n", err)
+		return 2
+	}
 	return 0
 }
 

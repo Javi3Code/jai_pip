@@ -531,3 +531,79 @@ func TestRunEnvDeclaredUnknownConnectorIsUsageError(t *testing.T) {
 		t.Errorf("stderr does not name the unknown connector:\n%s", errBuf.String())
 	}
 }
+
+// ---- serve subcommand (PIP-07 T2, S1+S3) ------------------------------------
+//
+// The serve handler's behavior is pinned at the HTTP level in
+// internal/serve; these CLI tests pin the subcommand's wiring surface:
+// usage errors, the help text, and the declaration precedence.
+
+// TestRunServeMissingRepoIsUsageError pins exit 1: `pip serve` without -repo
+// is a usage error (the loop needs a working repo).
+func TestRunServeMissingRepoIsUsageError(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"serve"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "pip serve") {
+		t.Errorf("stderr does not document the serve usage:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on usage error: %q", out.String())
+	}
+}
+
+// TestRunServeHelpDescribesSubcommand pins the -h contract: the serve help
+// describes the subcommand and its flags (-addr with the loopback default,
+// -dist, -repo and the loop wiring flags).
+func TestRunServeHelpDescribesSubcommand(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"serve", "-h"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (flag.ErrHelp; stderr: %s)", code, errBuf.String())
+	}
+	for _, want := range []string{"pip serve", "-addr", "127.0.0.1:8798", "-dist", "web/dist", "-repo", "-provider", "-resolver", "-faust-bin"} {
+		if !strings.Contains(errBuf.String(), want) {
+			t.Errorf("serve help does not mention %q:\n%s", want, errBuf.String())
+		}
+	}
+}
+
+// TestRunServeInvalidResolverIsUsageError pins exit 1 for an unknown
+// resolver value, mirroring the mini loop's contract.
+func TestRunServeInvalidResolverIsUsageError(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"serve", "-repo", fixtureRepo, "-resolver", "bogus"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "resolver") {
+		t.Errorf("stderr does not mention the resolver flag:\n%s", errBuf.String())
+	}
+}
+
+// TestRunServeUnknownDeclaredConnectorIsUsageError pins the declaration
+// contract at the serve surface: an explicitly declared unknown connector is
+// a usage error (exit 1) naming the connector — never a silent fallback.
+func TestRunServeUnknownDeclaredConnectorIsUsageError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"serve", "-repo", fixtureRepo, "-provider", "bogus"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "bogus") {
+		t.Errorf("stderr does not name the unknown connector:\n%s", errBuf.String())
+	}
+}
+
+// TestRunServeRejectsPositionalArgs pins exit 1: positional arguments are
+// not accepted (same contract as `pip config`).
+func TestRunServeRejectsPositionalArgs(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"serve", "-repo", fixtureRepo, "extra"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+}
