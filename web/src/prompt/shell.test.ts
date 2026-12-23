@@ -234,6 +234,71 @@ test('closing during an in-flight STT delivery ignores the late result: the shel
   assert.equal(guard.isCurrent(token), false);
 });
 
+test('initial state carries no speech error', () => {
+  assert.equal(initialShellState.speechError, null);
+});
+
+test('ttsFailed records the honest speech error while the response still renders', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'hello there', exitCode: 0 },
+  );
+  const failed = apply(done, {
+    type: 'ttsFailed',
+    error: 'tts synthesis failure: upstream unreachable',
+  });
+  assert.equal(failed.status, 'done');
+  assert.equal(failed.response, 'hello there', 'speech failure never gates the text');
+  assert.equal(failed.speechError, 'tts synthesis failure: upstream unreachable');
+});
+
+test('ttsFailed is ignored outside an open shell with a rendered response', () => {
+  // Closed shell: a late speech failure must not reopen anything.
+  assert.deepEqual(
+    apply(initialShellState, { type: 'ttsFailed', error: 'late' }),
+    initialShellState,
+  );
+  // Still submitting: the response has not rendered yet.
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+  );
+  assert.deepEqual(
+    apply(submitting, { type: 'ttsFailed', error: 'x' }),
+    submitting,
+  );
+});
+
+test('a new submit clears a previous speech error', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'ok', exitCode: 0 },
+    { type: 'ttsFailed', error: 'tts down' },
+  );
+  const again = apply(done, { type: 'draft', text: 'next' }, { type: 'submit' });
+  assert.equal(again.speechError, null);
+});
+
+test('closing the shell after a speech failure returns to rest', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'ok', exitCode: 0 },
+    { type: 'ttsFailed', error: 'tts down' },
+  );
+  assert.deepEqual(apply(done, { type: 'close' }), initialShellState);
+});
+
 test('reopening after a completed run starts fresh', () => {
   const done = apply(
     initialShellState,

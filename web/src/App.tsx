@@ -9,6 +9,9 @@ import { captureReducer, createDeliveryGuard, initialCaptureState } from './stt/
 import { deliverWav } from './stt/client.ts';
 import { startMicCapture, type MicSession } from './stt/mic.ts';
 import { encodeWav } from './stt/wav.ts';
+import { requestSpeech } from './tts/client.ts';
+import { playWav, type WavPlayback } from './tts/player.ts';
+import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
 
 /**
  * The whole UI is the ball and its gadgets: a full-viewport canvas with the
@@ -23,6 +26,14 @@ import { encodeWav } from './stt/wav.ts';
  * POSTed to same-origin `POST /api/stt` and the transcript lands in the
  * prompt shell draft. Any failure lands the mascot in `error` with a message
  * naming the failing component — never fake text, never a silent fallback.
+ *
+ * The TTS gadget (PIP-09 T1, S1/S2/S4) is the matching pill at the upper
+ * left: pressing it switches speak mode. When on, a prompt response is
+ * POSTed to same-origin `POST /api/tts` and the returned wav plays while the
+ * `speaking` state drives the mascot (mouth rhythm, relaxed eyes, lit
+ * indicator, spoken text in the bar). A failed synthesis is reported
+ * honestly in the shell while the response still renders silently — speech
+ * is additive, never a gate on the text.
  */
 export default function App() {
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
@@ -35,6 +46,54 @@ export default function App() {
   // In-flight delivery guard (R3-001): a result resolving after the shell
   // was closed (or after a new capture started) is ignored, never a reopen.
   const deliveryRef = useRef(createDeliveryGuard());
+  // TTS mode + speaking state (PIP-09 T1): the pure machine in ./tts/.
+  const [tts, dispatchTts] = useReducer(speakingReducer, initialSpeakingState);
+  const ttsRef = useRef(tts);
+  ttsRef.current = tts;
+  // The live utterance, so a toggle off or a new response stops the audio.
+  const playbackRef = useRef<WavPlayback | null>(null);
+
+  /**
+   * Speak a response (PIP-09 T1, S1/S4): POST the text to /api/tts, play the
+   * wav and drive the `speaking` state for the audio duration. Any failure
+   * lands the honest error in the shell while the response keeps rendering
+   * silently — never a fake success, never a gate on the text.
+   */
+  const speak = useCallback(async (text: string) => {
+    // A new utterance stops the previous one.
+    playbackRef.current?.stop();
+    playbackRef.current = null;
+
+    const result = await requestSpeech(text);
+    if (!result.ok) {
+      dispatch({ type: 'ttsFailed', error: result.error });
+      return;
+    }
+    // The toggle may have flipped off while the request was in flight.
+    if (ttsRef.current.mode !== 'on') return;
+
+    let handle: WavPlayback;
+    try {
+      handle = await playWav(result.wav, () => {
+        playbackRef.current = null;
+        dispatchTts({ type: 'endSpeaking' });
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      dispatch({ type: 'ttsFailed', error: detail });
+      return;
+    }
+    playbackRef.current = handle;
+    if (ttsRef.current.mode !== 'on') {
+      handle.stop();
+      return;
+    }
+    dispatchTts({
+      type: 'beginSpeaking',
+      durationMs: handle.durationMs,
+      startedAtMs: performance.now(),
+    });
+  }, []);
 
   const submit = useCallback(() => {
     const s = stateRef.current;
@@ -46,8 +105,13 @@ export default function App() {
           ? { type: 'submitSuccess', response: result.response, exitCode: result.exitCode }
           : { type: 'submitFailure', error: result.error, exitCode: result.exitCode },
       );
+      // Speak mode on: the response is spoken after it renders (S1). An
+      // empty response has nothing to say and stays silent.
+      if (result.ok && ttsRef.current.mode === 'on' && result.response.trim().length > 0) {
+        void speak(result.response);
+      }
     });
-  }, []);
+  }, [speak]);
 
   /** Honest failure: mascot `error` + the shell carries the message (S4). */
   const failCapture = useCallback(
@@ -136,11 +200,32 @@ export default function App() {
     }
   }, []);
 
+  /**
+   * TTS gadget press (PIP-09 T1, S1/S2): switch speak mode. Toggling off
+   * while speaking stops the playback and returns the mascot to rest; the
+   * next response renders silently.
+   */
+  const handleTtsToggle = useCallback(() => {
+    if (ttsRef.current.phase === 'speaking') {
+      playbackRef.current?.stop();
+      playbackRef.current = null;
+    }
+    dispatchTts({ type: 'toggleMode' });
+  }, []);
+
   const pillClass = [
     'stt-pill',
     capture.status === 'listening' ? 'stt-pill-listening' : '',
     capture.status === 'capturing' || capture.status === 'delivering' ? 'stt-pill-busy' : '',
     capture.status === 'error' ? 'stt-pill-error' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const ttsClass = [
+    'tts-gadget',
+    tts.mode === 'on' ? 'tts-gadget-on' : '',
+    tts.phase === 'speaking' ? 'tts-gadget-speaking' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -157,9 +242,45 @@ export default function App() {
         <Mascot
           mouthOpen={state.open}
           error={capture.status === 'error'}
+          speech={
+            tts.phase === 'speaking'
+              ? { durationMs: tts.durationMs ?? 0, startedAtMs: tts.startedAtMs ?? 0 }
+              : null
+          }
           onEyePress={() => dispatch({ type: 'toggle' })}
         />
       </Canvas>
+
+      {/* TTS mode gadget (PIP-09, design/pip-mascot.md): the matching glassy
+          pill at the upper left — speaker icon, "TTS" label, cyan active
+          indicator. One element, one press; no chrome (S2 surface rule). */}
+      <button
+        type="button"
+        className={ttsClass}
+        aria-label="TTS mode"
+        aria-pressed={tts.mode === 'on'}
+        onClick={handleTtsToggle}
+      >
+        <svg className="tts-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 9.5v5h3.6L12 18.5v-13L7.6 9.5H4z" fill="currentColor" />
+          <path
+            d="M15.5 9.2a4 4 0 0 1 0 5.6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+          <path
+            d="M18 6.8a7.4 7.4 0 0 1 0 10.4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+        </svg>
+        <span className="tts-label">TTS</span>
+        <span className="tts-dot" aria-hidden="true" />
+      </button>
 
       {/* STT HUD callout pill (PIP-08, design/pip-mascot.md): floating glassy
           dark rounded pill with a light blue border at the upper right — 5-bar
@@ -235,6 +356,9 @@ export default function App() {
           )}
           {state.status === 'done' && state.response !== null && (
             <div className="prompt-response" aria-live="polite">{state.response}</div>
+          )}
+          {state.speechError !== null && (
+            <div className="prompt-speech-error" aria-live="polite">{state.speechError}</div>
           )}
           {state.status === 'error' && state.error !== null && (
             <div className="prompt-error" aria-live="polite">{state.error}</div>

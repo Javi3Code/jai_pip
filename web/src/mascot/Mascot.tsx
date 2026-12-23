@@ -4,6 +4,7 @@ import { useFrame, type ThreeEvent } from '@react-three/fiber';
 
 import { PALETTE, PHYSICS, PROPORTIONS } from './contract.ts';
 import { createPhysicsState, stepPhysics, type PhysicsState } from './physics.ts';
+import { speechOpenFactor } from '../tts/rhythm.ts';
 
 /**
  * The PIP rest pose, built mesh-by-mesh from the contract's part inventory
@@ -119,9 +120,28 @@ export interface MascotProps {
    * not a control on the error state itself.
    */
   error?: boolean;
+  /**
+   * Drives the `speaking` state (PIP-09 T1, S2): while present the mouth
+   * animates open/closed with the speech rhythm (a deterministic oscillation
+   * driven by the audio duration, not a baked constant) and the eyes relax.
+   * Additive like `error` — the rest pose and physics are untouched.
+   */
+  speech?: SpeechDrive | null;
 }
 
-export function Mascot({ onEyePress, mouthOpen = false, error = false }: MascotProps = {}) {
+/**
+ * The current utterance: its audio duration and the wall-clock timestamp it
+ * started at (performance.now()), so the scene can sample the rhythm every
+ * frame from the pure helper in ../tts/rhythm.ts.
+ */
+export interface SpeechDrive {
+  /** Audio duration of the utterance in ms (finite, > 0). */
+  durationMs: number;
+  /** performance.now() timestamp when the utterance started. */
+  startedAtMs: number;
+}
+
+export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = null }: MascotProps = {}) {
   const visorGeo = useMemo(
     () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 0.09, 1.015),
     [],
@@ -191,22 +211,34 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false }: MascotP
     }
 
     // Blink: squash the eye pills vertically while a blink is in progress.
+    // While speaking the eyes relax (partially closed, S2 state table).
     const blink = s.blinking
       ? Math.max(
           0.05,
           Math.abs(Math.cos((Math.PI * s.blinkPhase) / PHYSICS.blinkDurationSeconds)),
         )
       : 1;
+    const relax = speech ? 0.62 : 1;
     for (const eye of eyeRefs.current) {
-      eye?.scale.set(1, blink, 1);
+      eye?.scale.set(1, blink * relax, 1);
     }
 
     // Mouth: ease wide open while the prompt shell is up, back to the smile
-    // at rest (PIP-07, S2: the shell is the mouth opening wide).
+    // at rest (PIP-07, S2: the shell is the mouth opening wide). While
+    // speaking, the speech rhythm drives the mouth instead (PIP-09, S2).
     const mouth = mouthRef.current;
     if (mouth) {
-      const target = mouthOpen ? 2.6 : 1;
-      const next = mouth.scale.x + (target - mouth.scale.x) * Math.min(1, dt * 12);
+      let target = mouthOpen ? 2.6 : 1;
+      let ease = 12;
+      if (speech) {
+        const open = speechOpenFactor(
+          performance.now() - speech.startedAtMs,
+          speech.durationMs,
+        );
+        target = 1 + open * 1.7;
+        ease = 30; // follow the rhythm crisply
+      }
+      const next = mouth.scale.x + (target - mouth.scale.x) * Math.min(1, dt * ease);
       mouth.scale.setScalar(next);
     }
   });
