@@ -4,7 +4,9 @@
 // The loop knows only two seams:
 //
 //   - ContractResolver: how the working repo's contract is resolved. T1
-//     ships a stub; the faust-backed resolver arrives in T2.
+//     ships a stub; the faust-backed resolver (FaustResolver, faust.go)
+//     replaces it in the production wiring; the stub stays for tests and
+//     determinism.
 //   - Provider: how work is planned and acted on. Providers connect through
 //     this interface; no provider-specific code lives in the loop.
 package agent
@@ -22,6 +24,14 @@ type Contract struct {
 	RepoPath string
 	Name     string
 	Tasks    []string
+	// Purpose is the contract's purpose text (faust show data.purpose).
+	Purpose string
+	// Capabilities lists the resolved capabilities as "id:grant_status",
+	// with the store-computed grant status from faust session --json.
+	Capabilities []string
+	// Commands maps declared command names to command lines (faust show
+	// data.commands).
+	Commands map[string]string
 }
 
 // ContractResolver resolves the working repo's contract.
@@ -121,7 +131,8 @@ func (StubProvider) Act(ctx context.Context, prompt string, step string) (string
 }
 
 // StubResolver resolves a repo's contract by reading TASK.md. It is the T1
-// stub; the faust-backed resolver arrives in T2.
+// stub, kept for tests and determinism; the production wiring uses the
+// faust-backed FaustResolver (faust.go).
 type StubResolver struct{}
 
 // Resolve implements ContractResolver.
