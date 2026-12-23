@@ -19,6 +19,23 @@ import (
 	"strings"
 )
 
+// DeclaredCommand is one command declared in the working repo's contract
+// (faust show data.commands.<name>): the command line plus the attributes
+// the executor must honor (R3-declared-command-attrs-dropped).
+type DeclaredCommand struct {
+	// Cmd is the command line the loop executes.
+	Cmd string
+	// Cwd is the working directory for the command; empty means the
+	// executor's own directory applies.
+	Cwd string
+	// Env carries extra environment variables for the command, on top
+	// of the executor's own environment; empty means none.
+	Env map[string]string
+	// TimeoutS bounds the command when present and positive; zero means
+	// the executor's default deadline applies.
+	TimeoutS int
+}
+
 // Contract is the resolved working-repo contract.
 type Contract struct {
 	RepoPath string
@@ -29,9 +46,10 @@ type Contract struct {
 	// Capabilities lists the resolved capabilities as "id:grant_status",
 	// with the store-computed grant status from faust session --json.
 	Capabilities []string
-	// Commands maps declared command names to command lines (faust show
-	// data.commands).
-	Commands map[string]string
+	// Commands maps declared command names to their declared commands
+	// (faust show data.commands), carrying the command line plus the
+	// cwd/env/timeout_s attributes the executor must honor.
+	Commands map[string]DeclaredCommand
 }
 
 // ContractResolver resolves the working repo's contract.

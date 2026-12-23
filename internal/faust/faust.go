@@ -406,6 +406,24 @@ func (c *Client) GuardPreTool(ctx context.Context, dir, cmdline string) (GuardVe
 	if env == nil {
 		return GuardVerdict{}, &MalformedError{Reason: fmt.Sprintf("guard exit %d with no envelope", exit), Raw: ""}
 	}
+	// The envelope's ok flag must agree with the verdict path: the allow
+	// path (exit 0) carries ok=true, the deny path (exit 5) carries
+	// ok=false with the guard_violations error. A disagreement is an
+	// inconsistent document and fails closed — the gate must never serve
+	// an allow it cannot trust (R3-guard-envelope-ok-unchecked /
+	// R4-guard-ok-flag-unchecked).
+	if exit == ExitOK && !env.OK {
+		return GuardVerdict{}, &MalformedError{
+			Reason: fmt.Sprintf("guard allow path (exit 0) with envelope ok=false (error code %q): fail closed", env.ErrorCode()),
+			Raw:    "",
+		}
+	}
+	if exit == ExitCapabilityNotGranted && env.OK {
+		return GuardVerdict{}, &MalformedError{
+			Reason: "guard deny path (exit 5) with envelope ok=true: fail closed",
+			Raw:    "",
+		}
+	}
 	var verdict GuardVerdict
 	if len(env.Data) == 0 || string(env.Data) == "null" {
 		return GuardVerdict{}, &MalformedError{Reason: "guard verdict carries no data", Raw: ""}

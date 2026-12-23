@@ -16,11 +16,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/faust"
 )
@@ -61,7 +63,10 @@ func (r FaustResolver) Resolve(ctx context.Context, repoPath string) (Contract, 
 		Short    string `json:"short"`
 		Purpose  string `json:"purpose"`
 		Commands map[string]struct {
-			Cmd string `json:"cmd"`
+			Cmd      string            `json:"cmd"`
+			Cwd      string            `json:"cwd"`
+			Env      map[string]string `json:"env"`
+			TimeoutS int               `json:"timeout_s"`
 		} `json:"commands"`
 	}
 	if err := json.Unmarshal(showEnv.Data, &showData); err != nil {
@@ -97,9 +102,17 @@ func (r FaustResolver) Resolve(ctx context.Context, repoPath string) (Contract, 
 	if name == "" {
 		name = showData.Short
 	}
-	commands := make(map[string]string, len(showData.Commands))
+	commands := make(map[string]DeclaredCommand, len(showData.Commands))
 	for cmdName, cmd := range showData.Commands {
-		commands[cmdName] = cmd.Cmd
+		// Honor the declared attributes (R3-declared-command-attrs-dropped):
+		// cwd, env and timeout_s travel with the command line to the
+		// executor instead of being discarded.
+		commands[cmdName] = DeclaredCommand{
+			Cmd:      cmd.Cmd,
+			Cwd:      cmd.Cwd,
+			Env:      cmd.Env,
+			TimeoutS: cmd.TimeoutS,
+		}
 	}
 	capabilities := make([]string, 0, len(sessData.Capabilities))
 	for _, cap := range sessData.Capabilities {
@@ -140,25 +153,125 @@ func (g FaustGuard) Verdict(ctx context.Context, cmdline string) (faust.GuardVer
 
 // Executor is the seam through which the loop executes command lines. In
 // production the loop's executor is a GatedExecutor, so every command line
-// passes the faust guard gate before execution.
+// passes the faust guard gate before execution. attrs carries the declared
+// command's attributes (cwd/env/timeout_s) when the step is a declared
+// command; the zero value means no declared attributes.
 type Executor interface {
-	Execute(ctx context.Context, cmdline string) (string, error)
+	Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error)
 }
+
+const (
+	// maxCommandOutputBytes bounds how much of one gated command's
+	// combined output PIP ingests into memory: declared commands are
+	// build/test-style lines whose useful output is small, so 1 MiB is a
+	// generous ceiling. Output beyond the bound fails with a named error
+	// instead of growing PIP without bound
+	// (R4-unbounded-command-output).
+	maxCommandOutputBytes = 1 << 20
+
+	// defaultCommandTimeout bounds one gated command when the caller's
+	// context carries no deadline of its own and the declared command
+	// carries no timeout_s: a declared build/test command still running
+	// after this long is a hung step and fails honestly (exit 2)
+	// (R4-no-exec-deadline).
+	defaultCommandTimeout = 5 * time.Minute
+)
+
+// ErrCommandOutputBound is the named error for command output that exceeds
+// the ingestion bound (R4-unbounded-command-output).
+var ErrCommandOutputBound = errors.New("command output exceeded the ingestion bound")
+
+// limitedBuffer is a bytes.Buffer that ingests at most limit bytes: it
+// bounds a child's output the way io.LimitReader bounds a read, so a
+// command that streams an unbounded reply cannot grow PIP's memory.
+// Writes beyond the limit are dropped and flagged; the caller turns the
+// flag into an honest, named error. (Same pattern as the transport
+// adapters in internal/provider.)
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int64
+	over  bool
+}
+
+// Write implements io.Writer, ingesting at most limit bytes.
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.over {
+		return len(p), nil
+	}
+	room := l.limit - int64(l.buf.Len())
+	if int64(len(p)) <= room {
+		return l.buf.Write(p)
+	}
+	l.buf.Write(p[:room])
+	l.over = true
+	return len(p), nil
+}
+
+// String returns the ingested bytes.
+func (l *limitedBuffer) String() string { return l.buf.String() }
 
 // ShellExecutor executes a command line through the system shell in Dir.
 type ShellExecutor struct {
 	Dir string
+	// timeout bounds one command when the caller's context carries no
+	// deadline of its own and the declared command carries no timeout_s;
+	// zero means the package default (defaultCommandTimeout).
+	// Unexported: tests may shorten it, the CLI never sets it.
+	timeout time.Duration
 }
 
-// Execute implements Executor.
-func (s ShellExecutor) Execute(ctx context.Context, cmdline string) (string, error) {
+// Execute implements Executor: it honors the declared command's attributes
+// (cwd, env, timeout_s — R3-declared-command-attrs-dropped), bounds the
+// invocation with a deadline (R4-no-exec-deadline), and bounds the
+// ingested output (R4-unbounded-command-output).
+func (s ShellExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
+	dir := s.Dir
+	if attrs.Cwd != "" {
+		dir = attrs.Cwd
+	}
+	// Bound the invocation: the declared command's timeout_s wins when
+	// present; otherwise a caller deadline wins; otherwise the package
+	// default applies so a hung command cannot pin the run forever.
+	if d := time.Duration(attrs.TimeoutS) * time.Second; d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	} else if _, ok := ctx.Deadline(); !ok {
+		timeout := s.timeout
+		if timeout == 0 {
+			timeout = defaultCommandTimeout
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, "sh", "-c", cmdline)
-	cmd.Dir = s.Dir
-	var out bytes.Buffer
+	cmd.Dir = dir
+	if len(attrs.Env) > 0 {
+		env := os.Environ()
+		keys := make([]string, 0, len(attrs.Env))
+		for k := range attrs.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys) // deterministic env order
+		for _, k := range keys {
+			env = append(env, k+"="+attrs.Env[k])
+		}
+		cmd.Env = env
+	}
+	var out limitedBuffer
+	out.limit = maxCommandOutputBytes
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// Deadline or cancellation: name it honestly.
+			return out.String(), fmt.Errorf("%q: %w", cmdline, ctxErr)
+		}
 		return out.String(), fmt.Errorf("%q: %w", cmdline, err)
+	}
+	if out.over {
+		return "", fmt.Errorf("%q: %w (%d bytes)", cmdline, ErrCommandOutputBound, maxCommandOutputBytes)
 	}
 	return out.String(), nil
 }
@@ -173,8 +286,9 @@ type GatedExecutor struct {
 	Inner Executor
 }
 
-// Execute implements Executor: gate first, then the inner executor.
-func (g GatedExecutor) Execute(ctx context.Context, cmdline string) (string, error) {
+// Execute implements Executor: gate first, then the inner executor with
+// the declared command's attributes.
+func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
 	if g.Guard == nil || g.Inner == nil {
 		return "", fmt.Errorf("gated executor: nil guard or inner executor")
 	}
@@ -189,7 +303,7 @@ func (g GatedExecutor) Execute(ctx context.Context, cmdline string) (string, err
 		}
 		return "", fmt.Errorf("guard denied %q: %s", cmdline, reason)
 	}
-	return g.Inner.Execute(ctx, cmdline)
+	return g.Inner.Execute(ctx, cmdline, attrs)
 }
 
 // CommandProvider plans the repo's declared commands as ordered steps: each
@@ -211,7 +325,7 @@ func (CommandProvider) Plan(ctx context.Context, prompt string, c Contract) ([]s
 	sort.Strings(names)
 	steps := make([]string, 0, len(names))
 	for _, name := range names {
-		steps = append(steps, c.Commands[name])
+		steps = append(steps, c.Commands[name].Cmd)
 	}
 	return steps, nil
 }
@@ -244,10 +358,32 @@ func RunGated(ctx context.Context, prompt, repo string, p Provider, r ContractRe
 		Contract: contract,
 		Plan:     plan,
 	}
+	// declaredByCmd maps each declared command line to its declared
+	// attributes so the loop honors cwd/env/timeout_s per step
+	// (R3-declared-command-attrs-dropped). Deterministic: names are
+	// visited in sorted order, so the first declaration of a command
+	// line wins.
+	declaredByCmd := make(map[string]DeclaredCommand, len(contract.Commands))
+	cmdNames := make([]string, 0, len(contract.Commands))
+	for name := range contract.Commands {
+		cmdNames = append(cmdNames, name)
+	}
+	sort.Strings(cmdNames)
+	for _, name := range cmdNames {
+		dc := contract.Commands[name]
+		if _, dup := declaredByCmd[dc.Cmd]; !dup {
+			declaredByCmd[dc.Cmd] = dc
+		}
+	}
 	for _, step := range plan {
-		out, err := ex.Execute(ctx, step)
+		out, err := ex.Execute(ctx, step, declaredByCmd[step])
 		if err != nil {
-			return Report{}, fmt.Errorf("act %q: %w", step, err)
+			// Preserve the completed steps: the report carries the
+			// observations of the steps that ran plus the failure —
+			// completed progress is never discarded
+			// (R4-partial-progress-lost).
+			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
+			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
 		rep.Results = append(rep.Results, fmt.Sprintf("%s => %s", step, out))
 	}

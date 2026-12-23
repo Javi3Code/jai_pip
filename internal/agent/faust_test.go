@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/faust"
 )
@@ -124,8 +125,12 @@ func TestFaustResolverReadsContractFromShowAndSession(t *testing.T) {
 	if len(contract.Capabilities) != 1 || contract.Capabilities[0] != "checks/declared:granted" {
 		t.Errorf("Capabilities = %q, want [checks/declared:granted]", contract.Capabilities)
 	}
-	if contract.Commands["build"] != "echo built" || contract.Commands["test"] != "echo tested" {
-		t.Errorf("Commands = %q", contract.Commands)
+	if contract.Commands["build"].Cmd != "echo built" || contract.Commands["test"].Cmd != "echo tested" {
+		t.Errorf("Commands = %v", contract.Commands)
+	}
+	// The declared attributes travel with the command (R3-declared-command-attrs-dropped).
+	if contract.Commands["build"].TimeoutS != 30 {
+		t.Errorf("Commands[build].TimeoutS = %d, want 30", contract.Commands["build"].TimeoutS)
 	}
 	calls := f.calls(t)
 	joined := strings.Join(calls, "|")
@@ -158,7 +163,7 @@ func TestFaustResolverRejectsMissingRepo(t *testing.T) {
 // recordingExecutor records every command line it was asked to execute.
 type recordingExecutor struct{ ran []string }
 
-func (e *recordingExecutor) Execute(ctx context.Context, cmdline string) (string, error) {
+func (e *recordingExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
 	e.ran = append(e.ran, cmdline)
 	return "ran: " + cmdline, nil
 }
@@ -168,7 +173,7 @@ func TestGatedExecutorDenyBlocksExecution(t *testing.T) {
 	f.set(t, "guard", guardDoc("deny", 5), 5)
 	inner := &recordingExecutor{}
 	gx := GatedExecutor{Guard: FaustGuard{Client: c, Dir: t.TempDir()}, Inner: inner}
-	_, err := gx.Execute(context.Background(), "cat secret/keys.txt")
+	_, err := gx.Execute(context.Background(), "cat secret/keys.txt", DeclaredCommand{})
 	if err == nil {
 		t.Fatal("Execute on deny: expected error, got nil")
 	}
@@ -187,7 +192,7 @@ func TestGatedExecutorAllowPassesThrough(t *testing.T) {
 	_, c := newFake(t) // default guard: allow
 	inner := &recordingExecutor{}
 	gx := GatedExecutor{Guard: FaustGuard{Client: c, Dir: t.TempDir()}, Inner: inner}
-	out, err := gx.Execute(context.Background(), "go test ./...")
+	out, err := gx.Execute(context.Background(), "go test ./...", DeclaredCommand{})
 	if err != nil {
 		t.Fatalf("Execute on allow: %v", err)
 	}
@@ -204,7 +209,7 @@ func TestGatedExecutorFailsClosedOnGuardError(t *testing.T) {
 	f.set(t, "guard", "", 2) // guard itself fails: invalid config
 	inner := &recordingExecutor{}
 	gx := GatedExecutor{Guard: FaustGuard{Client: c, Dir: t.TempDir()}, Inner: inner}
-	_, err := gx.Execute(context.Background(), "go test ./...")
+	_, err := gx.Execute(context.Background(), "go test ./...", DeclaredCommand{})
 	if err == nil {
 		t.Fatal("Execute with failing guard: expected error (fail closed), got nil")
 	}
@@ -213,6 +218,28 @@ func TestGatedExecutorFailsClosedOnGuardError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "fail closed") {
 		t.Errorf("error = %q, want it to say fail closed", err)
+	}
+}
+
+// TestGatedExecutorFailsClosedOnNotOkAllowEnvelope pins the envelope ok
+// check at the gate (R3-guard-envelope-ok-unchecked / R4-guard-ok-flag-
+// unchecked): a guard response with exit 0 but envelope ok=false is an
+// inconsistent document — the gate fails closed and the command never runs.
+func TestGatedExecutorFailsClosedOnNotOkAllowEnvelope(t *testing.T) {
+	f, c := newFake(t)
+	doc := `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"inconsistent envelope","retryable":false},"meta":{"exit_code":0},"next":[]}`
+	f.set(t, "guard", doc, 0)
+	inner := &recordingExecutor{}
+	gx := GatedExecutor{Guard: FaustGuard{Client: c, Dir: t.TempDir()}, Inner: inner}
+	_, err := gx.Execute(context.Background(), "go test ./...", DeclaredCommand{})
+	if err == nil {
+		t.Fatal("Execute with not-ok guard envelope: expected fail-closed error, got nil")
+	}
+	if len(inner.ran) != 0 {
+		t.Fatalf("command executed despite not-ok guard envelope: %q", inner.ran)
+	}
+	if !strings.Contains(err.Error(), "guard") {
+		t.Errorf("error = %q, want it to name the guard", err)
 	}
 }
 
@@ -225,7 +252,10 @@ func TestRunGatedEndToEndOnFixtureRepo(t *testing.T) {
 		"commands":{"greet":{"cmd":"echo hello-from-fixture","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
 	f.set(t, "plan", envDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
 
-	repo := fixtureRepo
+	// Run against a copy of the committed fixture (R4-fixture-mutation-
+	// nondeterminism): the committed fixture stays pristine even when a
+	// declared command has side effects.
+	repo := copyFixture(t)
 	run := func() (Report, error) {
 		gx := GatedExecutor{
 			Guard: FaustGuard{Client: c, Dir: repo},
@@ -302,10 +332,239 @@ func readGuardStdin(t *testing.T, f *fakeDir) string {
 	return string(data)
 }
 
+// ---- partial progress and bounded output ------------------------------------
+
+// failingExecutor succeeds on every command line except failOn, which it
+// fails.
+type failingExecutor struct{ failOn string }
+
+func (e failingExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
+	if cmdline == e.failOn {
+		return "", fmt.Errorf("boom")
+	}
+	return "ok: " + cmdline, nil
+}
+
+// twoCmdResolver resolves a contract with two declared commands.
+type twoCmdResolver struct{}
+
+func (twoCmdResolver) Resolve(ctx context.Context, repoPath string) (Contract, error) {
+	return Contract{
+		Name: "two-cmds",
+		Commands: map[string]DeclaredCommand{
+			"a": {Cmd: "step-a"},
+			"b": {Cmd: "step-b"},
+		},
+	}, nil
+}
+
+// TestRunGatedPreservesCompletedStepsOnFailure pins R4-partial-progress-
+// lost: when a later step fails, the report still carries the observations
+// of the steps that ran, plus the failure — completed progress is never
+// discarded.
+func TestRunGatedPreservesCompletedStepsOnFailure(t *testing.T) {
+	repo := t.TempDir()
+	rep, err := RunGated(context.Background(), "p", repo, CommandProvider{}, twoCmdResolver{}, failingExecutor{failOn: "step-b"})
+	if err == nil {
+		t.Fatal("RunGated with a failing later step: expected error, got nil")
+	}
+	joined := strings.Join(rep.Results, "\n")
+	if !strings.Contains(joined, "step-a => ok: step-a") {
+		t.Errorf("report lost the completed step:\nResults = %q\nerr = %v", rep.Results, err)
+	}
+	if !strings.Contains(joined, "step-b") {
+		t.Errorf("report does not carry the failure:\nResults = %q\nerr = %v", rep.Results, err)
+	}
+}
+
+// TestShellExecutorBoundsCommandOutput pins R4-unbounded-command-output:
+// command output beyond the ingestion bound fails with a named error
+// instead of growing PIP's memory without bound.
+func TestShellExecutorBoundsCommandOutput(t *testing.T) {
+	s := ShellExecutor{Dir: t.TempDir()}
+	// 2 MiB of 'x' — beyond the 1 MiB ingestion bound.
+	out, err := s.Execute(context.Background(), "head -c 2097153 /dev/zero | tr '\\0' 'x'", DeclaredCommand{})
+	if err == nil {
+		t.Fatalf("over-bound command output: expected error, got nil (%d bytes ingested)", len(out))
+	}
+	if !errors.Is(err, ErrCommandOutputBound) {
+		t.Errorf("error = %v, want it to wrap ErrCommandOutputBound", err)
+	}
+	if !strings.Contains(err.Error(), "bound") {
+		t.Errorf("error = %q, want it to name the ingestion bound", err)
+	}
+}
+
+// TestShellExecutorAppliesDefaultDeadline pins R4-no-exec-deadline: a
+// command still running after the default deadline is killed and the run
+// fails honestly with the deadline named.
+func TestShellExecutorAppliesDefaultDeadline(t *testing.T) {
+	s := ShellExecutor{Dir: t.TempDir(), timeout: 50 * time.Millisecond}
+	start := time.Now()
+	_, err := s.Execute(context.Background(), "sleep 5", DeclaredCommand{})
+	if err == nil {
+		t.Fatal("hung command: expected deadline error, got nil")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("deadline took %v; the default deadline did not bound the command", elapsed)
+	}
+}
+
+// TestShellExecutorCallerDeadlineWins pins the deadline precedence: a
+// caller deadline wins over the executor default.
+func TestShellExecutorCallerDeadlineWins(t *testing.T) {
+	s := ShellExecutor{Dir: t.TempDir(), timeout: time.Hour}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := s.Execute(ctx, "sleep 5", DeclaredCommand{})
+	if err == nil {
+		t.Fatal("hung command: expected caller deadline error, got nil")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("deadline took %v; the caller deadline did not win", elapsed)
+	}
+}
+
+// TestShellExecutorHonorsDeclaredTimeoutS pins the per-command deadline:
+// timeout_s bounds the command even when the executor default is far
+// longer (R3-declared-command-attrs-dropped / R4-no-exec-deadline).
+func TestShellExecutorHonorsDeclaredTimeoutS(t *testing.T) {
+	s := ShellExecutor{Dir: t.TempDir(), timeout: time.Hour}
+	start := time.Now()
+	_, err := s.Execute(context.Background(), "sleep 5", DeclaredCommand{TimeoutS: 1})
+	if err == nil {
+		t.Fatal("command over its timeout_s: expected deadline error, got nil")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Errorf("deadline took %v; timeout_s did not bound the command", elapsed)
+	}
+}
+
+// TestShellExecutorHonorsDeclaredCwd pins the cwd attribute: the command
+// runs in the declared directory, not the executor's (R3-declared-command-
+// attrs-dropped).
+func TestShellExecutorHonorsDeclaredCwd(t *testing.T) {
+	declared := t.TempDir()
+	s := ShellExecutor{Dir: t.TempDir()}
+	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: declared})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	got := strings.TrimSpace(out)
+	want, err := filepath.EvalSymlinks(declared)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", got, err)
+	}
+	if gotResolved != want {
+		t.Errorf("pwd = %q (%q), want the declared cwd %q", got, gotResolved, want)
+	}
+}
+
+// TestShellExecutorHonorsDeclaredEnv pins the env attribute: the declared
+// variables reach the command on top of the inherited environment
+// (R3-declared-command-attrs-dropped).
+func TestShellExecutorHonorsDeclaredEnv(t *testing.T) {
+	s := ShellExecutor{Dir: t.TempDir()}
+	out, err := s.Execute(context.Background(), "echo $PIP_TEST_VAR", DeclaredCommand{
+		Env: map[string]string{"PIP_TEST_VAR": "hello"},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got := strings.TrimSpace(out); got != "hello" {
+		t.Errorf("output = %q, want %q (declared env var reached the command)", got, "hello")
+	}
+}
+
+// copyFixture copies the committed fixture repo into a fresh temp dir so
+// tests can run mutating commands against a copy and the committed fixture
+// stays pristine (R4-fixture-mutation-nondeterminism).
+func copyFixture(t *testing.T) string {
+	t.Helper()
+	dst := t.TempDir()
+	if err := copyDir(fixtureRepo, dst); err != nil {
+		t.Fatalf("copy fixture repo: %v", err)
+	}
+	return dst
+}
+
+func copyDir(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		s := filepath.Join(src, e.Name())
+		d := filepath.Join(dst, e.Name())
+		if e.IsDir() {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return err
+			}
+			if err := copyDir(s, d); err != nil {
+				return err
+			}
+			continue
+		}
+		data, err := os.ReadFile(s)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(d, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestRunGatedDoesNotMutateCommittedFixture pins R4-fixture-mutation-
+// nondeterminism end to end: a declared command with side effects runs
+// against the copy, and the committed fixture stays pristine.
+func TestRunGatedDoesNotMutateCommittedFixture(t *testing.T) {
+	f, c := newFake(t)
+	f.set(t, "show", envDoc("show", true, `{
+		"name":"fixture-repo","purpose":"fixture",
+		"commands":{"mark":{"cmd":"touch pip-mutation-marker","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
+	f.set(t, "plan", envDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
+
+	repo := copyFixture(t)
+	gx := GatedExecutor{
+		Guard: FaustGuard{Client: c, Dir: repo},
+		Inner: ShellExecutor{Dir: repo},
+	}
+	if _, err := RunGated(context.Background(), "p", repo, CommandProvider{}, FaustResolver{Client: c}, gx); err != nil {
+		t.Fatalf("RunGated: %v", err)
+	}
+	// The side effect landed in the copy...
+	if _, err := os.Stat(filepath.Join(repo, "pip-mutation-marker")); err != nil {
+		t.Errorf("declared command did not run in the fixture copy: %v", err)
+	}
+	// ...and the committed fixture stayed pristine.
+	if _, err := os.Stat(filepath.Join(fixtureRepo, "pip-mutation-marker")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the committed fixture was mutated: pip-mutation-marker exists (stat err: %v)", err)
+	}
+}
+
 // ---- CommandProvider -----------------------------------------------------------
 
 func TestCommandProviderPlansDeclaredCommandsDeterministically(t *testing.T) {
-	c := Contract{Commands: map[string]string{"test": "echo t", "build": "echo b"}}
+	c := Contract{Commands: map[string]DeclaredCommand{
+		"test":  {Cmd: "echo t"},
+		"build": {Cmd: "echo b"},
+	}}
 	p1, err := CommandProvider{}.Plan(context.Background(), "prompt", c)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)

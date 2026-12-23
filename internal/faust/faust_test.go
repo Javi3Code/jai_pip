@@ -388,6 +388,40 @@ func TestGuardNonVerdictExitIsTypedError(t *testing.T) {
 	}
 }
 
+// TestGuardAllowPathWithNotOkEnvelopeFailsClosed pins the envelope ok
+// check (R3-guard-envelope-ok-unchecked / R4-guard-ok-flag-unchecked): the
+// allow path (exit 0) must carry ok=true. An allow verdict served on a
+// not-ok envelope is an inconsistent document — the gate fails closed and
+// never serves an allow it cannot trust.
+func TestGuardAllowPathWithNotOkEnvelopeFailsClosed(t *testing.T) {
+	f, c := newFake(t)
+	doc := `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"inconsistent envelope","retryable":false},"meta":{"exit_code":0},"next":[]}`
+	f.set(t, "guard", doc, 0)
+	_, err := c.GuardPreTool(context.Background(), t.TempDir(), "go test ./...")
+	if err == nil {
+		t.Fatal("GuardPreTool with exit 0 and envelope ok=false: expected fail-closed error, got nil")
+	}
+	var malformed *MalformedError
+	if !errors.As(err, &malformed) {
+		t.Fatalf("error = %v (%T), want *MalformedError", err, err)
+	}
+	if !strings.Contains(err.Error(), "guard") {
+		t.Errorf("error = %q, want it to name the guard", err)
+	}
+}
+
+// TestGuardDenyPathWithOkEnvelopeFailsClosed pins the symmetric invariant:
+// the deny path (exit 5) carries ok=false with the guard_violations error.
+// A deny verdict served on an ok envelope is inconsistent — fail closed.
+func TestGuardDenyPathWithOkEnvelopeFailsClosed(t *testing.T) {
+	f, c := newFake(t)
+	doc := `{"schema":"faust/v1","command":"guard","ok":true,"data":{"stage":"pre-tool","decision":"deny","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":null,"meta":{"exit_code":5},"next":[]}`
+	f.set(t, "guard", doc, 5)
+	if _, err := c.GuardPreTool(context.Background(), t.TempDir(), "cat secret/x"); err == nil {
+		t.Fatal("GuardPreTool with exit 5 and envelope ok=true: expected fail-closed error, got nil")
+	}
+}
+
 func TestGuardInconsistentVerdictFailsClosed(t *testing.T) {
 	// exit 0 but decision deny: inconsistent — the client must not serve an
 	// allow verdict; the gate fails closed on the error.
@@ -400,6 +434,71 @@ func TestGuardInconsistentVerdictFailsClosed(t *testing.T) {
 	f.set(t, "guard", guardEnvelope("allow", 5), 5)
 	if _, err := c.GuardPreTool(context.Background(), t.TempDir(), "go test ./..."); err == nil {
 		t.Fatal("expected error for exit 5 with decision allow, got nil")
+	}
+}
+
+// ---- binary resolution (PATH branch) ---------------------------------------
+
+// TestBinaryResolvedFromPathWhenBinEmpty proves the LookPath branch of the
+// faust binary resolution (R3-path-faust-bin-unproved): with Bin empty, the
+// client resolves "jai_faust" from PATH at call time and runs it.
+func TestBinaryResolvedFromPathWhenBinEmpty(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FAKE_FAUST_DIR", dir)
+	src, err := filepath.Abs(fakeScript)
+	if err != nil {
+		t.Fatalf("resolve fake script: %v", err)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read fake script: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "jai_faust"), data, 0o755); err != nil {
+		t.Fatalf("install fake jai_faust on PATH: %v", err)
+	}
+	// Canned show response for the fake binary.
+	if err := os.WriteFile(filepath.Join(dir, "show.out"), []byte(`{"schema":"faust/v1","command":"show","ok":true,"data":{"name":"demo"},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`), 0o644); err != nil {
+		t.Fatalf("write show.out: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "show.exit"), []byte("0"), 0o644); err != nil {
+		t.Fatalf("write show.exit: %v", err)
+	}
+	// The fake dir wins; the rest of PATH stays intact for the shell
+	// utilities the fake script needs (cat, etc.).
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	c := &Client{Bin: ""} // empty Bin: resolve from PATH
+	env, err := c.Show(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("Show via PATH-resolved binary: %v", err)
+	}
+	if !env.OK {
+		t.Error("envelope ok = false, want true")
+	}
+	calls := readLines(t, filepath.Join(dir, "calls.log"))
+	if len(calls) != 1 || calls[0] != "show --json" {
+		t.Errorf("calls = %q, want [show --json] (the PATH-resolved binary really ran)", calls)
+	}
+}
+
+// TestBinaryMissingFromPathIsBinaryError proves the honest failure of the
+// PATH branch (R3-path-faust-bin-unproved): with no jai_faust on PATH, the
+// client fails with *BinaryError — never a faust exit code inside 0-5.
+func TestBinaryMissingFromPathIsBinaryError(t *testing.T) {
+	t.Setenv("FAKE_FAUST_DIR", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // hermetic: no jai_faust anywhere
+	c := &Client{Bin: ""}
+	_, err := c.Show(context.Background(), t.TempDir())
+	var binErr *BinaryError
+	if !errors.As(err, &binErr) {
+		t.Fatalf("error = %v (%T), want *BinaryError", err, err)
+	}
+	if !strings.Contains(binErr.Path, "jai_faust") {
+		t.Errorf("BinaryError.Path = %q, want it to name jai_faust", binErr.Path)
+	}
+	var fe FaustError
+	if errors.As(err, &fe) {
+		t.Errorf("BinaryError must not implement FaustError: %v", err)
 	}
 }
 

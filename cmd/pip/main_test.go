@@ -268,6 +268,42 @@ func TestRunGuardDenyBlocksCommand(t *testing.T) {
 	}
 }
 
+// TestRunGuardNotOkEnvelopeFailsClosed pins the envelope ok check at the
+// CLI level (R3-guard-envelope-ok-unchecked / R4-guard-ok-flag-unchecked):
+// a guard response with exit 0 but envelope ok=false fails the loop with
+// exit 2, naming the guard — the command never runs.
+func TestRunGuardNotOkEnvelopeFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FAKE_FAUST_DIR", dir)
+	abs, err := filepath.Abs(fakeScriptRel)
+	if err != nil {
+		t.Fatalf("resolve fake script: %v", err)
+	}
+	if err := os.Chmod(abs, 0o755); err != nil {
+		t.Fatalf("chmod fake script: %v", err)
+	}
+	set(t, dir, "show", `{"schema":"faust/v1","command":"show","ok":true,"data":{"name":"fixture-repo","commands":{"mark":{"cmd":"touch pip-notok-marker","cwd":"","timeout_s":30,"env":{}}}},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
+	set(t, dir, "session", `{"schema":"faust/v1","command":"session","ok":true,"data":{"capabilities":[]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
+	set(t, dir, "plan", `{"schema":"faust/v1","command":"plan","ok":true,"data":{"context_routes":[]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[]}`, 0)
+	set(t, dir, "guard", `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"inconsistent envelope","retryable":false},"meta":{"exit_code":0},"next":[]}`, 0)
+
+	repo := t.TempDir()
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", abs, "-provider", "commands"}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (loop failure on not-ok guard envelope; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "guard") {
+		t.Errorf("stderr does not name the guard:\n%s", errBuf.String())
+	}
+	if _, statErr := os.Stat(filepath.Join(repo, "pip-notok-marker")); !os.IsNotExist(statErr) {
+		t.Fatalf("command ran despite the not-ok guard envelope: marker exists (stat err: %v)", statErr)
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on loop failure: %q", out.String())
+	}
+}
+
 func TestRunFaustResolverMissingBinary(t *testing.T) {
 	t.Setenv("FAKE_FAUST_DIR", t.TempDir())
 	var out, errBuf bytes.Buffer
