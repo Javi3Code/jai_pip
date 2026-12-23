@@ -63,7 +63,7 @@ the single source of truth for the pins.
 
 ## Implementation status
 
-The core is implemented on branch `feat/core-loop`:
+The core is implemented on `main` (commits through the hardening units):
 
 - **Mini loop + `pip` CLI** (PIP-01, commit `3d1fe57`): the
   provider-agnostic loop — receive a prompt, resolve the repo's contract,
