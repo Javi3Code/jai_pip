@@ -36,6 +36,13 @@ export interface ShellState {
    * silently. Null unless a speech attempt failed for the current response.
    */
   speechError: string | null;
+  /**
+   * Honest gadget failure message (PIP-10 T1, S4): a failing gadget action
+   * (e.g. the copy gadget) reports here, naming the failing component.
+   * Applies only while the shell is open and is cleared on a new submit.
+   * Null unless a gadget action failed for the current shell session.
+   */
+  gadgetError: string | null;
   /** Exit code reported with the result (0 on success). */
   exitCode: number | null;
 }
@@ -48,6 +55,7 @@ export const initialShellState: ShellState = {
   response: null,
   error: null,
   speechError: null,
+  gadgetError: null,
   exitCode: null,
 };
 
@@ -71,6 +79,13 @@ export type ShellAction =
    * response, so a late failure can never reopen or fake anything.
    */
   | { type: 'ttsFailed'; error: string }
+  /**
+   * A gadget action failed (PIP-10 T1, S4): record the honest error naming
+   * the failing component (e.g. the copy gadget). Applies only while the
+   * shell is open, so a late failure can never reopen or fake anything; a
+   * new submit clears it and closing returns to rest.
+   */
+  | { type: 'gadgetFailed'; error: string }
   /**
    * STT delivered a transcript (PIP-08 T1): open the shell with the
    * transcript as the draft. An empty transcript still opens the shell with
@@ -105,7 +120,7 @@ export function shellReducer(state: ShellState, action: ShellAction): ShellState
       return { ...state, draft: action.text };
     case 'submit':
       return canSubmit(state) && state.status !== 'submitting'
-        ? { ...state, status: 'submitting', response: null, error: null, speechError: null, exitCode: null }
+        ? { ...state, status: 'submitting', response: null, error: null, speechError: null, gadgetError: null, exitCode: null }
         : state;
     case 'submitSuccess':
       return state.status === 'submitting'
@@ -119,6 +134,9 @@ export function shellReducer(state: ShellState, action: ShellAction): ShellState
       return state.open && state.status === 'done'
         ? { ...state, speechError: action.error }
         : state;
+    case 'gadgetFailed':
+      // Honest gadget failure (S4): applies only while the shell is open.
+      return state.open ? { ...state, gadgetError: action.error } : state;
     case 'sttDelivered':
       // Always opens fresh with the transcript as the draft, even when empty.
       return { ...initialShellState, open: true, draft: action.text };

@@ -1,10 +1,12 @@
-import { useCallback, useReducer, useRef } from 'react';
+import { Fragment, useCallback, useEffect, useReducer, useRef, useSyncExternalStore } from 'react';
 import { Canvas } from '@react-three/fiber';
 
 import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
+import { createCopyGadget } from './gadgets/copy.ts';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
 import { submitPrompt } from './prompt/submit.ts';
+import { listGadgets, pressGadget, registerGadget, subscribe } from './rack/registry.ts';
 import { captureReducer, createDeliveryGuard, initialCaptureState } from './stt/capture.ts';
 import { deliverWav } from './stt/client.ts';
 import { startMicCapture, type MicSession } from './stt/mic.ts';
@@ -20,6 +22,12 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * is part of the mascot's surface (the shell, PIP-07 S2/S4): pressing an eye
  * opens the mouth wide and the glassy bar takes the text; it submits to the
  * same-origin `POST /api/prompt` and renders the honest result.
+ *
+ * The rack (PIP-10 T1, S1/S2/S3) is the slot contract behind the pills: the
+ * surface renders exactly the gadgets registered in ./rack/ (STT, TTS and the
+ * copy gadget in ./gadgets/copy.ts) through `useSyncExternalStore`, so future
+ * gadgets mount without core changes. A failing gadget action reports
+ * honestly in the shell (`gadgetError`, S4) — never a fake success.
  *
  * The STT gadget (PIP-08 T1, S1/S2/S4) is the HUD callout pill at the upper
  * right — the only STT affordance on the surface. Press starts a capture
@@ -54,6 +62,10 @@ export default function App() {
   // Live-utterance guard (R4-001): a new utterance or a toggle off stops all
   // live handles; an orphan can never touch the current one.
   const guardRef = useRef(createUtteranceGuard());
+  // The rack (PIP-10 T1, S1/S3): the surface renders exactly the registered
+  // gadgets. The registry caches its snapshot, so useSyncExternalStore
+  // re-renders only on register/unregister.
+  const gadgets = useSyncExternalStore(subscribe, listGadgets);
 
   /**
    * Speak a response (PIP-09 T1, S1/S4): POST the text to /api/tts, play the
@@ -219,6 +231,37 @@ export default function App() {
     dispatchTts({ type: 'toggleMode' });
   }, []);
 
+  /**
+   * A rack press (PIP-10 T1, S3): dispatch through the slot registry. A
+   * gadget that throws reports honestly in the shell (S4) — never silently.
+   */
+  const handleGadgetPress = useCallback((id: string) => {
+    void pressGadget(id).catch((err: unknown) => {
+      const detail = err instanceof Error ? err.message : String(err);
+      dispatch({ type: 'gadgetFailed', error: `gadget ${id}: ${detail}` });
+    });
+  }, []);
+
+  // Mount the gadgets through the slot contract (PIP-10 T1, S3): STT, TTS and
+  // the copy gadget register on free slots; the cleanup unregisters them, so
+  // a remount (StrictMode) re-registers cleanly.
+  useEffect(() => {
+    const unregisters = [
+      registerGadget({ id: 'stt', label: 'STT', icon: 'wave', onPress: handleSttPress }),
+      registerGadget({ id: 'tts', label: 'TTS', icon: 'speaker', onPress: handleTtsToggle }),
+      registerGadget(
+        createCopyGadget({
+          getLastResponse: () => stateRef.current.response,
+          reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
+          getClipboard: () => navigator.clipboard ?? null,
+        }),
+      ),
+    ];
+    return () => {
+      for (const unregister of unregisters) unregister();
+    };
+  }, [handleSttPress, handleTtsToggle]);
+
   const pillClass = [
     'stt-pill',
     capture.status === 'listening' ? 'stt-pill-listening' : '',
@@ -257,73 +300,122 @@ export default function App() {
         />
       </Canvas>
 
-      {/* TTS mode gadget (PIP-09, design/pip-mascot.md): the matching glassy
-          pill at the upper left — speaker icon, "TTS" label, cyan active
-          indicator. One element, one press; no chrome (S2 surface rule). */}
-      <button
-        type="button"
-        className={ttsClass}
-        aria-label="TTS mode"
-        aria-pressed={tts.mode === 'on'}
-        onClick={handleTtsToggle}
-      >
-        <svg className="tts-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 9.5v5h3.6L12 18.5v-13L7.6 9.5H4z" fill="currentColor" />
-          <path
-            d="M15.5 9.2a4 4 0 0 1 0 5.6"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-          />
-          <path
-            d="M18 6.8a7.4 7.4 0 0 1 0 10.4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-          />
-        </svg>
-        <span className="tts-label">TTS</span>
-        <span className="tts-dot" aria-hidden="true" />
-      </button>
-
-      {/* STT HUD callout pill (PIP-08, design/pip-mascot.md): floating glassy
-          dark rounded pill with a light blue border at the upper right — 5-bar
-          cyan waveform icon, "STT" label, cyan status dot — connected to the
-          right ear cup by a thin curved cyan leader line. It is the only STT
-          affordance on the surface (S2). */}
-      <svg
-        className="stt-leader"
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <path
-          d="M 87 12 C 78 20, 74 38, 67 57"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-      <button
-        type="button"
-        className={pillClass}
-        aria-label="STT capture"
-        aria-pressed={capture.status === 'listening'}
-        onClick={handleSttPress}
-      >
-        <span className="stt-wave" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-          <span />
-          <span />
-        </span>
-        <span className="stt-label">STT</span>
-        <span className="stt-dot" aria-hidden="true" />
-      </button>
+      {/* The rack (PIP-10 T1, S1/S2/S3): one pill per registered gadget,
+          rendered from the slot registry — the surface is the mascot and its
+          gadgets only, no panel, no legend, no chrome (S2). STT keeps its
+          upper-right callout, TTS its upper-left pill; the copy gadget joins
+          the same row at the upper middle. */}
+      {gadgets.map((gadget) => {
+        if (gadget.id === 'stt') {
+          return (
+            <Fragment key={gadget.id}>
+              {/* Thin curved cyan leader line to the right ear cup (SVG,
+                  fixed overlay) — part of the STT callout visual. */}
+              <svg
+                className="stt-leader"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M 87 12 C 78 20, 74 38, 67 57"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+              {/* STT HUD callout pill (PIP-08, design/pip-mascot.md): floating
+                  glassy dark rounded pill with a light blue border at the
+                  upper right — 5-bar cyan waveform icon, "STT" label, cyan
+                  status dot. It is the only STT affordance on the surface. */}
+              <button
+                type="button"
+                className={pillClass}
+                aria-label="STT capture"
+                aria-pressed={capture.status === 'listening'}
+                onClick={() => handleGadgetPress(gadget.id)}
+              >
+                <span className="stt-wave" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                </span>
+                <span className="stt-label">{gadget.label}</span>
+                <span className="stt-dot" aria-hidden="true" />
+              </button>
+            </Fragment>
+          );
+        }
+        if (gadget.id === 'tts') {
+          return (
+            <button
+              key={gadget.id}
+              type="button"
+              className={ttsClass}
+              aria-label="TTS mode"
+              aria-pressed={tts.mode === 'on'}
+              onClick={() => handleGadgetPress(gadget.id)}
+            >
+              <svg className="tts-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 9.5v5h3.6L12 18.5v-13L7.6 9.5H4z" fill="currentColor" />
+                <path
+                  d="M15.5 9.2a4 4 0 0 1 0 5.6"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M18 6.8a7.4 7.4 0 0 1 0 10.4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="tts-label">{gadget.label}</span>
+              <span className="tts-dot" aria-hidden="true" />
+            </button>
+          );
+        }
+        if (gadget.id === 'copy') {
+          return (
+            <button
+              key={gadget.id}
+              type="button"
+              className="copy-gadget"
+              aria-label="Copy last response"
+              onClick={() => handleGadgetPress(gadget.id)}
+            >
+              <svg className="copy-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect
+                  x="9"
+                  y="9"
+                  width="11"
+                  height="11"
+                  rx="2"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                />
+                <path
+                  d="M5 15V6a2 2 0 0 1 2-2h9"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="copy-label">{gadget.label}</span>
+              <span className="copy-dot" aria-hidden="true" />
+            </button>
+          );
+        }
+        return null;
+      })}
 
       {state.open && (
         <div className="prompt-shell">
@@ -365,6 +457,9 @@ export default function App() {
           )}
           {state.speechError !== null && (
             <div className="prompt-speech-error" aria-live="polite">{state.speechError}</div>
+          )}
+          {state.gadgetError !== null && (
+            <div className="prompt-gadget-error" aria-live="polite">{state.gadgetError}</div>
           )}
           {state.status === 'error' && state.error !== null && (
             <div className="prompt-error" aria-live="polite">{state.error}</div>

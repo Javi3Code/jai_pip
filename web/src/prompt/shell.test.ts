@@ -299,6 +299,72 @@ test('closing the shell after a speech failure returns to rest', () => {
   assert.deepEqual(apply(done, { type: 'close' }), initialShellState);
 });
 
+test('initial state carries no gadget error', () => {
+  assert.equal(initialShellState.gadgetError, null);
+});
+
+test('gadgetFailed records the honest error while the shell stays open and the response still renders', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'hello there', exitCode: 0 },
+  );
+  const failed = apply(done, {
+    type: 'gadgetFailed',
+    error: 'copy gadget: clipboard unavailable',
+  });
+  assert.equal(failed.open, true);
+  assert.equal(failed.status, 'done');
+  assert.equal(failed.response, 'hello there', 'a gadget failure never gates the response');
+  assert.equal(failed.gadgetError, 'copy gadget: clipboard unavailable');
+});
+
+test('gadgetFailed is ignored while the shell is closed', () => {
+  // A late gadget failure must never reopen or fake anything.
+  assert.deepEqual(
+    apply(initialShellState, { type: 'gadgetFailed', error: 'copy gadget: clipboard unavailable' }),
+    initialShellState,
+  );
+  // Still submitting: the failure is recorded only while open.
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+  );
+  const failed = apply(submitting, { type: 'gadgetFailed', error: 'x' });
+  assert.equal(failed.open, true);
+  assert.equal(failed.gadgetError, 'x');
+});
+
+test('a new submit clears a previous gadget error', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'ok', exitCode: 0 },
+    { type: 'gadgetFailed', error: 'copy gadget: clipboard unavailable' },
+  );
+  const again = apply(done, { type: 'draft', text: 'next' }, { type: 'submit' });
+  assert.equal(again.gadgetError, null);
+});
+
+test('closing the shell after a gadget failure returns to rest', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'ok', exitCode: 0 },
+    { type: 'gadgetFailed', error: 'copy gadget: clipboard unavailable' },
+  );
+  assert.equal(done.gadgetError, 'copy gadget: clipboard unavailable');
+  assert.deepEqual(apply(done, { type: 'close' }), initialShellState);
+});
+
 test('reopening after a completed run starts fresh', () => {
   const done = apply(
     initialShellState,

@@ -345,3 +345,75 @@ body {
   word-break: break-word;
   color: #ffb020;
 }
+
+/* Copy gadget (PIP-10 T1, design/pip-mascot.md): the third pill on the rack,
+ * upper middle — the same glassy charcoal pill and palette as its siblings.
+ * One element, one press; no chrome (S2 surface rule). */
+.copy-gadget {
+  position: fixed;
+  top: 2rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.95rem;
+  border-radius: 999px;
+  border: 1px solid rgba(159, 199, 255, 0.55); /* light blue border */
+  background: rgba(11, 14, 20, 0.55); /* glassy dark */
+  box-shadow:
+    0 0 18px rgba(63, 217, 255, 0.18),
+    inset 0 0 10px rgba(63, 217, 255, 0.06);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  cursor: pointer;
+}
+
+.copy-gadget:hover {
+  border-color: rgba(159, 199, 255, 0.85);
+  box-shadow:
+    0 0 24px rgba(63, 217, 255, 0.3),
+    inset 0 0 12px rgba(63, 217, 255, 0.1);
+}
+
+/* Copy icon: light blue at rest, cyan glow on hover. */
+.copy-icon {
+  width: 16px;
+  height: 16px;
+  color: rgba(159, 199, 255, 0.75);
+}
+
+.copy-gadget:hover .copy-icon {
+  color: #3fd9ff;
+  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
+}
+
+/* "COPY" label in light sans-serif, matching the STT/TTS labels. */
+.copy-label {
+  font-family: inherit;
+  font-weight: 300;
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  color: rgba(245, 248, 252, 0.92);
+}
+
+/* Status dot: dim at rest, like the TTS indicator. */
+.copy-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(63, 217, 255, 0.25);
+}
+
+/* Honest gadget failure (PIP-10 S4): reported in the shell in warning amber,
+ * naming the failing component — never a silent fallback, never a fake
+ * success. */
+.prompt-gadget-error {
+  padding: 0 0.25rem;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #ffb020;
+}
