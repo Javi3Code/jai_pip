@@ -6,17 +6,18 @@ import (
 )
 
 // TestPinnedBaseVersions pins the base versions PIP is built on (spec S4,
-// task T4; verified in odd/tasks/pip-core.md Log L4). If a base version is
+// task T4; verified in odd/tasks/pip-core.md Log L4, bumped in
+// odd/tasks/pip-base-versions.md). If a base version is
 // bumped, this test must fail until the bump is a deliberate, documented
 // request (see docs/versions-policy.md) — never a silent drift.
 func TestPinnedBaseVersions(t *testing.T) {
 	t.Run("jai_faust", func(t *testing.T) {
-		if got, want := FaustVersion, "v1.6.1"; got != want {
+		if got, want := FaustVersion, "v1.7.1"; got != want {
 			t.Errorf("FaustVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})
 	t.Run("Rhizoma", func(t *testing.T) {
-		if got, want := RhizomaVersion, "v0.6.7"; got != want {
+		if got, want := RhizomaVersion, "v0.7.0"; got != want {
 			t.Errorf("RhizomaVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})

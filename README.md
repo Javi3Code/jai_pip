@@ -49,8 +49,8 @@ PIP is built on pinned base versions:
 
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
-| jai_faust | `v1.6.1` | a separate binary; PIP reads its contract only through the public interfaces |
-| Rhizoma | `v0.6.7` | through an adapter |
+| jai_faust | `v1.7.1` | a separate binary; PIP reads its contract only through the public interfaces |
+| Rhizoma | `v0.7.0` | through an adapter |
 
 The pins live in code as the `FaustVersion` and `RhizomaVersion` constants in
 `internal/version`, guarded by a test that fails on drift. A pin is a

@@ -11,10 +11,15 @@ the code-level pins — the constants in `internal/version` (`FaustVersion`,
 
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
-| jai_faust | `v1.6.1` | separate binary; PIP reads the contract only through its public interfaces |
-| Rhizoma | `v0.6.7` | through an adapter |
+| jai_faust | `v1.7.1` | separate binary; PIP reads the contract only through its public interfaces |
+| Rhizoma | `v0.7.0` | through an adapter |
 
-Verified in `odd/tasks/pip-core.md` Log L4 (2026-12-23): jai_faust tag
+Verified in `odd/tasks/pip-base-versions.md` (2026-12-23): jai_faust tag
+`v1.7.1` (annotated tag → HEAD `b83205b`), Rhizoma tag `v0.7.0` (HEAD
+`4a2854f` was 2 commits past the tag when the wave was recorded — the pin is
+the tag; at verification time Rhizoma HEAD had advanced to `807ff0c`, 3
+commits past the tag). Previous pins
+were verified in `odd/tasks/pip-core.md` Log L4 (2026-12-23): jai_faust tag
 `v1.6.1` (HEAD `0c8a596`), Rhizoma tag `v0.6.7` (HEAD `4f59dc5`).
 
 ## The rule: the pin is a deliberate request, never silent
