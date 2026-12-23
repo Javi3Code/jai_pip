@@ -30,3 +30,4 @@ tmp/
 # the README "Built on" section and internal/version point at, so it must be
 # reachable from the repo. This negation re-includes it despite /docs/*.
 !/docs/versions-policy.md
+web/node_modules/

@@ -1,7 +1,9 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
+import { useFrame, type ThreeEvent } from '@react-three/fiber';
 
-import { PALETTE, PROPORTIONS } from './contract.ts';
+import { PALETTE, PHYSICS, PROPORTIONS } from './contract.ts';
+import { createPhysicsState, stepPhysics, type PhysicsState } from './physics.ts';
 
 /**
  * The PIP rest pose, built mesh-by-mesh from the contract's part inventory
@@ -131,8 +133,69 @@ export function Mascot() {
   const eyeRightPos = onSphere(EYE_SHELL, EYE_THETA, Math.PI / 2 + EYE_PHI_OFFSET);
   const mouthPos = onSphere(1.03, 1.78, Math.PI / 2);
 
+  // --- Physics wiring (PIP-06 T2): the pure simulation in ./physics.ts is
+  // stepped every frame and its state applied to the scene here. ---
+  const simRef = useRef<PhysicsState>(
+    createPhysicsState((Math.random() * 0x7fffffff) | 0),
+  );
+  const pendingDragRef = useRef({ dx: 0, dy: 0 });
+  const dragRef = useRef({ active: false, x: 0, y: 0 });
+  const rootRef = useRef<THREE.Group>(null);
+  const eyeRefs = useRef<Array<THREE.Group | null>>([null, null]);
+
+  useFrame((_, delta) => {
+    // Clamp the step so a backgrounded tab cannot fling the ball on return.
+    const dt = Math.min(delta, 1 / 30);
+    simRef.current = stepPhysics(simRef.current, pendingDragRef.current, dt);
+    pendingDragRef.current = { dx: 0, dy: 0 };
+
+    const s = simRef.current;
+    const root = rootRef.current;
+    if (root) {
+      root.position.set(s.position.x, s.position.y + s.breathLift, s.position.z);
+      root.rotation.z = s.roll;
+      root.scale.setScalar(s.breathScale);
+    }
+
+    // Blink: squash the eye pills vertically while a blink is in progress.
+    const blink = s.blinking
+      ? Math.max(
+          0.05,
+          Math.abs(Math.cos((Math.PI * s.blinkPhase) / PHYSICS.blinkDurationSeconds)),
+        )
+      : 1;
+    for (const eye of eyeRefs.current) {
+      eye?.scale.set(1, blink, 1);
+    }
+  });
+
+  const onPointerDown = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    (e.target as Element | null)?.setPointerCapture?.(e.pointerId);
+    dragRef.current = { active: true, x: e.clientX, y: e.clientY };
+  };
+  const onPointerMove = (e: ThreeEvent<PointerEvent>) => {
+    if (!dragRef.current.active) return;
+    // Screen drag mapped to scene units; y is inverted (screen y grows down).
+    pendingDragRef.current.dx +=
+      (e.clientX - dragRef.current.x) * PHYSICS.dragPixelScale;
+    pendingDragRef.current.dy +=
+      -(e.clientY - dragRef.current.y) * PHYSICS.dragPixelScale;
+    dragRef.current.x = e.clientX;
+    dragRef.current.y = e.clientY;
+  };
+  const endDrag = () => {
+    dragRef.current.active = false;
+  };
+
   return (
-    <group>
+    <group
+      ref={rootRef}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endDrag}
+      onPointerLeave={endDrag}
+    >
       {/* body — glossy white sphere, rests on the feet, not flat on the floor */}
       <mesh castShadow receiveShadow>
         <sphereGeometry args={[R, 64, 64]} />
@@ -167,8 +230,15 @@ export function Mascot() {
       {([
         ['eyeLeft', eyeLeftPos, -1] as const,
         ['eyeRight', eyeRightPos, 1] as const,
-      ]).map(([id, pos, side]) => (
-        <group key={id} position={pos} onUpdate={(g) => g.lookAt(0, 0, 0)}>
+      ]).map(([id, pos, side], i) => (
+        <group
+          key={id}
+          position={pos}
+          ref={(g) => {
+            eyeRefs.current[i] = g;
+          }}
+          onUpdate={(g) => g.lookAt(0, 0, 0)}
+        >
           <mesh rotation-z={side * 0.12}>
             <capsuleGeometry args={[EYE_RADIUS, EYE_LENGTH, 8, 20]} />
             <meshStandardMaterial

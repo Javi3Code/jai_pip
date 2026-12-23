@@ -1,10 +1,11 @@
 /**
  * PIP visual-contract constants — the single source of truth for the rest-pose
- * scene, derived from `design/pip-mascot.md` ("Visual contract" section).
+ * scene and the tunable physics behaviour, derived from `design/pip-mascot.md`
+ * ("Visual contract" and "3D and physics" sections).
  *
  * Pure module: NO three.js imports, no DOM, no side effects. The 3D scene and
- * any future tests read their part inventory, palette and proportions from
- * here so the contract stays testable in isolation.
+ * any future tests read their part inventory, palette, proportions and physics
+ * parameters from here so the contract stays testable in isolation.
  */
 
 /** The contract mandates exactly two glowing cyan pill eyes. */
@@ -76,4 +77,56 @@ export const PROPORTIONS = {
   eyeAspect: 2.2,
   /** Visor corner radius as a fraction of visor height (contract: ~40%). */
   visorCornerRadiusRatio: 0.4,
+} as const;
+
+/**
+ * Tunable physics parameters (PIP-06 T2, contract "3D and physics"). Every
+ * number the simulation uses lives here — breathing amplitude, blink cadence
+ * bounds, damping, restitution — so behaviour is never baked into the scene.
+ * The pure simulation module `./physics.ts` consumes these constants.
+ */
+export const PHYSICS = {
+  // --- Breathing (S2: slow idle amplitude loop while at rest) ---
+  /** Scale amplitude of the breath loop around 1. */
+  breathAmplitude: 0.02,
+  /** Vertical translation amplitude of the breath loop. */
+  breathLiftAmplitude: 0.03,
+  /** One full breath cycle, in seconds. */
+  breathPeriodSeconds: 4,
+  /** Above this speed the breath fades out (breathing is an idle behaviour). */
+  restSpeedThreshold: 0.5,
+
+  // --- Blink (S2: periodic blink on a randomized cadence) ---
+  /** Shortest gap between two blinks, in seconds. */
+  blinkMinIntervalSeconds: 1.6,
+  /** Longest gap between two blinks, in seconds. */
+  blinkMaxIntervalSeconds: 5.2,
+  /** How long one blink lasts, in seconds. */
+  blinkDurationSeconds: 0.16,
+
+  // --- Sway / roll (S2: pointer drag with mass, carries motion) ---
+  /** Velocity imparted per unit of pointer drag delta. */
+  dragImpulse: 0.9,
+  /** Screen pixels mapped to one scene unit of drag delta. */
+  dragPixelScale: 0.006,
+  /** Spring pulling the ball back to its rest position (sway). */
+  swayStiffness: 26,
+  /** Linear damping — inertia decay (damped settle). */
+  swayDamping: 4.5,
+  /** How strongly horizontal travel drives roll angle. */
+  rollGain: 1.4,
+  /** How fast roll velocity approaches its driven target, per second. */
+  rollResponse: 6,
+
+  // --- Damped settle / bounce (S2: damping brings it to rest) ---
+  /** Downward acceleration, scene units per second squared. */
+  gravity: 9.8,
+  /** Energy kept on floor contact (0 = dead stop, 1 = perfect bounce). */
+  restitution: 0.45,
+  /** Impacts slower than this simply rest instead of bouncing. */
+  bounceMinSpeed: 0.5,
+  /** Ball centre height at rest — the feet hold the body here. */
+  restY: 0,
+  /** Hard cap on speed so a huge drag cannot fling the ball away. */
+  maxSpeed: 12,
 } as const;
