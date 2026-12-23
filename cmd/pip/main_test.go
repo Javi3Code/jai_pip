@@ -158,6 +158,34 @@ func TestRunFaustBinEnvVar(t *testing.T) {
 	}
 }
 
+// TestRunFaustBinFlagOverridesEnv pins the faust binary precedence: the
+// -faust-bin flag beats env PIP_FAUST_BIN. With the env pointing at the
+// fake harness but the flag pointing at a nonexistent path, the run must
+// fail (exit 2) with the BinaryError naming the flag value — proving the
+// flag won, not the env (the env path would have succeeded).
+func TestRunFaustBinFlagOverridesEnv(t *testing.T) {
+	bin := fakeFaust(t)
+	t.Setenv("PIP_FAUST_BIN", bin)
+	missing := filepath.Join(t.TempDir(), "no-such-jai_faust")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", missing, "-provider", "commands"}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (loop failure; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), missing) {
+		t.Errorf("stderr does not name the -faust-bin value %q:\n%s", missing, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "cannot run jai_faust binary") {
+		t.Errorf("stderr does not report the BinaryError:\n%s", errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), bin) {
+		t.Errorf("stderr names the env binary %q: the flag did not override PIP_FAUST_BIN:\n%s", bin, errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on loop failure: %q", out.String())
+	}
+}
+
 func TestRunGuardDenyBlocksCommand(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("FAKE_FAUST_DIR", dir)

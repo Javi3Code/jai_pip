@@ -292,6 +292,29 @@ func TestBinaryMissingIsNotAnExitCodeError(t *testing.T) {
 	}
 }
 
+// TestMapExitRejectsOutOfRangeCode pins the 0-5 contract (SPEC §4.4,
+// invariant 2): no code is ever invented inside 0-5, and a code outside the
+// range is a local anomaly — an error naming the unknown code and the 0-5
+// contract, never a typed exit error and never a silent acceptance.
+func TestMapExitRejectsOutOfRangeCode(t *testing.T) {
+	for _, exit := range []int{-1, 6, 99} {
+		err := MapExit(exit, nil)
+		if err == nil {
+			t.Fatalf("MapExit(%d, nil) = nil, want an error", exit)
+		}
+		if !strings.Contains(err.Error(), fmt.Sprintf("unknown exit code %d", exit)) {
+			t.Errorf("MapExit(%d) error = %q, want it to name the unknown code", exit, err)
+		}
+		if !strings.Contains(err.Error(), "0-5") {
+			t.Errorf("MapExit(%d) error = %q, want it to mention the 0-5 contract", exit, err)
+		}
+		var fe FaustError
+		if errors.As(err, &fe) {
+			t.Errorf("MapExit(%d) error %v must not be a FaustError (no code inside 0-5 is invented)", exit, err)
+		}
+	}
+}
+
 // ---- show --task ------------------------------------------------------------
 
 func TestShowTaskPassesTaskAndJSON(t *testing.T) {
