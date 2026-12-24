@@ -267,6 +267,17 @@ var caseSensitivityProbe = probeCaseSensitivity
 //     filesystem folds case (case-insensitive);
 //   - the case-variant exists but is a different directory: a genuinely
 //     distinct path, i.e. a case-sensitive filesystem where both cases exist.
+//
+// When the repo-root path contains no cased runes, the comparison is derived
+// from the case-folded form of the path rather than from cased runes present
+// in it (S3, pip-advisory-followups): the folded form of a cased-free path
+// is the path itself, so the comparison is degenerate (the same directory)
+// and the probe reports case-insensitive — keeping the case-fold allow
+// branch reachable on case-insensitive hosts instead of degrading. On a
+// case-sensitive host the false case-insensitive verdict cannot false-allow:
+// the case-folded allow is corroborated by directory identity (S2), and a
+// case-differing in-repo path on a case-sensitive filesystem is a different
+// (non-existent) directory, which fails closed.
 func probeCaseSensitivity(rootPath string) (bool, error) {
 	base, err := os.Stat(rootPath)
 	if err != nil {
@@ -274,7 +285,10 @@ func probeCaseSensitivity(rootPath string) (bool, error) {
 	}
 	variant, ok := caseVariant(rootPath)
 	if !ok {
-		return false, fmt.Errorf("cannot derive a case-variant of %q", rootPath)
+		// S3: no cased runes in the path — derive the comparison from the
+		// case-folded form instead of degrading (the folded form of a
+		// cased-free path is the path itself).
+		variant = strings.ToLower(rootPath)
 	}
 	v, err := os.Stat(variant)
 	if err != nil {
@@ -323,16 +337,30 @@ func caseVariant(p string) (string, bool) {
 //     the same directory — not corroborated;
 //   - both exist: corroborated only when they are the same directory
 //     (os.SameFile).
-func caseFoldCorroborated(declared, inRepo string) bool {
+//
+// The second return value carries the stat error when a verdict degraded
+// (S2, pip-advisory-followups): only "not exist" is treated as
+// non-existence; any other stat error is surfaced rather than silently
+// classified as a non-existence verdict, so the caller can fall back to the
+// exact comparison and name the degradation in ErrCwdEscapesRepo.
+func caseFoldCorroborated(declared, inRepo string) (bool, error) {
 	d, err1 := os.Stat(declared)
 	if err1 != nil {
-		return true
+		if errors.Is(err1, os.ErrNotExist) {
+			return true, nil // declared cwd does not exist: names no directory
+		}
+		// S2: a degraded stat is not a silent non-existence verdict.
+		return false, fmt.Errorf("stat declared cwd %q: %w", declared, err1)
 	}
 	i, err2 := os.Stat(inRepo)
 	if err2 != nil {
-		return false
+		if errors.Is(err2, os.ErrNotExist) {
+			return false, nil // not the same directory: not corroborated
+		}
+		// S2: a degraded stat is not a silent not-corroborated verdict.
+		return false, fmt.Errorf("stat in-repo path %q: %w", inRepo, err2)
 	}
-	return os.SameFile(d, i)
+	return os.SameFile(d, i), nil
 }
 
 // pathEscapes reports whether dir resolves outside root via filepath.Rel.
@@ -435,7 +463,14 @@ func cwdEscapesRepo(repoRoot, dir string) (bool, error) {
 	if err != nil {
 		return true, nil
 	}
-	if !caseFoldCorroborated(absDir, filepath.Join(absRoot, rel)) {
+	corroborated, corrErr := caseFoldCorroborated(absDir, filepath.Join(absRoot, rel))
+	if corrErr != nil {
+		// S2: the corroboration verdict degraded — no silent non-existence
+		// verdict. Fall back to the exact comparison (which says escape) and
+		// surface the degradation so the caller names it (S4).
+		return true, corrErr
+	}
+	if !corroborated {
 		return true, nil
 	}
 	return false, nil

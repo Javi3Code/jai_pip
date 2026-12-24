@@ -1004,6 +1004,25 @@ func TestShellExecutorSymlinkedPwdDoesNotFalseRejectInRepoCwd(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(outside, "escape-ran-marker")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("the command executed outside the repo (marker: %v)", statErr)
 	}
+
+	// E-boundary (independent verifier, odd/tasks/pip-advisory-followups.md
+	// L4): a ..-traversal out of a symlinked root stays fail-closed — the
+	// resolved declared cwd (the real parent, outside the repo) must not be
+	// allowed just because the symlinked path lexically contains it.
+	traversal := filepath.Join(link, "..", "outside")
+	out, err = s.Execute(context.Background(), "touch traversal-marker", DeclaredCommand{Cwd: traversal})
+	if err == nil {
+		t.Fatalf("cwd %q: expected fail-closed rejection, got nil error (out=%q)", traversal, out)
+	}
+	if !errors.Is(err, ErrCwdEscapesRepo) {
+		t.Errorf("cwd %q: error = %v, want it to wrap ErrCwdEscapesRepo", traversal, err)
+	}
+	if out != "" {
+		t.Errorf("cwd %q: output = %q, want empty (the command must not run)", traversal, out)
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "traversal-marker")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("the command executed outside the repo via ..-traversal (marker: %v)", statErr)
+	}
 }
 
 // TestShellExecutorRejectsInRepoSymlinkPointingOutside pins the second
@@ -1128,6 +1147,93 @@ func TestShellExecutorNamesProbeDegradationOnEscape(t *testing.T) {
 	}
 }
 
+// TestProbeCaseSensitivityReachableWithoutCasedRunes pins S3
+// (pip-advisory-followups): on a case-insensitive host the case-fold allow
+// branch must be reachable even when the repo-root path contains no cased
+// runes. The probe derives the comparison from case-folded forms rather
+// than from cased runes present in the path: a cased-free path folds to
+// itself and resolves to the same directory, so the probe reports
+// case-insensitive instead of degrading ("cannot derive a case-variant"),
+// which used to make the case-fold allow branch unreachable.
+func TestProbeCaseSensitivityReachableWithoutCasedRunes(t *testing.T) {
+	if !hostIsCaseInsensitive(t) {
+		t.Skip("S3 is about the case-fold allow branch on case-insensitive hosts")
+	}
+	// A path string with no cased runes (only dots and separators) that
+	// resolves to an existing directory: the repo-root path contains no
+	// cased runes, so the old probe degraded and the case-fold allow branch
+	// was unreachable. Derived dynamically against the process cwd so the
+	// test needs no os.Chdir.
+	procCwd := cwdOf(t)
+	casedFree, err := filepath.Rel(procCwd, string(filepath.Separator))
+	if err != nil {
+		t.Skipf("cannot derive a cased-free relative path from %q: %v", procCwd, err)
+	}
+	for _, r := range casedFree {
+		if r != '.' && r != filepath.Separator {
+			t.Fatalf("derived path %q is not cased-free", casedFree)
+		}
+	}
+	insensitive, err := probeCaseSensitivity(casedFree)
+	if err != nil {
+		t.Fatalf("probeCaseSensitivity(%q): unexpected degradation: %v (S3: the case-fold branch must stay reachable without cased runes)", casedFree, err)
+	}
+	if !insensitive {
+		t.Errorf("probeCaseSensitivity(%q) = false, want true (case-insensitive host: the case-folded form resolves to the same directory)", casedFree)
+	}
+}
+
+// TestShellExecutorRejectsDegradedCorroborationStatError pins S2
+// (pip-advisory-followups) end to end: a declared cwd whose stat fails with
+// an error other than ErrNotExist must not be silently classified as
+// non-existence (which would corroborate the case-folded allow). The
+// degraded verdict falls back to the exact comparison and the resulting
+// ErrCwdEscapesRepo names the degradation.
+func TestShellExecutorRejectsDegradedCorroborationStatError(t *testing.T) {
+	if hostIsCaseInsensitive(t) {
+		t.Skip("case-sensitive filesystem required: the declared cwd must be a case-differing path that case-folds into the repo while failing stat with a non-ErrNotExist error")
+	}
+	// Force the case-insensitive verdict through the S5 seam so the
+	// case-fold branch (and its corroboration) is reached.
+	setCaseSensitivityProbe(t, true)
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatalf("MkdirAll repo/sub: %v", err)
+	}
+	// A regular file whose name case-folds to the repo root's name: the
+	// declared cwd through it fails stat with ENOTDIR — a stat error other
+	// than ErrNotExist. (Impossible on a case-insensitive filesystem, where
+	// the case-differing name would collide with the repo directory — hence
+	// the skip above.)
+	file := filepath.Join(root, "REPO")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("WriteFile REPO: %v", err)
+	}
+	declared := filepath.Join(file, "sub")
+	s := ShellExecutor{Dir: repo}
+	out, err := s.Execute(context.Background(), "touch degraded-corr-marker", DeclaredCommand{Cwd: declared})
+	if err == nil {
+		t.Fatalf("cwd %q with a non-ErrNotExist stat error: expected fail-closed rejection, got nil (out=%q)", declared, out)
+	}
+	if !errors.Is(err, ErrCwdEscapesRepo) {
+		t.Errorf("error = %v, want it to wrap ErrCwdEscapesRepo", err)
+	}
+	// S2/S4: the error must name the degraded stat, not a silent
+	// non-existence verdict.
+	if !strings.Contains(err.Error(), "stat declared cwd") {
+		t.Errorf("error = %q, want it to name the degraded stat %q", err, "stat declared cwd")
+	}
+	if out != "" {
+		t.Errorf("output = %q, want empty (the command must not run)", out)
+	}
+	for _, dir := range []string{root, repo} {
+		if _, statErr := os.Stat(filepath.Join(dir, "degraded-corr-marker")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("the command executed (marker %q: %v)", filepath.Join(dir, "degraded-corr-marker"), statErr)
+		}
+	}
+}
+
 // TestCaseFoldCorroborated pins S2: a case-folded containment allow is
 // corroborated by directory identity. A declared cwd that names a different
 // directory than the in-repo path it case-folds to is not corroborated
@@ -1143,23 +1249,71 @@ func TestCaseFoldCorroborated(t *testing.T) {
 		t.Fatalf("MkdirAll b: %v", err)
 	}
 	// Same directory: corroborated.
-	if !caseFoldCorroborated(dirA, dirA) {
-		t.Errorf("caseFoldCorroborated(%q, %q) = false, want true (same directory)", dirA, dirA)
+	if ok, err := caseFoldCorroborated(dirA, dirA); !ok || err != nil {
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (true, nil) (same directory)", dirA, dirA, ok, err)
 	}
 	// Different directories: not corroborated (S2 false-allow guard).
-	if caseFoldCorroborated(dirA, dirB) {
-		t.Errorf("caseFoldCorroborated(%q, %q) = true, want false (different directories)", dirA, dirB)
+	if ok, err := caseFoldCorroborated(dirA, dirB); ok || err != nil {
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, nil) (different directories)", dirA, dirB, ok, err)
 	}
 	// Declared cwd does not exist: it names no directory, so there is no
 	// different-directory false-allow; the case-folded containment stands.
 	missing := filepath.Join(root, "missing")
-	if !caseFoldCorroborated(missing, dirA) {
-		t.Errorf("caseFoldCorroborated(%q, %q) = false, want true (declared cwd does not exist, names no directory)", missing, dirA)
+	if ok, err := caseFoldCorroborated(missing, dirA); !ok || err != nil {
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (true, nil) (declared cwd does not exist, names no directory)", missing, dirA, ok, err)
 	}
 	// Declared cwd exists but the in-repo path does not: they are not the
 	// same directory — not corroborated.
-	if caseFoldCorroborated(dirA, missing) {
-		t.Errorf("caseFoldCorroborated(%q, %q) = true, want false (in-repo path does not exist)", dirA, missing)
+	if ok, err := caseFoldCorroborated(dirA, missing); ok || err != nil {
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, nil) (in-repo path does not exist)", dirA, missing, ok, err)
+	}
+}
+
+// TestCaseFoldCorroboratedClassifiesStatErrors pins S2
+// (pip-advisory-followups): only "not exist" is treated as non-existence.
+// A stat error other than ErrNotExist must never be silently classified as
+// a non-existence verdict (which would corroborate the case-folded allow);
+// it surfaces as an error so the boundary falls back to the exact
+// comparison and names the degradation in ErrCwdEscapesRepo.
+func TestCaseFoldCorroboratedClassifiesStatErrors(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "a")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatalf("MkdirAll a: %v", err)
+	}
+	// A regular file: a path through it fails stat with ENOTDIR — a stat
+	// error other than ErrNotExist, constructible on any host and any
+	// filesystem (no permissions, no case collision, no skip).
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(file, "sub")); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("test construction: stat through a regular file must fail with a non-ErrNotExist error, got %v", err)
+	}
+	notDir := filepath.Join(file, "sub")
+
+	// S2: a non-ErrNotExist stat error on the declared cwd is not a silent
+	// non-existence verdict: it surfaces as an error (degradation) and does
+	// not corroborate the case-folded allow.
+	if ok, err := caseFoldCorroborated(notDir, dirA); err == nil || ok {
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, error) (S2: only not-exist is non-existence)", notDir, dirA, ok, err)
+	}
+	// S2: a non-ErrNotExist stat error on the in-repo path likewise surfaces
+	// as an error rather than a silent not-corroborated verdict.
+	if ok, err := caseFoldCorroborated(dirA, notDir); err == nil || ok {
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, error) (S2: only not-exist is non-existence)", dirA, notDir, ok, err)
+	}
+
+	// PRESERVE: ErrNotExist on the declared cwd remains non-existence — it
+	// names no directory, so the case-folded containment stands.
+	missing := filepath.Join(root, "missing")
+	if ok, err := caseFoldCorroborated(missing, dirA); !ok || err != nil {
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (true, nil) (declared cwd does not exist)", missing, dirA, ok, err)
+	}
+	// PRESERVE: ErrNotExist on the in-repo path remains not-corroborated.
+	if ok, err := caseFoldCorroborated(dirA, missing); ok || err != nil {
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, nil) (in-repo path does not exist)", dirA, missing, ok, err)
 	}
 }
 
