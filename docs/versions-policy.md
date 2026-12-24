@@ -1,9 +1,8 @@
 # Version pinning and upgrade/readaptation policy
 
 This document is tracked in the repo and is the single source of truth for
-the version pins (R2-MISSING-CONTEXT-POLICY: the README "Built on" section
-and `internal/version` point here, so the policy must be reachable from the
-repo). The durable mirrors are the **Built on** section of `README.md` and
+the version pins — the README "Built on" section and `internal/version`
+point here. The durable mirrors are the **Built on** section of `README.md` and
 the code-level pins — the constants in `internal/version` (`FaustVersion`,
 `RhizomaVersion`), pinned by `internal/version/version_test.go`.
 
@@ -14,15 +13,15 @@ the code-level pins — the constants in `internal/version` (`FaustVersion`,
 | jai_faust | `v1.9.0` | separate binary; PIP reads the contract only through its public interfaces |
 | Rhizoma | `v0.8.0` | pinned base; the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search` / `rhiz context`) |
 
-Verified in `odd/tasks/pip-base-versions.md` (2026-12-23): jai_faust tag
+Verified (2026-12-23): jai_faust tag
 `v1.7.1` (annotated tag → HEAD `b83205b`), Rhizoma tag `v0.7.0` (HEAD
 `4a2854f` was 2 commits past the tag when the wave was recorded — the pin is
 the tag; at verification time Rhizoma HEAD had advanced to `807ff0c`, 3
 commits past the tag). Previous pins
-were verified in `odd/tasks/pip-core.md` Log L4 (2026-12-23): jai_faust tag
+were verified (2026-12-23): jai_faust tag
 `v1.6.1` (HEAD `0c8a596`), Rhizoma tag `v0.6.7` (HEAD `4f59dc5`).
 
-Verified in `odd/tasks/pip-version-bump-v18.md` (2026-12): jai_faust tag
+Verified (2026-12): jai_faust tag
 `v1.8.0` (tag → HEAD `130e79f`), Rhizoma tag `v0.8.0` (tag → HEAD `c73fe52`).
 The re-check checklist was executed against the real binaries built from
 source at those tags (jai_faust `cmd/jai_faust` from a clean clone of the tag
@@ -43,7 +42,7 @@ there is no interface to re-verify in code; Rhizoma v0.8.0's delta (keyless
 loopback inference, pinned preset) touches no PIP-consumed interface. No
 readaptation points; the pins stand.
 
-Verified in `odd/tasks/pip-version-bump-v19.md` (2026-12-24): jai_faust tag
+Verified (2026-12-24): jai_faust tag
 `v1.9.0` (tag → HEAD `9edfbf5`, LTS consolidation), Rhizoma stays `v0.8.0`
 (no tag beyond it; HEAD `0273009` is untagged refactor work). The re-check
 checklist was executed against the real binary built from a clean clone at the
@@ -115,7 +114,7 @@ after the bump:
 3. Walk the re-check checklist; fix every readaptation point in the harness,
    the guard gate, the connector seam, or the Rhizoma adapter.
 4. Re-run the end-to-end verification against the real `jai_faust` binary on
-   the fixture repo (the T5-style check): one task through the loop with a
+   the fixture repo: one task through the loop with a
    guard verdict before every executed command.
 5. Record the outcome in the wave that requested the bump.
 

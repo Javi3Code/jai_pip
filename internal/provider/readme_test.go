@@ -12,9 +12,9 @@ import (
 // test runs each package with its own directory as the working directory).
 const readmePath = "../../README.md"
 
-// TestReadmeDeclaredSetConsistentWithPins pins S5 (feature
-// odd/tasks/pip-adapter-set.md): the README "Built on" section and the
-// declared-set wording stay consistent with the pinned versions in
+// TestReadmeDeclaredSetConsistentWithPins pins the README "Built on"
+// section and the declared-set wording to stay consistent with the pinned
+// versions in
 // internal/version and with the declared adapter set. A pin bump or a
 // renamed declared adapter that leaves the README behind fails this test —
 // never a silent drift. The wording is pinned with literals on purpose:
@@ -46,7 +46,7 @@ func TestReadmeDeclaredSetConsistentWithPins(t *testing.T) {
 	}
 
 	// The declared-set wording: the README declares the jai_org family
-	// adapter set (S1) and its declaration surface (S2).
+	// adapter set and its declaration surface.
 	for _, want := range []string{
 		"## Declared adapter set",
 		"jai_inference",
@@ -54,9 +54,9 @@ func TestReadmeDeclaredSetConsistentWithPins(t *testing.T) {
 		"jai_istari",
 		"PIP_MEMORY_ADAPTER",
 		"PIP_TRUST_ADAPTER",
-		// S6 (roadmap PIP-11): the memory role's transport is wired — the
-		// README states the real consumption surface, the public `rhiz` CLI
-		// — so a wording drift back to "documentation-only" fails here.
+		// The memory role's transport is wired — the README states the real
+		// consumption surface, the public `rhiz` CLI — so a wording drift
+		// back to "documentation-only" fails here.
 		"rhiz search",
 	} {
 		if !strings.Contains(readme, want) {
@@ -64,7 +64,7 @@ func TestReadmeDeclaredSetConsistentWithPins(t *testing.T) {
 		}
 	}
 
-	// The Rhizoma "Built on" row carries the real consumption surface (S6):
+	// The Rhizoma "Built on" row carries the real consumption surface:
 	// the pinned version the public `rhiz` CLI surface was verified against.
 	rhizRow := findLine(readme, "| Rhizoma |")
 	if rhizRow != "" && !strings.Contains(rhizRow, "`rhiz`") {

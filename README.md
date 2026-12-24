@@ -68,7 +68,7 @@ the single source of truth for the pins.
 ## Declared adapter set
 
 PIP's default wiring declares the public jai_org family as its default
-adapter set (roadmap PIP-12, feature `pip-adapter-set` T1):
+adapter set:
 
 | Role | Declared adapter | Backend | Declaration |
 | --- | --- | --- | --- |
@@ -79,8 +79,7 @@ adapter set (roadmap PIP-12, feature `pip-adapter-set` T1):
 Every adapter is replaceable by declaration alone — a declared name, never
 a code change in the agent loop, which keeps speaking only its interfaces.
 A declaration naming an unknown adapter fails naming that name (exit 1, a
-usage error). The memory role carries the real transport since roadmap
-PIP-11: the declared adapter `rhizoma` consumes Rhizoma only through its
+usage error). The memory role carries the real transport: the declared adapter `rhizoma` consumes Rhizoma only through its
 public `rhiz` CLI (`rhiz search` / `rhiz context`), never its Python
 modules; a failed memory call fails honestly naming the backend and the
 missing binary — never a silent fallback to another adapter, never a partial
@@ -97,41 +96,39 @@ success. The inference adapter keeps its existing behavior: an unavailable
 
 The core is implemented on `main` (commits through the hardening units):
 
-- **Mini loop + `pip` CLI** (PIP-01, commit `3d1fe57`): the
+- **Mini loop + `pip` CLI** (commit `3d1fe57`): the
   provider-agnostic loop — receive a prompt, resolve the repo's contract,
   plan, act, report — with a deterministic stub provider.
-- **Version pins** (commit `8427b6e`): jai_faust `v1.6.1` and Rhizoma
-  `v0.6.7`, pinned in `internal/version` with the upgrade/readaptation policy
-  in `docs/versions-policy.md`.
-- **Faust harness + guard gate** (PIP-03, commit `bb268ee`): contract reads
+- **Version pins** (commit `8427b6e`): base versions pinned in
+  `internal/version` with the upgrade/readaptation policy in
+  `docs/versions-policy.md`; the current pins are in the [Built on](#built-on)
+  table.
+- **Faust harness + guard gate** (commit `bb268ee`): contract reads
   (`show --json`, `session --json`, `plan --json`, `show --task`) consuming
   the faust/v1 envelope and honoring exit codes 0-5, and every command line
   judged through `jai_faust guard --stage pre-tool` before execution; a deny
   blocks execution.
-- **Declared provider connector seam** (PIP-02, commit `762ad27`): the loop
+- **Declared provider connector seam** (commit `762ad27`): the loop
   speaks only the provider interface; the connector is declared, the provider
   is not baked in.
-- **`jai_inference` transport adapter** (feature `pip-jai-inference` T1): the
+- **`jai_inference` transport adapter**: the
   default declared connector `jai_inference` resolves to jai-inference's
   `omlx-client` transport (`chat --envelope`, the documented public CLI
   surface); when `omlx-client` is unavailable the run fails honestly with
   exit 2 naming the missing transport — never a silent fallback, never a
   fake success.
-- **Config flow** (feature `pip-config-flow` T1, PIP-04): `pip config -repo
+- **Config flow**: `pip config -repo
   <path>` — inspect, propose a `jai_faust.yml` iteratively until it
   validates, and walk the owner through the grant boundary propose-only
   (see [Config flow](#config-flow)).
-- **Declared adapter set** (roadmap PIP-12, feature `pip-adapter-set` T1):
-  the default wiring declares the jai_org family — inference over
+- **Declared adapter set**: the default wiring declares the jai_org family — inference over
   `jai_inference`, memory over Rhizoma (`rhizoma`), trust/provenance over
   `jai_istari` (see [Declared adapter set](#declared-adapter-set)); every
   adapter is replaceable by declaration alone with no change to the agent
   loop, an unknown declared adapter name fails naming that name, and the
   declared trust seam fails honestly naming the adapter and the missing
-  backend until its transport lands (the memory transport landed with
-  PIP-11).
-- **Memory adapter** (roadmap PIP-11, feature `pip-memory-adapter` T1):
-  memory access through the declared memory adapter — Rhizoma as the
+  backend until its transport lands (the memory transport is wired).
+- **Memory adapter**: memory access through the declared memory adapter — Rhizoma as the
   default backend, consumed only through its public `rhiz` CLI (`rhiz
   search` / `rhiz context`), never its Python modules; a missing `rhiz`
   fails honestly naming the backend and the missing binary, a failed call
@@ -139,13 +136,14 @@ The core is implemented on `main` (commits through the hardening units):
   plugs in by declaration alone (`PIP_MEMORY_ADAPTER`) with no change to
   the agent loop.
 
-What is still open: the PIP-04..PIP-10 roadmap (faust-config expertise
-flows, deployable isolated packaging, the 3D mascot, the eye → mouth prompt
-shell, STT gadget, TTS mode, gadget extensibility). The advisory follow-ups
-from the core review are closed (hardening units T1+T2 of
-`odd/tasks/pip-hardening-faust.md`). Nothing is published or installed;
-delivery remains the user's decision. The roadmap and the rest of the
-working knowledge are local-only scaffolding, ignored by git.
+All planned work units are delivered. The current state: the
+provider-agnostic mini loop and `pip` CLI, the declared provider
+connector, the faust harness and guard gate, the config flow, deployable
+isolated packaging, the web mascot surfaces (3D mascot, the eye → mouth
+prompt shell, STT gadget, TTS mode), the declared adapter set (inference,
+memory, trust), and the memory adapter over Rhizoma's public `rhiz` CLI.
+The advisory follow-ups from the core review are closed. Nothing is
+published or installed; delivery remains the user's decision.
 
 ### Build and run
 
@@ -171,8 +169,7 @@ adapter), `2` loop failure (including a guard deny or an unavailable
 ## Packaging
 
 PIP ships as a **single static artifact** that runs from anywhere over any
-repo's faust contract — isolated, and not necessarily installed (roadmap
-PIP-05):
+repo's faust contract — isolated, and not necessarily installed:
 
 ```sh
 scripts/package.sh <output-path> [--force]   # POSIX sh; needs only the Go toolchain
@@ -211,7 +208,7 @@ an arbitrary directory against a fixture repo with an empty PATH and only
 ## Config flow
 
 `pip config -repo <path> [-faust-bin <path>]` runs the faust config
-expertise flow (roadmap PIP-04, feature `odd/tasks/pip-config-flow.md`):
+expertise flow:
 
 1. **Inspect** the repo through jai_faust's public surface (`validate`,
    `show --json`, `plan --json`). A repo without a manifest makes
@@ -245,11 +242,3 @@ expertise flow (roadmap PIP-04, feature `odd/tasks/pip-config-flow.md`):
 
 Exit codes: `0` ok, `1` usage error, `2` loop failure (a manifest that does
 not validate, a failed grant proposal) — the same contract as the loop.
-
-## Pointers
-
-- Roadmap of future work units: `odd/tasks/pip-roadmap.md`
-- Master skill (load before working in this repo): `.agents/skills/pip/SKILL.md`
-
-Both paths are local-only scaffolding: present in the working tree and
-ignored by git.
