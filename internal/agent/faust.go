@@ -211,6 +211,8 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 func (l *limitedBuffer) String() string { return l.buf.String() }
 
 // ShellExecutor executes a command line through the system shell in Dir.
+// Dir is the repo root PIP was given: it anchors both the default working
+// directory and the resolution of a declared command's relative cwd.
 type ShellExecutor struct {
 	Dir string
 	// timeout bounds one command when the caller's context carries no
@@ -227,7 +229,17 @@ type ShellExecutor struct {
 func (s ShellExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
 	dir := s.Dir
 	if attrs.Cwd != "" {
-		dir = attrs.Cwd
+		// The declared cwd resolves against the repo root the executor
+		// was configured with (the repo PIP was given), not against the
+		// pip process cwd: "." runs at the repo root, "sub" at repo/sub.
+		// An absolute declared cwd keeps its existing semantics (used
+		// as-is); no boundary check is added — the existing semantics
+		// are preserved, not widened.
+		if filepath.IsAbs(attrs.Cwd) {
+			dir = attrs.Cwd
+		} else {
+			dir = filepath.Join(s.Dir, attrs.Cwd)
+		}
 	}
 	// Bound the invocation: the declared command's timeout_s wins when
 	// present; otherwise a caller deadline wins; otherwise the package

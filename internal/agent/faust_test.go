@@ -386,6 +386,105 @@ func TestShellExecutorHonorsDeclaredCwd(t *testing.T) {
 	}
 }
 
+// TestShellExecutorResolvesDeclaredCwdAgainstRepo pins the declared-cwd
+// resolution rule (verification handoff L5 advisory): a declared non-empty
+// cwd resolves against the repo root the executor was configured with (the
+// repo PIP was given), not against the pip process cwd. The process cwd
+// (the package directory during tests) differs from the repo, so a relative
+// declared cwd resolved against the process cwd lands in the wrong place —
+// or fails outright (exit 127-style chdir failure).
+func TestShellExecutorResolvesDeclaredCwdAgainstRepo(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatalf("MkdirAll repo/sub: %v", err)
+	}
+	escape := filepath.Join(root, "escape")
+	if err := os.MkdirAll(escape, 0o755); err != nil {
+		t.Fatalf("MkdirAll escape: %v", err)
+	}
+	s := ShellExecutor{Dir: repo}
+
+	resolved := func(t *testing.T, p string) string {
+		t.Helper()
+		r, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%q): %v", p, err)
+		}
+		return r
+	}
+	cwdOf := func(t *testing.T, declared string) string {
+		t.Helper()
+		out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: declared})
+		if err != nil {
+			t.Fatalf("Execute(cwd=%q): %v", declared, err)
+		}
+		return resolved(t, strings.TrimSpace(out))
+	}
+
+	// "." runs at the repo root (faust normalizes the declared cwd to ".").
+	if got := cwdOf(t, "."); got != resolved(t, repo) {
+		t.Errorf(`cwd "." ran at %q, want the repo root %q`, got, resolved(t, repo))
+	}
+	// A subdirectory runs at repo/sub.
+	if got := cwdOf(t, "sub"); got != resolved(t, filepath.Join(repo, "sub")) {
+		t.Errorf(`cwd "sub" ran at %q, want %q`, got, resolved(t, filepath.Join(repo, "sub")))
+	}
+	// An empty declared cwd keeps its current behavior: the executor's own
+	// directory applies.
+	if got := cwdOf(t, ""); got != resolved(t, repo) {
+		t.Errorf(`cwd "" ran at %q, want the executor dir %q (unchanged behavior)`, got, resolved(t, repo))
+	}
+	// A declared cwd that escapes the repo keeps the existing boundary
+	// semantics: relative resolution against the repo root with no new
+	// rejection — preserved, not widened.
+	if got := cwdOf(t, "../escape"); got != resolved(t, escape) {
+		t.Errorf(`cwd "../escape" ran at %q, want the repo-relative escape dir %q`, got, resolved(t, escape))
+	}
+}
+
+// TestRunGatedDeclaredCwdResolvesAgainstRepo pins the same rule end to end
+// through the gated loop: a declared command whose cwd is "." runs at the
+// repo root even when the pip process cwd is elsewhere (the L5 advisory,
+// reproduced through the public loop interface).
+func TestRunGatedDeclaredCwdResolvesAgainstRepo(t *testing.T) {
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{
+		"name":"fixture-repo","purpose":"fixture",
+		"commands":{"where":{"cmd":"pwd","cwd":".","timeout_s":30,"env":{}}}}`, 0), 0)
+	f.Set(t, "plan", fausttest.EnvDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
+
+	repo := t.TempDir()
+	gx := GatedExecutor{
+		Guard: FaustGuard{Client: c, Dir: repo},
+		Inner: ShellExecutor{Dir: repo},
+	}
+	rep, err := RunGated(context.Background(), "p", repo, CommandProvider{}, FaustResolver{Client: c}, gx)
+	if err != nil {
+		t.Fatalf("RunGated: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if len(rep.Results) != 1 {
+		t.Fatalf("Results = %q, want one", rep.Results)
+	}
+	// Extract the command's reported cwd ("pwd => <path>") and resolve it
+	// the same way the executor test does (macOS /var -> /private/var).
+	const prefix = "pwd => "
+	if !strings.HasPrefix(rep.Results[0], prefix) {
+		t.Fatalf("Results[0] = %q, want it to start with %q", rep.Results[0], prefix)
+	}
+	got, err := filepath.EvalSymlinks(strings.TrimSpace(strings.TrimPrefix(rep.Results[0], prefix)))
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", rep.Results[0], err)
+	}
+	if got != want {
+		t.Errorf("Results[0] = %q, want the command to have run at the repo root %q", rep.Results[0], want)
+	}
+}
+
 // TestShellExecutorHonorsDeclaredEnv pins the env attribute: the declared
 // variables reach the command on top of the inherited environment
 // (R3-declared-command-attrs-dropped).
