@@ -54,7 +54,7 @@ PIP is built on pinned base versions:
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
 | jai_faust | `v1.9.0` | a separate binary; PIP reads its contract only through the public interfaces |
-| Rhizoma | `v0.8.0` | pinned base; the adapter that consumes it is a future unit — no adapter code in the repo yet |
+| Rhizoma | `v0.8.0` | pinned base; the default adapter set declares the memory adapter over Rhizoma — declaration only, the transport is a future unit (roadmap PIP-11) — so the pin stays documentation-only until it lands |
 
 The pins live in code as the `FaustVersion` and `RhizomaVersion` constants in
 `internal/version`, guarded by a test that fails on drift. A pin is a
@@ -64,6 +64,27 @@ consumption surfaces (faust/v1 envelope, exit codes 0-5,
 adapter) — never silently. The upgrade/readaptation policy is documented in
 [`docs/versions-policy.md`](docs/versions-policy.md) — tracked in the repo,
 the single source of truth for the pins.
+
+## Declared adapter set
+
+PIP's default wiring declares the public jai_org family as its default
+adapter set (roadmap PIP-12, feature `pip-adapter-set` T1):
+
+| Role | Declared adapter | Backend | Declaration |
+| --- | --- | --- | --- |
+| inference | `jai_inference` | jai-inference's `omlx-client` CLI | `-provider` / env `PIP_PROVIDER` |
+| memory | `rhizoma` | Rhizoma (`v0.8.0`, pinned in `internal/version`) | env `PIP_MEMORY_ADAPTER` |
+| trust / provenance | `jai_istari` | jai_istari's trust gate | env `PIP_TRUST_ADAPTER` |
+
+Every adapter is replaceable by declaration alone — a declared name, never
+a code change in the agent loop, which keeps speaking only its interfaces.
+A declaration naming an unknown adapter fails naming that name (exit 1, a
+usage error). PIP-12 declares the memory and trust seams only: their
+transports are future units (memory: roadmap PIP-11), so a declared seam
+fails honestly naming the adapter and the missing backend — never a silent
+fallback to another adapter, never a fake success. The inference adapter
+keeps its existing behavior: an unavailable `omlx-client` fails the run
+with exit 2.
 
 ## Implementation status
 
@@ -93,6 +114,14 @@ The core is implemented on `main` (commits through the hardening units):
   <path>` — inspect, propose a `jai_faust.yml` iteratively until it
   validates, and walk the owner through the grant boundary propose-only
   (see [Config flow](#config-flow)).
+- **Declared adapter set** (roadmap PIP-12, feature `pip-adapter-set` T1):
+  the default wiring declares the jai_org family — inference over
+  `jai_inference`, memory over Rhizoma (`rhizoma`), trust/provenance over
+  `jai_istari` (see [Declared adapter set](#declared-adapter-set)); every
+  adapter is replaceable by declaration alone with no change to the agent
+  loop, an unknown declared adapter name fails naming that name, and the
+  declared memory/trust seams fail honestly naming the adapter and the
+  missing backend until their transports land.
 
 What is still open: the PIP-04..PIP-10 roadmap (faust-config expertise
 flows, deployable isolated packaging, the 3D mascot, the eye → mouth prompt
@@ -114,11 +143,14 @@ Declared connectors: `jai_inference` (default — jai-inference's
 requires `omlx-client` on PATH (jai-inference's public CLI); without it the
 run fails honestly with exit 2 naming the missing transport — never a silent
 fallback. For a transport-free smoke run, declare `-provider stub` (or
-`echo`) with `-resolver stub`. Exit codes: `0` ok, `1` usage error (including
-an unknown or explicitly empty declared connector), `2` loop failure
-(including a guard deny or an unavailable `omlx-client` transport). The faust
-wiring resolves the contract through `jai_faust` and gates every command line
-through `guard --stage pre-tool`.
+`echo`) with `-resolver stub`. The full declared adapter set (inference,
+memory, trust) is documented under [Declared adapter
+set](#declared-adapter-set); the memory and trust roles are declared by env
+`PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`. Exit codes: `0` ok, `1` usage
+error (including an unknown or explicitly empty declared connector or
+adapter), `2` loop failure (including a guard deny or an unavailable
+`omlx-client` transport). The faust wiring resolves the contract through
+`jai_faust` and gates every command line through `guard --stage pre-tool`.
 
 ## Packaging
 
@@ -143,13 +175,16 @@ Run it from any directory, against any repo:
 
 Flags and environment (the complete configuration surface): `-prompt`,
 `-repo`, `-resolver faust|stub`, `-provider` (env `PIP_PROVIDER`),
-`-faust-bin` (env `PIP_FAUST_BIN`, then PATH). Exit codes: `0` ok, `1` usage
+`-faust-bin` (env `PIP_FAUST_BIN`, then PATH), and the declared adapter
+set's role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER` (see
+[Declared adapter set](#declared-adapter-set)). Exit codes: `0` ok, `1` usage
 error, `2` loop failure (including a guard deny or an unavailable transport).
 
 **Isolation statement.** The artifact installs nothing into the host and
 keeps no hidden host state. The only configuration surface is `-provider` /
-`PIP_PROVIDER`, `-faust-bin` / `PIP_FAUST_BIN`, and jai_faust's own
-`FAUST_STATE_DIR` (consumed by jai_faust itself, never by PIP). The only
+`PIP_PROVIDER`, `-faust-bin` / `PIP_FAUST_BIN`, the declared adapter set's
+role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, and jai_faust's
+own `FAUST_STATE_DIR` (consumed by jai_faust itself, never by PIP). The only
 writes are the proposed `jai_faust.yml` manifest in the target repo (the
 `config` subcommand, only when absent) and grant proposals made through
 `jai_faust grant --propose` (propose-only; PIP never grants). A hermetic

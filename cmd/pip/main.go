@@ -43,6 +43,16 @@
 // transport — never a silent fallback, never a fake success. An explicitly
 // declared unknown or empty connector is a usage error.
 //
+// The declared adapter set (roadmap PIP-12, feature pip-adapter-set)
+// declares the jai_org family — inference over jai_inference, memory over
+// Rhizoma, trust/provenance over jai_istari — replaceable by declaration
+// alone (env PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER over the jai_org
+// defaults), with no change to the agent loop. PIP-12 declares the memory
+// and trust seams only: their transports are future units, so a declared
+// seam fails honestly naming the adapter and the missing backend — never
+// a silent fallback, never a fake success. A declaration naming an unknown
+// adapter is a usage error naming that name.
+//
 // The production wiring (-resolver faust, the default) resolves the repo's
 // contract through the jai_faust binary and executes every command line
 // through the guard gate: each command passes `jai_faust guard --stage
@@ -55,7 +65,7 @@
 //
 //	0  ok — the loop completed and the report was printed
 //	1  usage error — missing or invalid flags, or a declared connector
-//	   that is not registered
+//	   or adapter that is not registered
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
 //	   execution), an unavailable transport (e.g. omlx-client missing for
 //	   the default jai_inference connector), or the loop itself failed
@@ -111,6 +121,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "jai_inference); the loop speaks only the provider interface. The default")
 		fmt.Fprintln(stderr, "connector resolves to jai-inference's omlx-client transport; when")
 		fmt.Fprintln(stderr, "omlx-client is unavailable the run fails honestly with exit 2.")
+		fmt.Fprintln(stderr, "The declared adapter set declares the jai_org family: memory over Rhizoma")
+		fmt.Fprintln(stderr, "(env PIP_MEMORY_ADAPTER) and trust over jai_istari (env PIP_TRUST_ADAPTER),")
+		fmt.Fprintln(stderr, "replaceable by declaration alone; an unknown declared adapter name is a")
+		fmt.Fprintln(stderr, "usage error.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
@@ -126,7 +140,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
-		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector)")
+		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter)")
 		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny or an unavailable transport)")
 		fs.PrintDefaults()
 	}
@@ -146,28 +160,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Declare the provider connector (S2): the -provider flag wins over env
-	// PIP_PROVIDER, which wins over the default name. "Flag was set" is the
-	// declaration signal, even when the value is empty: a declared name that
-	// is not registered — including a declared-but-empty one — is a usage
-	// error (exit 1). The undeclared default is always registered, so a
-	// resolve failure here always means an explicit or env declaration.
-	// Never a silent fallback, never a fake success.
+	// Declare the adapter set (S2/S4): the -provider flag wins over env
+	// PIP_PROVIDER, which wins over the default name; the memory and trust
+	// roles are declared by env PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER over
+	// the jai_org defaults. "Flag was set" is the declaration signal, even
+	// when the value is empty: a declared name that is not registered —
+	// including a declared-but-empty one — is a usage error (exit 1), and a
+	// declaration naming an unknown adapter fails naming that name. The
+	// undeclared defaults are always declared, so a resolve failure here
+	// always means an explicit or env declaration. Never a silent fallback,
+	// never a fake success.
 	explicitProvider := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "provider" {
 			explicitProvider = true
 		}
 	})
-	envProvider := provider.DeclaredFromEnv()
-	declared := provider.DeclaredName(explicitProvider, *providerFlag, envProvider)
-	reg := provider.Default()
-	p, perr := reg.Resolve(declared)
-	if perr != nil {
-		fmt.Fprintf(stderr, "pip: %v\n", perr)
+	set := provider.DeclaredAdapterSet(explicitProvider, *providerFlag)
+	resolved, serr := provider.Default().ResolveSet(set)
+	if serr != nil {
+		fmt.Fprintf(stderr, "pip: %v\n", serr)
 		fs.Usage()
 		return 1
 	}
+	p := resolved.Provider
 
 	ctx := context.Background()
 	var rep agent.Report
@@ -261,7 +277,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the server is listening")
-		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector)")
+		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter)")
 		fmt.Fprintln(stderr, "  2  server failure (the listener could not start or died)")
 		fs.PrintDefaults()
 	}
@@ -281,23 +297,26 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Declare the provider connector with the same precedence as the mini
-	// loop: the -provider flag wins over env PIP_PROVIDER, which wins over
-	// the default name. An explicitly declared unknown (or empty) connector
-	// is a usage error — never a silent fallback.
+	// Declare the adapter set with the same precedence as the mini loop:
+	// the -provider flag wins over env PIP_PROVIDER, which wins over the
+	// default name; the memory and trust roles are declared by env
+	// PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER. An explicitly declared unknown
+	// (or empty) connector — or an unknown declared adapter — is a usage
+	// error naming it: never a silent fallback.
 	explicitProvider := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "provider" {
 			explicitProvider = true
 		}
 	})
-	declared := provider.DeclaredName(explicitProvider, *providerFlag, provider.DeclaredFromEnv())
-	p, perr := provider.Default().Resolve(declared)
-	if perr != nil {
-		fmt.Fprintf(stderr, "pip serve: %v\n", perr)
+	set := provider.DeclaredAdapterSet(explicitProvider, *providerFlag)
+	resolved, serr := provider.Default().ResolveSet(set)
+	if serr != nil {
+		fmt.Fprintf(stderr, "pip serve: %v\n", serr)
 		fs.Usage()
 		return 1
 	}
+	p := resolved.Provider
 
 	handler, err := serve.New(serve.Options{
 		Dist:     *dist,
@@ -313,7 +332,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, resolver: %s, provider: %s, stt-url: %s, tts-url: %s)\n",
-		*addr, *dist, *repo, *resolver, declared, *sttURL, *ttsURL)
+		*addr, *dist, *repo, *resolver, set.Inference, *sttURL, *ttsURL)
 	srv := &http.Server{Addr: *addr, Handler: handler}
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)

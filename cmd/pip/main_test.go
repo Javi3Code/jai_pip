@@ -532,6 +532,92 @@ func TestRunEnvDeclaredUnknownConnectorIsUsageError(t *testing.T) {
 	}
 }
 
+// ---- declared adapter set (roadmap PIP-12, feature pip-adapter-set) --------
+//
+// The CLI declares the full adapter set at startup: the inference role
+// keeps the -provider/PIP_PROVIDER declaration, and the memory and trust
+// roles are declared by env PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER over
+// the jai_org defaults. An unknown declared adapter name is a usage error
+// naming that name (S4); valid declarations leave the loop run intact
+// (S2 — the loop keeps speaking only its interfaces).
+
+// TestRunUnknownDeclaredMemoryAdapterIsUsageError pins S4 at the CLI level:
+// an env-declared unknown memory adapter is a usage error (exit 1) naming
+// the unknown name — never a silent default substitution, never ignored.
+func TestRunUnknownDeclaredMemoryAdapterIsUsageError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_MEMORY_ADAPTER", "bogus-memory")
+	t.Setenv("PATH", t.TempDir()) // hermetic: no omlx-client anywhere
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "bogus-memory") {
+		t.Errorf("stderr does not name the unknown memory adapter:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on usage error: %q", out.String())
+	}
+}
+
+// TestRunUnknownDeclaredTrustAdapterIsUsageError pins the same contract for
+// the trust role.
+func TestRunUnknownDeclaredTrustAdapterIsUsageError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_TRUST_ADAPTER", "bogus-trust")
+	t.Setenv("PATH", t.TempDir()) // hermetic: no omlx-client anywhere
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "bogus-trust") {
+		t.Errorf("stderr does not name the unknown trust adapter:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on usage error: %q", out.String())
+	}
+}
+
+// TestRunDeclaredAdapterSetDoesNotChangeTheLoop pins S2 at the CLI level:
+// declaring the default memory/trust adapters leaves the loop run intact —
+// the declared seams are not consumed by the loop, the run still completes
+// through the declared inference adapter, and the report is unchanged.
+func TestRunDeclaredAdapterSetDoesNotChangeTheLoop(t *testing.T) {
+	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_MEMORY_ADAPTER", "rhizoma")
+	t.Setenv("PIP_TRUST_ADAPTER", "jai_istari")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "provider: jai_inference") {
+		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "do the thing") {
+		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
+	}
+}
+
+// TestRunServeUnknownDeclaredMemoryAdapterIsUsageError pins the declaration
+// contract at the serve surface: an env-declared unknown memory adapter is
+// a usage error (exit 1) naming the unknown name — the server never starts.
+func TestRunServeUnknownDeclaredMemoryAdapterIsUsageError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_MEMORY_ADAPTER", "bogus-memory")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"serve", "-repo", fixtureRepo}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "bogus-memory") {
+		t.Errorf("stderr does not name the unknown memory adapter:\n%s", errBuf.String())
+	}
+}
+
 // ---- serve subcommand (PIP-07 T2, S1+S3) ------------------------------------
 //
 // The serve handler's behavior is pinned at the HTTP level in
