@@ -1,0 +1,174 @@
+# jai_pip's own contract: the pact between this repo and PIP's loop when
+# PIP operates on its own repository. Per the faust convention the repo
+# requests, the machine grants — this manifest declares nothing that
+# auto-enables anything; validating or showing it needs no grant.
+version: 1
+name: jai_pip
+short: jai-pip
+purpose: >
+  jai_pip is PIP, a deployable mascot mini-agent whose harness is
+  faust-based: it reads a repository's contract through jai_faust's public
+  interfaces and judges every command line it is about to run through
+  `jai_faust guard` before executing it. This manifest is the contract PIP's
+  loop runs over when PIP operates on its own repository: the commands the
+  loop may execute, the boundaries the guard gate judges, the tools the loop
+  sanctions, the hooks, procedures, budgets, context and capability requests
+  the loop consumes. An agent must not assume any capability is granted:
+  activation is a separate, explicit, machine-owned decision.
+path: "."
+
+stack:
+  - go
+  - node
+
+# The commands PIP's loop may execute over this repo. Canonical keys are
+# build/test/lint/run; every other key carries the documented x- prefix.
+# Every entry is one the loop plausibly needs and the guard can judge
+# lexically (bare go/git/gofmt invocations, no shell metacharacters).
+commands:
+  build: go build ./...
+  test: go test ./... -count=1
+  lint: go vet ./...
+  x-gofmt: gofmt -l .
+  x-git-status: git status --short
+  x-git-diff: git diff --stat
+
+# Lightweight state checks: `jai_faust baseline`/`delta` execute them only
+# under a machine grant of the resolved check set; every other read surface
+# lists them without executing.
+verification:
+  checks:
+    - go build ./...
+    - go vet ./...
+    - go test ./... -count=1
+
+# Boundaries are guards: the deny lists below are conservative — they never
+# match a command the loop needs (go build/test/vet, gofmt, git status/diff
+# are all read-only or build-cache-only). Writes outside the repo are not
+# expressible here (absolute/escaping deny_paths entries are validate
+# errors); the harness cwd boundary enforces them, and the schema's
+# containment rules keep every declared path repo-relative.
+boundaries:
+  deny_paths:
+    - pattern: ".git/**"
+      why: "the git directory is never agent territory; the hardcoded always-blocked tier also guards it."
+    - pattern: ".agents/**"
+      why: "local agent skills are scaffolding; .gitignore keeps them untracked."
+  deny_commands:
+    - pattern: "rm -rf"
+      why: "recursive deletion is irreversible; the loop never needs it."
+    - pattern: "rm -r"
+      why: "recursive deletion is irreversible; the loop never needs it."
+    - pattern: "git push --force"
+      why: "a force-push rewrites shared history; the hardcoded always-blocked tier already denies it — this entry documents the shape, it never replaces the tier."
+    - pattern: "git push -f"
+      why: "the short force-push form; same rule as git push --force."
+    - pattern: "git reset --hard"
+      why: "irreversibly discards uncommitted work; the hardcoded always-blocked tier already denies it."
+  # Paths that must not change in the working-tree diff (`jai_faust diff
+  # check` reports every changed path matching one).
+  protected_paths:
+    - pattern: "go.mod"
+      why: "the module and toolchain pin change only by owner decision, never by a loop edit."
+    - pattern: "LICENSE.md"
+      why: "the license is an owner decision, never a loop edit."
+    - pattern: ".gitignore"
+      why: "the tracking policy is an owner decision; a loop edit could silently re-track or un-track paths."
+
+# Declarative tools allowlist: knowledge an agent reads so it does not guess.
+# Never executed, never resolved to a binary path.
+tools:
+  allowed:
+    - name: go
+      why: "the toolchain: build, test, vet, gofmt."
+      cost: cheap
+      when: "build, test, lint and format commands"
+    - name: git
+      why: "read-only working-tree inspection: status, diff."
+      cost: cheap
+      when: "inspecting the working tree before and after a change"
+    - name: jai_faust
+      why: "the guard gate: every command line the loop runs is judged through `jai_faust guard --stage pre-tool` before execution."
+      cost: cheap
+      when: "every command the loop executes"
+
+# Declarative hooks surface: emitted as installable scripts by
+# `jai_faust hooks emit`, never executed by jai_faust. Inline {cmd} form —
+# the emitted hook runs it via sh -c, once.
+hooks:
+  pre_commit:
+    cmd: gofmt -l . && go vet ./... && go build ./...
+  pre_push:
+    cmd: go test ./... -count=1
+  ci:
+    cmd: go vet ./... && go test ./... -count=1
+
+# Auto-injectable procedure declarations: when a trigger matches the task,
+# `jai_faust show --task` injects the document the path names. The document
+# is data: rendered, never executed. The path below is tracked, so the
+# procedure resolves on a fresh clone too.
+procedures:
+  - id: version-policy
+    triggers:
+      - version
+      - bump
+      - upgrade
+      - readaptation
+    match: substring
+    when: task_match
+    path: docs/versions-policy.md
+
+# Declarative budgets: faust states, harness loads — jai_faust never
+# enforces these; the host or harness does.
+budgets:
+  max_tokens: 200000
+  max_commands: 200
+  max_wall_seconds: 3600
+  max_writes_bytes: 10485760
+
+context:
+  docs:
+    - README.md
+    - docs/versions-policy.md
+    # odd/tasks/ is local-only scaffolding (.gitignore excludes odd/tasks/*
+    # except pip-promo.md). validate checks on-disk existence, so this entry
+    # resolves on this machine; on a fresh clone it is absent by design.
+    - odd/tasks/pip-loop-e2e.md
+  links:
+    - title: jai_pip on GitHub
+      url: https://github.com/Javi3Code/jai_pip
+  # Routes from a task phrase to the contract slice `jai_faust show --task`
+  # needs: the repo's real task vocabulary, budgeted per route.
+  tasks:
+    - id: build-test
+      triggers: [build, test, vet, gofmt, lint, compile]
+      sections: [commands]
+      budget_tokens: 400
+    - id: boundaries-guard
+      triggers: [boundary, deny, guard, protected, forbidden]
+      sections: [boundaries, commands]
+      budget_tokens: 500
+    - id: contract-loop
+      triggers: [contract, manifest, faust, loop, e2e]
+      sections: [context, commands, boundaries]
+      budget_tokens: 600
+    - id: version-policy
+      triggers: [version, bump, upgrade]
+      sections: [context]
+      budget_tokens: 300
+
+# Capability requests: any field that can activate something needs a
+# fingerprint, a lockfile entry and a machine grant before it can run.
+tooling:
+  agents:
+    - name: pip
+      id: pip
+      description: "PIP's mini loop CLI over this repo: resolves the contract through jai_faust and gates every command line through `jai_faust guard --stage pre-tool`."
+      why: "the agent this contract governs; agents/pip is the capability request for the machine to grant it the right to run the loop over this repo."
+      when: "the owner launches PIP to run its loop over this repo"
+      cmd: go run ./cmd/pip -prompt "resolve the contract and report the repo state" -repo .
+      cwd: "."
+      capabilities:
+        - go
+        - git
+        - jai_faust
