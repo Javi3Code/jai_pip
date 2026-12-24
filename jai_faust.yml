@@ -97,7 +97,7 @@ tools:
 # the emitted hook runs it via sh -c, once.
 hooks:
   pre_commit:
-    cmd: gofmt -l . && go vet ./... && go build ./...
+    cmd: test -z "$(gofmt -l .)" && go vet ./... && go build ./...
   pre_push:
     cmd: go test ./... -count=1
   ci:
@@ -130,10 +130,6 @@ context:
   docs:
     - README.md
     - docs/versions-policy.md
-    # odd/tasks/ is local-only scaffolding (.gitignore excludes odd/tasks/*
-    # except pip-promo.md). validate checks on-disk existence, so this entry
-    # resolves on this machine; on a fresh clone it is absent by design.
-    - odd/tasks/pip-loop-e2e.md
   links:
     - title: jai_pip on GitHub
       url: https://github.com/Javi3Code/jai_pip
