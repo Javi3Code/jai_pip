@@ -6,6 +6,10 @@ with expertise in configuring faust itself: it reads a repository's contract
 through `jai_faust`'s public interfaces, judges every command line it is about
 to run through `jai_faust guard`, and helps owners configure that contract.
 
+Stack: Go (the agent loop and the `pip` CLI), the `jai_faust` contract, a
+React/Three.js 3D mascot web app (`web/`), and a Blender promo film
+(`design/pip-promo/`).
+
 ## The mascot
 
 A glossy white sphere with a dark glossy visor/faceplate rimmed in thin cyan,
