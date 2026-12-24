@@ -1,5 +1,5 @@
 #!/bin/sh
-# package.sh — build the single static pip artifact (feature pip-packaging):
+# package.sh — build the single static pip artifact:
 # CGO_ENABLED=0, -trimpath, stripped ldflags. The artifact runs from anywhere
 # over any repo's faust contract — isolated, and not necessarily installed
 # (the packaging exit criterion).

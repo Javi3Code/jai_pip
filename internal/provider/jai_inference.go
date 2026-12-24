@@ -1,7 +1,7 @@
 package provider
 
 // JaiInferenceProvider is the transport adapter for the default declared
-// connector "jai_inference" (feature pip-jai-inference):
+// connector "jai_inference":
 // it speaks jai-inference's public omlx-client CLI surface —
 // `omlx-client chat --envelope <prompt>`, which per
 // providers/omlx/README.md (§chat) emits one `{model, text, usage}` object

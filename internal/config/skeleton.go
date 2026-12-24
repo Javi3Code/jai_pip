@@ -1,6 +1,6 @@
 package config
 
-// Deterministic jai_faust.yml skeleton proposal (feature pip-config-flow):
+// Deterministic jai_faust.yml skeleton proposal:
 // required fields, detected commands, deny boundaries and default budgets —
 // offline-testable, no model. The skeleton is rendered to YAML text with the stdlib only (no
 // YAML dependency) and re-rendered after each known-violation fix.

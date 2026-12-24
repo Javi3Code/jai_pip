@@ -59,7 +59,7 @@ test('release() drops the live handle of a naturally ended utterance without sto
   assert.equal(guard.isCurrent(token), true, 'release keeps the generation current');
 });
 
-test('R4-001: a second utterance in flight leaves exactly one live handle and the orphan cannot end the newer one', () => {
+test('a second utterance in flight leaves exactly one live handle and the orphan cannot end the newer one', () => {
   const guard = createUtteranceGuard();
 
   // First utterance starts; its TTS request is still in flight.
@@ -87,7 +87,7 @@ test('R4-001: a second utterance in flight leaves exactly one live handle and th
   assert.equal(liveHandle.stops, 0);
 });
 
-test('R4-001: toggling off during an in-flight request leaves nothing playing', () => {
+test('toggling off during an in-flight request leaves nothing playing', () => {
   const guard = createUtteranceGuard();
   const token = guard.begin(); // request in flight, no handle yet
 

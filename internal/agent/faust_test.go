@@ -662,7 +662,7 @@ func TestCommandProviderActRefusesHonestNamedError(t *testing.T) {
 	}
 }
 
-// ---- cwd boundary hardening: the five advisory findings of review-3aa29d9b637492e5
+// ---- cwd boundary hardening: the five advisory findings of the boundary review
 
 // TestShellExecutorRejectsDanglingSymlinkDeclaredCwd pins the dangling-
 // symlink rule: a declared cwd whose final component is a dangling
@@ -1149,7 +1149,7 @@ func TestShellExecutorNamesProbeDegradationOnEscape(t *testing.T) {
 }
 
 // TestProbeCaseSensitivityReachableWithoutCasedRunes pins the cased-free
-// reachability rule (pip-advisory-followups): on a case-insensitive host
+// reachability rule: on a case-insensitive host
 // the case-fold allow branch must be reachable even when the repo-root path
 // contains no cased runes. The probe derives the comparison from case-folded forms rather
 // than from cased runes present in the path: a cased-free path folds to
@@ -1158,7 +1158,7 @@ func TestShellExecutorNamesProbeDegradationOnEscape(t *testing.T) {
 // which used to make the case-fold allow branch unreachable.
 func TestProbeCaseSensitivityReachableWithoutCasedRunes(t *testing.T) {
 	if !hostIsCaseInsensitive(t) {
-		t.Skip("S3 is about the case-fold allow branch on case-insensitive hosts")
+		t.Skip("this test is about the case-fold allow branch on case-insensitive hosts")
 	}
 	// A path string with no cased runes (only dots and separators) that
 	// resolves to an existing directory: the repo-root path contains no
@@ -1177,7 +1177,7 @@ func TestProbeCaseSensitivityReachableWithoutCasedRunes(t *testing.T) {
 	}
 	insensitive, err := probeCaseSensitivity(casedFree)
 	if err != nil {
-		t.Fatalf("probeCaseSensitivity(%q): unexpected degradation: %v (S3: the case-fold branch must stay reachable without cased runes)", casedFree, err)
+		t.Fatalf("probeCaseSensitivity(%q): unexpected degradation: %v (the case-fold branch must stay reachable without cased runes)", casedFree, err)
 	}
 	if !insensitive {
 		t.Errorf("probeCaseSensitivity(%q) = false, want true (case-insensitive host: the case-folded form resolves to the same directory)", casedFree)
@@ -1185,7 +1185,7 @@ func TestProbeCaseSensitivityReachableWithoutCasedRunes(t *testing.T) {
 }
 
 // TestShellExecutorRejectsDegradedCorroborationStatError pins the
-// degraded-corroboration rule (pip-advisory-followups) end to end: a
+// degraded-corroboration rule end to end: a
 // declared cwd whose stat fails with
 // an error other than ErrNotExist must not be silently classified as
 // non-existence (which would corroborate the case-folded allow). The
@@ -1272,7 +1272,7 @@ func TestCaseFoldCorroborated(t *testing.T) {
 }
 
 // TestCaseFoldCorroboratedClassifiesStatErrors pins the stat-error
-// classification rule (pip-advisory-followups): only "not exist" is treated
+// classification rule: only "not exist" is treated
 // as non-existence.
 // A stat error other than ErrNotExist must never be silently classified as
 // a non-existence verdict (which would corroborate the case-folded allow);
@@ -1300,12 +1300,12 @@ func TestCaseFoldCorroboratedClassifiesStatErrors(t *testing.T) {
 	// non-existence verdict: it surfaces as an error (degradation) and does
 	// not corroborate the case-folded allow.
 	if ok, err := caseFoldCorroborated(notDir, dirA); err == nil || ok {
-		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, error) (S2: only not-exist is non-existence)", notDir, dirA, ok, err)
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, error) (only not-exist is non-existence)", notDir, dirA, ok, err)
 	}
 	// A non-ErrNotExist stat error on the in-repo path likewise surfaces
 	// as an error rather than a silent not-corroborated verdict.
 	if ok, err := caseFoldCorroborated(dirA, notDir); err == nil || ok {
-		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, error) (S2: only not-exist is non-existence)", dirA, notDir, ok, err)
+		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, error) (only not-exist is non-existence)", dirA, notDir, ok, err)
 	}
 
 	// PRESERVE: ErrNotExist on the declared cwd remains non-existence — it
@@ -1349,7 +1349,7 @@ func TestCwdEscapesRepoRejectsCaseDifferingPathOutsideRepo(t *testing.T) {
 		t.Fatalf("cwdEscapesRepo: unexpected probe error: %v", err)
 	}
 	if !escapes {
-		t.Errorf("cwdEscapesRepo(%q, %q) = false, want true (case-differing path naming a different directory outside the repo must be rejected, S2)", repo, outside)
+		t.Errorf("cwdEscapesRepo(%q, %q) = false, want true (case-differing path naming a different directory outside the repo must be rejected)", repo, outside)
 	}
 }
 
