@@ -24,6 +24,8 @@ design/
 dist/
 build/
 tmp/
+__pycache__/
+*.pyc
 
 # Exception (R2-MISSING-CONTEXT-POLICY): the version pinning and
 # upgrade/readaptation policy is tracked — it is the single source of truth
