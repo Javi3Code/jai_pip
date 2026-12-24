@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/faust"
@@ -191,9 +192,44 @@ var ErrCwdEscapesRepo = errors.New("declared cwd escapes the repo root")
 // resolveExistingPath resolves symlinks in p: the deepest existing ancestor
 // is resolved and the missing tail re-appended, so a declared cwd that does
 // not exist yet is still compared on the same footing as the repo root.
-func resolveExistingPath(p string) string {
+//
+// The second return value reports whether resolution succeeded. It fails
+// closed (false) when a symlink in the path has no target to resolve to
+// (R1-cwd-final-component-symlink):
+//
+//   - the final component is a symlink: its target is resolved and the
+//     verdict is computed on the resolved target; a dangling symlink
+//     (unresolvable target) fails closed, because a verdict computed on the
+//     symlink path says nothing about where the child actually chdirs once
+//     the target exists;
+//   - an ancestor component is a dangling symlink: same fail-closed rule.
+//
+// Residual TOCTOU window: the verdict is computed on the resolved target at
+// check time. A target created or retargeted between this check and the
+// child's chdir is not re-checked; the boundary narrows the attack surface
+// to that window but does not close it.
+func resolveExistingPath(p string) (string, bool) {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+		return r, true
+	}
+	// Final component symlink: EvalSymlinks failed, but the component may
+	// still exist as a symlink whose target resolves (or dangles). Resolve
+	// the target and compare on the resolved path; a dangling target fails
+	// closed as an escape.
+	if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(p)
+		if err != nil {
+			return "", false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(p), target)
+		}
+		r, err := filepath.EvalSymlinks(target)
+		if err != nil {
+			// Dangling/unresolvable target: fail closed.
+			return "", false
+		}
+		return r, true
 	}
 	var tail []string
 	cur := p
@@ -201,23 +237,82 @@ func resolveExistingPath(p string) string {
 		tail = append(tail, filepath.Base(cur))
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return filepath.Clean(p)
+			return filepath.Clean(p), true
 		}
 		if r, err := filepath.EvalSymlinks(parent); err == nil {
 			for i := len(tail) - 1; i >= 0; i-- {
 				r = filepath.Join(r, tail[i])
 			}
-			return r
+			return r, true
+		}
+		// The ancestor cannot be resolved: if it is a symlink it dangles —
+		// fail closed rather than compute the verdict on the symlink path.
+		if fi, err := os.Lstat(parent); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", false
 		}
 		cur = parent
 	}
 }
 
+var (
+	caseInsensitiveOnce sync.Once
+	caseInsensitiveFS   bool
+)
+
+// fsIsCaseInsensitive probes once per process whether the filesystem is
+// case-insensitive (macOS APFS default, Windows NTFS): create a temp file,
+// stat it under a different case. The result is cached (sync.Once) so the
+// probe runs at most once per process.
+func fsIsCaseInsensitive() bool {
+	caseInsensitiveOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "pip-fs-probe")
+		if err != nil {
+			return
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		p := filepath.Join(dir, "CaseProbe.txt")
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			return
+		}
+		_, err = os.Stat(filepath.Join(dir, "caseprobe.txt"))
+		caseInsensitiveFS = err == nil
+	})
+	return caseInsensitiveFS
+}
+
 // cwdEscapesRepo reports whether dir resolves outside repoRoot. Both sides
 // are resolved through symlinks (a symlinked repo root must not produce a
 // false escape verdict); a pair that cannot be related fails closed.
+//
+// Both sides are absolutized before the Rel comparison (R3-cwd-boundary-
+// relative-repo-root): a relative executor dir combined with an absolute
+// declared cwd is an unrelatable pair for filepath.Rel even when the
+// declared cwd is inside the repo. On case-insensitive filesystems the
+// comparison folds case (R3-cwd-boundary-case-folding): a declared cwd
+// differing only in case from the repo root path names the same directory
+// and must not be false-rejected; on case-sensitive filesystems the exact
+// comparison stays.
 func cwdEscapesRepo(repoRoot, dir string) bool {
-	rel, err := filepath.Rel(resolveExistingPath(repoRoot), resolveExistingPath(dir))
+	rootResolved, rootOK := resolveExistingPath(repoRoot)
+	dirResolved, dirOK := resolveExistingPath(dir)
+	if !rootOK || !dirOK {
+		// Fail closed: a dangling symlink in either path has no resolved
+		// target to compare on (R1-cwd-final-component-symlink).
+		return true
+	}
+	absRoot, err := filepath.Abs(rootResolved)
+	if err != nil {
+		return true
+	}
+	absDir, err := filepath.Abs(dirResolved)
+	if err != nil {
+		return true
+	}
+	if fsIsCaseInsensitive() {
+		absRoot = strings.ToLower(absRoot)
+		absDir = strings.ToLower(absDir)
+	}
+	rel, err := filepath.Rel(absRoot, absDir)
 	if err != nil {
 		return true
 	}

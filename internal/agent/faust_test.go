@@ -662,6 +662,273 @@ func TestCommandProviderActRefusesHonestNamedError(t *testing.T) {
 	}
 }
 
+// ---- cwd boundary hardening: the five advisory findings of review-3aa29d9b637492e5
+
+// TestShellExecutorRejectsDanglingSymlinkDeclaredCwd pins R1-cwd-final-
+// component-symlink: a declared cwd whose final component is a dangling
+// symlink must not pass the S2 boundary. The walk-up branch used to re-
+// append the unresolved final component to the resolved ancestor, so the
+// verdict was computed on the symlink path rather than its target — a
+// manifest could declare a repo-local symlink pointing outside the repo and
+// execute outside it if the target were created between the check and the
+// child's chdir. A dangling symlink has no target to compare on, so the
+// boundary fails closed.
+func TestShellExecutorRejectsDanglingSymlinkDeclaredCwd(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatalf("MkdirAll repo: %v", err)
+	}
+	// A repo-local symlink whose target does not exist (dangling): the
+	// manifest could create the target after the check (TOCTOU).
+	dangling := filepath.Join(repo, "dangling")
+	if err := os.Symlink(filepath.Join(root, "target-not-yet-created"), dangling); err != nil {
+		t.Skipf("symlinks unavailable on this filesystem: %v", err)
+	}
+
+	s := ShellExecutor{Dir: repo}
+	out, err := s.Execute(context.Background(), "touch dangling-marker", DeclaredCommand{Cwd: dangling})
+	if err == nil {
+		t.Fatalf("dangling symlink cwd: expected fail-closed rejection, got nil error (out=%q)", out)
+	}
+	if !errors.Is(err, ErrCwdEscapesRepo) {
+		t.Errorf("error = %v, want it to wrap ErrCwdEscapesRepo", err)
+	}
+	if out != "" {
+		t.Errorf("output = %q, want empty (the command must not run)", out)
+	}
+	// No execution anywhere the command could have landed.
+	for _, dir := range []string{root, repo} {
+		if _, statErr := os.Stat(filepath.Join(dir, "dangling-marker")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("the command executed (marker %q: %v)", filepath.Join(dir, "dangling-marker"), statErr)
+		}
+	}
+}
+
+// TestRunGatedEscapingCwdWrapsSentinel pins R3-cli-boundary-exit-code-
+// unproven at the loop level: the error the gated loop returns for an
+// escaping declared cwd wraps ErrCwdEscapesRepo (errors.Is), so the CLI's
+// exit-2 mapping is pinned through the sentinel — the CLI maps any loop
+// failure to exit 2, and the sentinel is what distinguishes the cwd
+// boundary from a generic loop failure.
+func TestRunGatedEscapingCwdWrapsSentinel(t *testing.T) {
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{
+		"name":"fixture-repo","purpose":"fixture",
+		"commands":{"mark":{"cmd":"touch loop-marker","cwd":"../escape","timeout_s":30,"env":{}}}}`, 0), 0)
+	f.Set(t, "plan", fausttest.EnvDoc("plan", true, `{"context_routes":["fixture-task"]}`, 0), 0)
+
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatalf("MkdirAll repo: %v", err)
+	}
+	escape := filepath.Join(root, "escape")
+	if err := os.MkdirAll(escape, 0o755); err != nil {
+		t.Fatalf("MkdirAll escape: %v", err)
+	}
+
+	gx := GatedExecutor{
+		Guard: FaustGuard{Client: c, Dir: repo},
+		Inner: ShellExecutor{Dir: repo},
+	}
+	_, err := RunGated(context.Background(), "p", repo, CommandProvider{}, FaustResolver{Client: c}, gx)
+	if err == nil {
+		t.Fatal("RunGated with an escaping declared cwd: expected error, got nil")
+	}
+	if !errors.Is(err, ErrCwdEscapesRepo) {
+		t.Fatalf("loop error = %v, want it to wrap ErrCwdEscapesRepo (the sentinel the CLI exit-2 mapping is pinned through)", err)
+	}
+	for _, dir := range []string{escape, root, repo} {
+		if _, statErr := os.Stat(filepath.Join(dir, "loop-marker")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("the escaping command ran anyway (marker %q: %v)", filepath.Join(dir, "loop-marker"), statErr)
+		}
+	}
+}
+
+// hostIsCaseInsensitive probes the host filesystem's case sensitivity the
+// same way the production probe does: create a temp file, stat it under a
+// different case. Test-local so the boundary tests compile against the
+// pre-fix code and fail on behavior, not on a missing symbol.
+func hostIsCaseInsensitive(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "CaseProbe.txt")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatalf("WriteFile probe: %v", err)
+	}
+	_, err := os.Stat(filepath.Join(dir, "caseprobe.txt"))
+	return err == nil
+}
+
+// TestShellExecutorAllowsCaseDifferingDeclaredCwd pins R3-cwd-boundary-
+// case-folding: on a case-insensitive filesystem (macOS APFS default,
+// Windows NTFS) a manifest that declares a cwd differing only in case from
+// the repo root path names a directory inside the repo and must not be
+// false-rejected. The containment comparison folds case when the filesystem
+// is case-insensitive; on case-sensitive filesystems the exact comparison
+// stays.
+func TestShellExecutorAllowsCaseDifferingDeclaredCwd(t *testing.T) {
+	if !hostIsCaseInsensitive(t) {
+		t.Skip("filesystem is case-sensitive: exact comparison applies, nothing to fold")
+	}
+	root := t.TempDir()
+	// The repo root carries uppercase; the declared cwd differs only in
+	// case from the repo root path.
+	repo := filepath.Join(root, "Repo")
+	if err := os.MkdirAll(filepath.Join(repo, "Sub"), 0o755); err != nil {
+		t.Fatalf("MkdirAll repo/Sub: %v", err)
+	}
+	s := ShellExecutor{Dir: repo}
+	declared := filepath.Join(root, "repo", "sub")
+	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: declared})
+	if err != nil {
+		t.Fatalf("case-differing in-repo cwd %q: expected allow, got %v", declared, err)
+	}
+	got := strings.TrimSpace(out)
+	want, err := filepath.EvalSymlinks(filepath.Join(repo, "Sub"))
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", got, err)
+	}
+	if !strings.EqualFold(gotResolved, want) {
+		t.Errorf("pwd = %q (%q), want the in-repo directory %q (case-insensitive match)", got, gotResolved, want)
+	}
+}
+
+// TestShellExecutorAllowsAbsoluteCwdWithRelativeRepoRoot pins R3-cwd-
+// boundary-relative-repo-root: a relative ShellExecutor.Dir combined with
+// an absolute declared cwd inside the repo produced an unrelatable pair for
+// filepath.Rel and was false-rejected with ErrCwdEscapesRepo. Both sides
+// are absolutized before the comparison, so the in-repo absolute cwd is
+// allowed.
+func TestShellExecutorAllowsAbsoluteCwdWithRelativeRepoRoot(t *testing.T) {
+	root := t.TempDir()
+	saved, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(saved); err != nil {
+			t.Fatalf("Chdir back to %q: %v", saved, err)
+		}
+	})
+	if err := os.Chdir(root); err != nil {
+		t.Fatalf("Chdir to test root: %v", err)
+	}
+	if err := os.MkdirAll("repo/sub", 0o755); err != nil {
+		t.Fatalf("MkdirAll repo/sub: %v", err)
+	}
+	// Relative executor dir (the repo PIP was given through a relative
+	// -repo path), absolute declared cwd inside the repo.
+	s := ShellExecutor{Dir: "repo"}
+	abs := filepath.Join(cwdOf(t), "repo", "sub")
+	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: abs})
+	if err != nil {
+		t.Fatalf("absolute in-repo cwd %q with relative repo root: expected allow, got %v", abs, err)
+	}
+	got := strings.TrimSpace(out)
+	want, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", got, err)
+	}
+	if gotResolved != want {
+		t.Errorf("pwd = %q (%q), want the declared cwd %q", got, gotResolved, want)
+	}
+}
+
+// cwdOf returns the process working directory, resolved.
+func cwdOf(t *testing.T) string {
+	t.Helper()
+	d, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	r, err := filepath.EvalSymlinks(d)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", d, err)
+	}
+	return r
+}
+
+// TestShellExecutorSymlinkedRepoRootAllowsInRepoCwd pins the first symlink
+// direction of R3-cwd-boundary-symlink-coverage: the repo root reached
+// through a symlink with an in-repo declared cwd must be allowed — a
+// symlinked repo root must not produce a false escape verdict.
+func TestShellExecutorSymlinkedRepoRootAllowsInRepoCwd(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real-repo")
+	if err := os.MkdirAll(filepath.Join(real, "sub"), 0o755); err != nil {
+		t.Fatalf("MkdirAll real-repo/sub: %v", err)
+	}
+	link := filepath.Join(root, "repo-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable on this filesystem: %v", err)
+	}
+	// The executor is configured with the symlinked repo root; the declared
+	// cwd is an in-repo directory (through the symlink).
+	s := ShellExecutor{Dir: link}
+	declared := filepath.Join(link, "sub")
+	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: declared})
+	if err != nil {
+		t.Fatalf("in-repo cwd through a symlinked repo root: expected allow, got %v", err)
+	}
+	got := strings.TrimSpace(out)
+	want, err := filepath.EvalSymlinks(declared)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", got, err)
+	}
+	if gotResolved != want {
+		t.Errorf("pwd = %q (%q), want the declared cwd %q", got, gotResolved, want)
+	}
+}
+
+// TestShellExecutorRejectsInRepoSymlinkPointingOutside pins the second
+// symlink direction of R3-cwd-boundary-symlink-coverage: an in-repo symlink
+// pointing outside used as the declared cwd must be rejected — the boundary
+// compares resolved paths, not the symlink path.
+func TestShellExecutorRejectsInRepoSymlinkPointingOutside(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatalf("MkdirAll repo: %v", err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("MkdirAll outside: %v", err)
+	}
+	// A resolvable in-repo symlink whose target is outside the repo.
+	link := filepath.Join(repo, "out-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable on this filesystem: %v", err)
+	}
+	s := ShellExecutor{Dir: repo}
+	out, err := s.Execute(context.Background(), "touch symlink-marker", DeclaredCommand{Cwd: link})
+	if err == nil {
+		t.Fatalf("in-repo symlink pointing outside: expected fail-closed rejection, got nil error (out=%q)", out)
+	}
+	if !errors.Is(err, ErrCwdEscapesRepo) {
+		t.Errorf("error = %v, want it to wrap ErrCwdEscapesRepo", err)
+	}
+	if out != "" {
+		t.Errorf("output = %q, want empty (the command must not run)", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "symlink-marker")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("the command executed outside the repo (marker: %v)", statErr)
+	}
+}
+
 func TestCommandProviderPlansDeclaredCommandsDeterministically(t *testing.T) {
 	c := Contract{Commands: map[string]DeclaredCommand{
 		"test":  {Cmd: "echo t"},
