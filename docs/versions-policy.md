@@ -11,8 +11,8 @@ the code-level pins — the constants in `internal/version` (`FaustVersion`,
 
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
-| jai_faust | `v1.7.1` | separate binary; PIP reads the contract only through its public interfaces |
-| Rhizoma | `v0.7.0` | through an adapter |
+| jai_faust | `v1.8.0` | separate binary; PIP reads the contract only through its public interfaces |
+| Rhizoma | `v0.8.0` | through an adapter |
 
 Verified in `odd/tasks/pip-base-versions.md` (2026-12-23): jai_faust tag
 `v1.7.1` (annotated tag → HEAD `b83205b`), Rhizoma tag `v0.7.0` (HEAD

@@ -12,12 +12,12 @@ import (
 // request (see docs/versions-policy.md) — never a silent drift.
 func TestPinnedBaseVersions(t *testing.T) {
 	t.Run("jai_faust", func(t *testing.T) {
-		if got, want := FaustVersion, "v1.7.1"; got != want {
+		if got, want := FaustVersion, "v1.8.0"; got != want {
 			t.Errorf("FaustVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})
 	t.Run("Rhizoma", func(t *testing.T) {
-		if got, want := RhizomaVersion, "v0.7.0"; got != want {
+		if got, want := RhizomaVersion, "v0.8.0"; got != want {
 			t.Errorf("RhizomaVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})

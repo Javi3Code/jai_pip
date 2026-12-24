@@ -11,12 +11,10 @@ package version
 const (
 	// FaustVersion is the pinned jai_faust version PIP's harness is built
 	// against (faust/v1 envelopes, exit codes 0-5, guard --stage pre-tool).
-	// Tag v1.7.1 = HEAD b83205b (odd/tasks/pip-base-versions.md).
-	FaustVersion = "v1.7.1"
+	// Tag v1.8.0 = HEAD 130e79f (odd/tasks/pip-version-bump-v18.md).
+	FaustVersion = "v1.8.0"
 
 	// RhizomaVersion is the pinned Rhizoma version PIP's adapter is built
-	// against. Tag v0.7.0; HEAD 4a2854f was 2 commits past the tag when
-	// the wave was recorded (3 past at verification, HEAD 807ff0c) — the
-	// pin is the tag (odd/tasks/pip-base-versions.md).
-	RhizomaVersion = "v0.7.0"
+	// against. Tag v0.8.0 = HEAD c73fe52 (odd/tasks/pip-version-bump-v18.md).
+	RhizomaVersion = "v0.8.0"
 )
