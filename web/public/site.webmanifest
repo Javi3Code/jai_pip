@@ -1,0 +1,9 @@
+{
+  "name": "PIP",
+  "short_name": "PIP",
+  "description": "PIP is a deployable mascot mini-agent that lives over any repository on the jai_faust contract.",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#0a0f1a",
+  "background_color": "#0a0f1a"
+}
