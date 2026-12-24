@@ -914,6 +914,98 @@ func TestShellExecutorSymlinkedRepoRootAllowsInRepoCwd(t *testing.T) {
 	}
 }
 
+// TestShellExecutorSymlinkedPwdDoesNotFalseRejectInRepoCwd pins S1: pip
+// launched from a shell whose PWD contains a symlink component must not
+// false-reject a declared in-repo cwd. os.Getwd trusts the logical PWD (the
+// symlinked path) while the declared cwd resolves through EvalSymlinks (the
+// real path); unless both sides are compared on the same resolved footing,
+// the symlinked launch path diverges from the resolved declared cwd and an
+// in-repo cwd is rejected. A true escape remains fail-closed
+// (ErrCwdEscapesRepo).
+func TestShellExecutorSymlinkedPwdDoesNotFalseRejectInRepoCwd(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real-repo")
+	if err := os.MkdirAll(filepath.Join(real, "sub"), 0o755); err != nil {
+		t.Fatalf("MkdirAll real-repo/sub: %v", err)
+	}
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("MkdirAll outside: %v", err)
+	}
+	// The repo root reached through a symlink: `link` -> `real`.
+	link := filepath.Join(base, "repo-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable on this filesystem: %v", err)
+	}
+	// Launch geometry: the process cwd is the repo root (`real`), and the
+	// shell's logical PWD names the symlink `link` (same directory), so
+	// os.Getwd returns the logical symlinked path.
+	prev, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if err := os.Chdir(real); err != nil {
+		t.Fatalf("Chdir(%q): %v", real, err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(prev); err != nil {
+			t.Errorf("restore process cwd: %v", err)
+		}
+	})
+	t.Setenv("PWD", link)
+	if wd, err := os.Getwd(); err != nil || wd != link {
+		t.Skipf("os.Getwd does not trust the logical PWD on this host (got %q, err %v)", wd, err)
+	}
+	// The repo root is the cwd itself ("."), reached through the symlinked
+	// PWD.
+	s := ShellExecutor{Dir: "."}
+
+	// An absolute in-repo declared cwd (through the symlink) must be allowed:
+	// the resolved declared cwd and the resolved repo root must not diverge.
+	declared := filepath.Join(link, "sub")
+	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: declared})
+	if err != nil {
+		t.Fatalf("absolute in-repo cwd %q with symlinked PWD: expected allow, got %v", declared, err)
+	}
+	want, err := filepath.EvalSymlinks(declared)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", declared, err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(strings.TrimSpace(out))
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", out, err)
+	}
+	if gotResolved != want {
+		t.Errorf("pwd = %q (%q), want the declared cwd %q", out, gotResolved, want)
+	}
+
+	// A relative in-repo declared cwd stays allowed under the symlinked PWD.
+	out, err = s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: "sub"})
+	if err != nil {
+		t.Fatalf(`relative in-repo cwd "sub" with symlinked PWD: expected allow, got %v`, err)
+	}
+	if gotResolved, err := filepath.EvalSymlinks(strings.TrimSpace(out)); err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", out, err)
+	} else if gotResolved != want {
+		t.Errorf(`pwd = %q (%q), want the in-repo cwd %q`, out, gotResolved, want)
+	}
+
+	// A true escape remains fail-closed (S2): the command does not run.
+	out, err = s.Execute(context.Background(), "touch escape-ran-marker", DeclaredCommand{Cwd: outside})
+	if err == nil {
+		t.Fatalf("cwd %q: expected fail-closed rejection, got nil error (out=%q)", outside, out)
+	}
+	if !errors.Is(err, ErrCwdEscapesRepo) {
+		t.Errorf("cwd %q: error = %v, want it to wrap ErrCwdEscapesRepo", outside, err)
+	}
+	if out != "" {
+		t.Errorf("cwd %q: output = %q, want empty (the command must not run)", outside, out)
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "escape-ran-marker")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("the command executed outside the repo (marker: %v)", statErr)
+	}
+}
+
 // TestShellExecutorRejectsInRepoSymlinkPointingOutside pins the second
 // symlink direction of R3-cwd-boundary-symlink-coverage: an in-repo symlink
 // pointing outside used as the declared cwd must be rejected — the boundary

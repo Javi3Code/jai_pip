@@ -344,6 +344,33 @@ func pathEscapes(root, dir string) bool {
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// absResolved makes a symlink-resolved path absolute on the same resolved
+// footing: a relative path is anchored to the physical process cwd —
+// os.Getwd resolved through symlinks — instead of the logical PWD.
+// filepath.Abs trusts the logical PWD (os.Getwd returns $PWD when it names
+// the same directory), so a launch path with symlink components (a symlinked
+// PWD or a relative repo root) would keep one side on the symlinked path
+// while the other side is resolved by EvalSymlinks — the two sides diverge
+// and an in-repo declared cwd is false-rejected (S1). Anchoring both sides
+// of the containment comparison to the resolved cwd keeps them on one
+// footing. Absolute paths are already resolved by resolveExistingPath and
+// are only cleaned.
+func absResolved(p string) (string, error) {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p), nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	// Resolve the logical cwd through symlinks so the anchor matches the
+	// EvalSymlinks-resolved declared cwd (S1).
+	if phys, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = phys
+	}
+	return filepath.Join(cwd, p), nil
+}
+
 // cwdEscapesRepo reports whether dir resolves outside repoRoot. Both sides
 // are resolved through symlinks (a symlinked repo root must not produce a
 // false escape verdict); a pair that cannot be related fails closed.
@@ -351,7 +378,10 @@ func pathEscapes(root, dir string) bool {
 // Both sides are absolutized before the Rel comparison (R3-cwd-boundary-
 // relative-repo-root): a relative executor dir combined with an absolute
 // declared cwd is an unrelatable pair for filepath.Rel even when the
-// declared cwd is inside the repo.
+// declared cwd is inside the repo. The absolutization anchors relative
+// paths to the physical (symlink-resolved) process cwd, not the logical
+// PWD, so a launch path with symlink components does not diverge from the
+// resolved declared cwd (S1).
 //
 // When the exact comparison says escape, the case-folding path is
 // considered (R3-cwd-boundary-case-folding): a declared cwd differing only
@@ -370,11 +400,11 @@ func cwdEscapesRepo(repoRoot, dir string) (bool, error) {
 		// target to compare on (R1-cwd-final-component-symlink).
 		return true, nil
 	}
-	absRoot, err := filepath.Abs(rootResolved)
+	absRoot, err := absResolved(rootResolved)
 	if err != nil {
 		return true, nil
 	}
-	absDir, err := filepath.Abs(dirResolved)
+	absDir, err := absResolved(dirResolved)
 	if err != nil {
 		return true, nil
 	}
