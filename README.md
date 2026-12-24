@@ -49,7 +49,7 @@ PIP is built on pinned base versions:
 
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
-| jai_faust | `v1.8.0` | a separate binary; PIP reads its contract only through the public interfaces |
+| jai_faust | `v1.9.0` | a separate binary; PIP reads its contract only through the public interfaces |
 | Rhizoma | `v0.8.0` | pinned base; the adapter that consumes it is a future unit — no adapter code in the repo yet |
 
 The pins live in code as the `FaustVersion` and `RhizomaVersion` constants in

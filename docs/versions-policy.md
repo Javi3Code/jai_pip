@@ -11,7 +11,7 @@ the code-level pins — the constants in `internal/version` (`FaustVersion`,
 
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
-| jai_faust | `v1.8.0` | separate binary; PIP reads the contract only through its public interfaces |
+| jai_faust | `v1.9.0` | separate binary; PIP reads the contract only through its public interfaces |
 | Rhizoma | `v0.8.0` | pinned base; the adapter that consumes it is a future unit — no adapter code in the repo yet |
 
 Verified in `odd/tasks/pip-base-versions.md` (2026-12-23): jai_faust tag
@@ -41,6 +41,24 @@ command never runs). Rhizoma adapter surface: no adapter code exists in jai_pip
 (the pin is documentation-only; go.mod has zero Rhizoma dependencies), so
 there is no interface to re-verify in code; Rhizoma v0.8.0's delta (keyless
 loopback inference, pinned preset) touches no PIP-consumed interface. No
+readaptation points; the pins stand.
+
+Verified in `odd/tasks/pip-version-bump-v19.md` (2026-12-24): jai_faust tag
+`v1.9.0` (tag → HEAD `9edfbf5`, LTS consolidation), Rhizoma stays `v0.8.0`
+(no tag beyond it; HEAD `0273009` is untagged refactor work). The re-check
+checklist was executed against the real binary built from a clean clone at the
+tag (jai_faust `cmd/jai_faust` at `9edfbf5`; PIP at the bump commit): the
+faust/v1 envelope holds (`validate` exit 0, `jai_faust.yml: OK`; `show --json`
+exit 0 with all sections); exit codes hold; `guard --stage pre-tool` verdict
+shape unchanged — the six loop commands allow (exit 0) and the three deny
+shapes deny (`deny_command` for `rm -rf`, `always_blocked` for `git push
+--force` and `git reset --hard`); end-to-end, the six-command loop over
+jai_pip with the real binary as `-faust-bin` reports `status: ok` exit 0 with
+a guard verdict before every executed line. The v1.9.0 delta is additive
+(root `SPEC.md`, v1.0–v1.8 compat fixtures, composition property tests) plus
+defensive-copy fixes in manifest composition/agent-spec resolution (public
+signatures, JSON output and fingerprint semantics unchanged) and one stale CLI
+test token; no CLI surface, guard, exit-code or schema change; no
 readaptation points; the pins stand.
 
 ## The rule: the pin is a deliberate request, never silent
