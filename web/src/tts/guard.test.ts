@@ -1,4 +1,4 @@
-// Unit test for the pure utterance guard (R4-001 regression): generation and
+// Unit test for the pure utterance guard (regression): generation and
 // handle bookkeeping only — no DOM, no fetch, no audio device.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

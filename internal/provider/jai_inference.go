@@ -9,7 +9,7 @@ package provider
 // consumes only that documented public surface — never the proxy's private
 // internals, never invented flags.
 //
-// Honesty (S3): a missing or failing omlx-client is an error naming the
+// Honesty: a missing or failing omlx-client is an error naming the
 // transport — never a silent fallback to another provider, never a fake
 // success. The loop surfaces it as a loop failure (exit 2).
 //
@@ -38,21 +38,19 @@ const (
 	// into memory: the documented envelope is a single small
 	// {model, text, usage} JSON object, so 1 MiB is a generous ceiling.
 	// A reply beyond the bound fails the run with a named error instead of
-	// growing PIP without bound (R3-UNBOUNDED-CHILD-STDOUT /
-	// R4-unbounded-envelope-buffer).
+	// growing PIP without bound.
 	maxReplyBytes = 1 << 20
 
 	// omlxCallTimeout bounds one omlx-client invocation when the caller's
 	// context carries no deadline of its own: a single non-streaming chat
 	// completion against the local OMLX server; a call still running after
-	// this long is a hung transport and fails honestly (exit 2)
-	// (R4-omlx-no-deadline).
+	// this long is a hung transport and fails honestly (exit 2).
 	omlxCallTimeout = 2 * time.Minute
 
 	// maxEnvelopePreviewBytes bounds how much of a malformed reply the
 	// diagnostic echoes — enough to recognize the shape, small enough to
 	// keep the error readable. The cut is rune-aware so the preview never
-	// contains invalid UTF-8 (R2-MAGIC-120-BYTE-CUT).
+	// contains invalid UTF-8.
 	maxEnvelopePreviewBytes = 120
 )
 
@@ -154,7 +152,7 @@ func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string) (string,
 	if ctx.Err() != nil {
 		// Honesty rule: the failure names the transport even when the
 		// cause is cancellation or the call deadline
-		// (R3-CTX-ERROR-DOES-NAME-TRANSPORT) — never a bare ctx.Err().
+		// — never a bare ctx.Err().
 		return "", fmt.Errorf("jai_inference: omlx-client chat: %w", ctx.Err())
 	}
 	if stdout.over {
@@ -181,7 +179,7 @@ func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string) (string,
 		raw := stdout.buf.String()
 		if len(raw) > maxEnvelopePreviewBytes {
 			// Cut on a rune boundary so the preview never contains invalid
-			// UTF-8 (R2-MAGIC-120-BYTE-CUT).
+			// UTF-8.
 			cut := maxEnvelopePreviewBytes
 			for cut > 0 && !utf8.RuneStart(raw[cut]) {
 				cut--

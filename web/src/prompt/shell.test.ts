@@ -217,7 +217,7 @@ test('closing during an in-flight STT delivery ignores the late result: the shel
   assert.equal(guard.isCurrent(token), true);
 
   // The user closes the shell while the delivery is in flight: the close
-  // invalidates the in-flight delivery (R3-001).
+  // invalidates the in-flight delivery.
   const open = apply(initialShellState, { type: 'open' }, { type: 'draft', text: 'hi' });
   const closed = apply(open, { type: 'close' });
   assert.deepEqual(closed, initialShellState);

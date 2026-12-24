@@ -52,14 +52,14 @@ export default function App() {
   const captureRef = useRef(capture);
   captureRef.current = capture;
   const micRef = useRef<MicSession | null>(null);
-  // In-flight delivery guard (R3-001): a result resolving after the shell
+  // In-flight delivery guard: a result resolving after the shell
   // was closed (or after a new capture started) is ignored, never a reopen.
   const deliveryRef = useRef(createDeliveryGuard());
   // TTS mode + speaking state: the pure machine in ./tts/.
   const [tts, dispatchTts] = useReducer(speakingReducer, initialSpeakingState);
   const ttsRef = useRef(tts);
   ttsRef.current = tts;
-  // Live-utterance guard (R4-001): a new utterance or a toggle off stops all
+  // Live-utterance guard: a new utterance or a toggle off stops all
   // live handles; an orphan can never touch the current one.
   const guardRef = useRef(createUtteranceGuard());
   // The rack: the surface renders exactly the registered
@@ -75,7 +75,7 @@ export default function App() {
    */
   const speak = useCallback(async (text: string) => {
     // A new utterance stops ALL live handles and invalidates the previous
-    // generation before any await (R4-001).
+    // generation before any await.
     const token = guardRef.current.begin();
 
     const result = await requestSpeech(text);
@@ -210,7 +210,7 @@ export default function App() {
   /** Closing the shell returns to rest: cancel any live capture. */
   const handleClose = useCallback(() => {
     // Invalidate any in-flight STT delivery so a late result cannot re-open
-    // the shell the user just closed (R3-001).
+    // the shell the user just closed.
     deliveryRef.current.invalidate();
     dispatch({ type: 'close' });
     if (captureRef.current.status !== 'idle') {
@@ -226,7 +226,7 @@ export default function App() {
    * next response renders silently.
    */
   const handleTtsToggle = useCallback(() => {
-    // Stop all live handles and invalidate the generation (R4-001).
+    // Stop all live handles and invalidate the generation.
     guardRef.current.stopAll();
     dispatchTts({ type: 'toggleMode' });
   }, []);

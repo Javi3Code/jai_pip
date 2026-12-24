@@ -196,7 +196,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "stub":
 		// Stub wiring: the contract is resolved from the repo's TASK.md
 		// without invoking jai_faust, and no command line passes the guard
-		// gate. It is NOT hermetic (R2-STUB-DETERMINISM-CLAIM): the declared
+		// gate. It is NOT hermetic: the declared
 		// connector still runs — with the default jai_inference connector
 		// the run shells out to omlx-client (failing honestly with exit 2
 		// when it is unavailable), and other connectors bring their own
@@ -254,7 +254,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "loop's honest error (exit 2 naming the failing component), never a silent")
 		fmt.Fprintln(stderr, "fallback.")
 		fmt.Fprintln(stderr, "")
-		fmt.Fprintln(stderr, "POST /api/stt bridges the STT gadget (PIP-08): a multipart wav capture")
+		fmt.Fprintln(stderr, "POST /api/stt bridges the STT gadget: a multipart wav capture")
 		fmt.Fprintln(stderr, "(field \"file\") is forwarded to the STT upstream (-stt-url, default")
 		fmt.Fprintln(stderr, "http://127.0.0.1:8082 — the host's omlx forwarder) at")
 		fmt.Fprintln(stderr, "/v1/audio/transcriptions with model parakeet-tdt-0.6b-v3, answering")
@@ -264,7 +264,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "2 when the STT upstream fails, is unreachable or times out — the error")
 		fmt.Fprintln(stderr, "names the failing component, never a silent fallback, never fake text.")
 		fmt.Fprintln(stderr, "")
-		fmt.Fprintln(stderr, "POST /api/tts bridges the TTS gadget (PIP-09): JSON body {\"text\": \"<text>\"}")
+		fmt.Fprintln(stderr, "POST /api/tts bridges the TTS gadget: JSON body {\"text\": \"<text>\"}")
 		fmt.Fprintln(stderr, "is forwarded to the TTS upstream (-tts-url, default")
 		fmt.Fprintln(stderr, "http://127.0.0.1:8082 — the host's omlx forwarder) at")
 		fmt.Fprintln(stderr, "/v1/audio/speech with model Qwen3-TTS-12Hz-0.6B-Base-8bit, answering")

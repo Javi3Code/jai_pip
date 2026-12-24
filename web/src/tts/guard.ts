@@ -1,5 +1,5 @@
 /**
- * Pure utterance guard (R4-001): tracks the current utterance generation and
+ * Pure utterance guard: tracks the current utterance generation and
  * its live playback handles so concurrent utterances can never orphan audio.
  * No DOM, no fetch — handles are `WavPlayback`-shaped, fully testable.
  *

@@ -8,7 +8,7 @@ import (
 
 // staticMemoryAdapter is a deterministic stand-in backend used by the
 // plug-in tests: it proves a declared non-default backend resolves and runs
-// through the registry, speaking only the Adapter interface (S2).
+// through the registry, speaking only the Adapter interface.
 type staticMemoryAdapter struct {
 	name string
 	doc  string
@@ -24,7 +24,8 @@ func (a *staticMemoryAdapter) Context(_ context.Context, _ string, _ int) (strin
 	return a.doc, nil
 }
 
-// TestDefaultRegistryResolvesRhizoma pins S1 at the registry: the declared
+// TestDefaultRegistryResolvesRhizoma pins the default declaration at the
+// registry: the declared
 // default memory backend is Rhizoma, registered under the declared default
 // name "rhizoma", and the default registry declares exactly that adapter.
 func TestDefaultRegistryResolvesRhizoma(t *testing.T) {
@@ -54,7 +55,7 @@ func TestDefaultRegistryResolvesRhizoma(t *testing.T) {
 }
 
 // TestResolveUnknownNameFailsNamingIt pins the registry's honesty contract
-// (the S5 unknown-name surface, mirroring the connector registry): an
+// (the unknown-name surface, mirroring the connector registry): an
 // unknown declared name fails naming it and listing the registered ones —
 // never a silent default substitution.
 func TestResolveUnknownNameFailsNamingIt(t *testing.T) {
@@ -93,7 +94,8 @@ func TestRegisterGuards(t *testing.T) {
 	}
 }
 
-// TestBackendPlugsInByDeclarationAlone pins S2: a different backend plugs in
+// TestBackendPlugsInByDeclarationAlone pins the declaration-only contract:
+// a different backend plugs in
 // by declaration alone — it registers under its own declared name and
 // resolves through the registry speaking only the Adapter interface. No
 // change to the agent loop or the core is involved: the loop and the

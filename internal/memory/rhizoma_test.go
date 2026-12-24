@@ -65,7 +65,7 @@ func fakeRhiz(t *testing.T, searchOut string, searchExit int, searchErr string, 
 	return bin
 }
 
-// TestRhizomaAdapterName pins the declared adapter name (S5): the default
+// TestRhizomaAdapterName pins the declared adapter name: the default
 // memory adapter stays "rhizoma".
 func TestRhizomaAdapterName(t *testing.T) {
 	a := &RhizomaAdapter{}
@@ -74,7 +74,8 @@ func TestRhizomaAdapterName(t *testing.T) {
 	}
 }
 
-// TestRhizomaSearchCallsRhizSearch pins S3 at the call surface: Search is
+// TestRhizomaSearchCallsRhizSearch pins the public-CLI call surface: Search
+// is
 // exactly one `rhiz search --query <q>` invocation over the public CLI, and
 // the backend's public document comes back verbatim — PIP never imports
 // Rhizoma's modules and never reshapes the document.
@@ -120,10 +121,10 @@ func TestRhizomaContextCallsRhizContext(t *testing.T) {
 	}
 }
 
-// TestRhizomaMissingBinary pins S3's honesty rule: when the `rhiz` CLI is
+// TestRhizomaMissingBinary pins the honesty rule: when the `rhiz` CLI is
 // unavailable the adapter fails honestly naming the backend and the missing
 // binary — never a silent fallback, never a fake success — and returns no
-// answer (S4: no partial or invented answer).
+// answer (no partial or invented answer).
 func TestRhizomaMissingBinary(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-rhiz")
 	a := &RhizomaAdapter{Bin: missing}
@@ -172,7 +173,8 @@ func TestRhizomaNotOnPath(t *testing.T) {
 	}
 }
 
-// TestRhizomaBackendFailure pins S4: a failed backend call (a non-zero
+// TestRhizomaBackendFailure pins the backend-failure rule: a failed backend
+// call (a non-zero
 // rhiz exit) surfaces as an error naming the backend and carrying the tool's
 // stderr — no partial or invented answer.
 func TestRhizomaBackendFailure(t *testing.T) {

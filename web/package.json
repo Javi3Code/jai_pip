@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "PIP 3D mascot — rest-pose scene per design/pip-mascot.md (PIP-06 T1).",
+  "description": "PIP 3D mascot — rest-pose scene per design/pip-mascot.md.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

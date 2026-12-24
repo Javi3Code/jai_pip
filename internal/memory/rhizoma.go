@@ -1,6 +1,6 @@
 package memory
 
-// RhizomaAdapter is the default memory adapter's transport (S1, S3): it
+// RhizomaAdapter is the default memory adapter's transport: it
 // consumes Rhizoma only through its public CLI surface — the `rhiz` binary
 // (`rhiz search --query <q>`, `rhiz context --query <q> --max-tokens <n>`,
 // each emitting the one stable JSON document on stdout, exit codes 0/1/2) —
@@ -9,7 +9,7 @@ package memory
 // invented flags — and returns the backend's public document verbatim: no
 // reshaping, no invented answer.
 //
-// Honesty (S3/S4): when the CLI is unavailable the adapter fails honestly
+// Honesty: when the CLI is unavailable the adapter fails honestly
 // naming the backend and the missing binary — never a silent fallback,
 // never a fake success. A failed backend call (a non-zero rhiz exit, an
 // empty document, a cancelled or timed-out invocation, an over-bound reply)
@@ -159,7 +159,7 @@ func (a *RhizomaAdapter) binary() (string, error) {
 }
 
 // rhizomaErr formats an error that always names the declared adapter and
-// the backend (S3/S4): every honest failure carries "memory: rhizoma:
+// the backend: every honest failure carries "memory: rhizoma:
 // Rhizoma ...".
 func rhizomaErr(format string, args ...any) error {
 	return fmt.Errorf("memory: %s: %s "+format, append([]any{DefaultAdapterName, BackendRhizoma}, args...)...)

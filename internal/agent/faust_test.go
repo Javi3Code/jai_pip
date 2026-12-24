@@ -447,7 +447,7 @@ func TestShellExecutorResolvesDeclaredCwdAgainstRepo(t *testing.T) {
 	if got := cwdOf(t, ""); got != resolved(t, repo) {
 		t.Errorf(`cwd "" ran at %q, want the executor dir %q (unchanged behavior)`, got, resolved(t, repo))
 	}
-	// A declared cwd that escapes the repo is rejected fail-closed (S2):
+	// A declared cwd that escapes the repo is rejected fail-closed:
 	// the command does not run.
 	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: "../escape"})
 	if err == nil {
@@ -457,7 +457,7 @@ func TestShellExecutorResolvesDeclaredCwdAgainstRepo(t *testing.T) {
 	}
 }
 
-// TestShellExecutorRejectsEscapingDeclaredCwd pins the S2 fail-closed
+// TestShellExecutorRejectsEscapingDeclaredCwd pins the fail-closed
 // boundary: a declared cwd that resolves outside the repo root — relative
 // ("../…") or absolute outside the repo root — is rejected with a named
 // error naming the boundary and the offending cwd, and the command does not
@@ -664,9 +664,9 @@ func TestCommandProviderActRefusesHonestNamedError(t *testing.T) {
 
 // ---- cwd boundary hardening: the five advisory findings of review-3aa29d9b637492e5
 
-// TestShellExecutorRejectsDanglingSymlinkDeclaredCwd pins R1-cwd-final-
-// component-symlink: a declared cwd whose final component is a dangling
-// symlink must not pass the S2 boundary. The walk-up branch used to re-
+// TestShellExecutorRejectsDanglingSymlinkDeclaredCwd pins the dangling-
+// symlink rule: a declared cwd whose final component is a dangling
+// symlink must not pass the fail-closed boundary. The walk-up branch used to re-
 // append the unresolved final component to the resolved ancestor, so the
 // verdict was computed on the symlink path rather than its target — a
 // manifest could declare a repo-local symlink pointing outside the repo and
@@ -749,7 +749,7 @@ func TestRunGatedEscapingCwdWrapsSentinel(t *testing.T) {
 // hostIsCaseInsensitive probes the HOST filesystem's case sensitivity for
 // the test's own skip decision (create a temp file, stat it under a
 // different case). It is test-local and does not touch the production
-// probe; the production probe (S1) examines the filesystem holding the repo
+// probe; the production probe examines the filesystem holding the repo
 // root, not a temp volume.
 func hostIsCaseInsensitive(t *testing.T) bool {
 	t.Helper()
@@ -762,7 +762,7 @@ func hostIsCaseInsensitive(t *testing.T) bool {
 	return err == nil
 }
 
-// setCaseSensitivityProbe installs a case-sensitivity probe through the S5
+// setCaseSensitivityProbe installs a case-sensitivity probe through the
 // injection seam (the unexported package-level caseSensitivityProbe func
 // var) for the duration of the test and restores the production probe on
 // cleanup. This lets case-sensitive hosts exercise the case-insensitive
@@ -774,16 +774,16 @@ func setCaseSensitivityProbe(t *testing.T, insensitive bool) {
 	caseSensitivityProbe = func(string) (bool, error) { return insensitive, nil }
 }
 
-// TestShellExecutorAllowsCaseDifferingDeclaredCwd pins R3-cwd-boundary-
-// case-folding and S3/S5: a manifest that declares a cwd differing only in
+// TestShellExecutorAllowsCaseDifferingDeclaredCwd pins the case-folding
+// boundary rule: a manifest that declares a cwd differing only in
 // case from the repo root path names a directory inside the repo and must
 // not be false-rejected. The case-insensitive verdict is injected through
-// the S5 seam so the case-folding branch is exercised on every host
+// the probe seam so the case-folding branch is exercised on every host
 // (including case-sensitive ones) without skipping; on a case-insensitive
 // filesystem the command also executes at the in-repo directory.
 func TestShellExecutorAllowsCaseDifferingDeclaredCwd(t *testing.T) {
-	// S5 seam: force the case-insensitive verdict so the case-folding branch
-	// runs on case-sensitive hosts too (no skip).
+	// Probe seam: force the case-insensitive verdict so the case-folding
+	// branch runs on case-sensitive hosts too (no skip).
 	setCaseSensitivityProbe(t, true)
 	root := t.TempDir()
 	// The repo root carries uppercase; the declared cwd differs only in
@@ -795,7 +795,7 @@ func TestShellExecutorAllowsCaseDifferingDeclaredCwd(t *testing.T) {
 	s := ShellExecutor{Dir: repo}
 	declared := filepath.Join(root, "repo", "sub")
 	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: declared})
-	// S3: the boundary must not reject a case-differing in-repo cwd.
+	// The boundary must not reject a case-differing in-repo cwd.
 	if errors.Is(err, ErrCwdEscapesRepo) {
 		t.Fatalf("case-differing in-repo cwd %q was rejected as an escape: %v", declared, err)
 	}
@@ -803,7 +803,7 @@ func TestShellExecutorAllowsCaseDifferingDeclaredCwd(t *testing.T) {
 		// On a case-sensitive host the declared cwd does not resolve to the
 		// in-repo directory, so the chdir fails — an execution failure, not a
 		// boundary escape. The boundary itself allowed the cwd (no
-		// ErrCwdEscapesRepo above), which is the S3 contract.
+		// ErrCwdEscapesRepo above), which is the boundary contract.
 		t.Logf("host filesystem is case-sensitive: chdir of %q failed: %v", declared, err)
 		return
 	}
@@ -822,14 +822,14 @@ func TestShellExecutorAllowsCaseDifferingDeclaredCwd(t *testing.T) {
 	}
 }
 
-// TestShellExecutorAllowsAbsoluteCwdWithRelativeRepoRoot pins R3-cwd-
-// boundary-relative-repo-root: a relative ShellExecutor.Dir combined with
+// TestShellExecutorAllowsAbsoluteCwdWithRelativeRepoRoot pins the
+// relative-repo-root boundary rule: a relative ShellExecutor.Dir combined with
 // an absolute declared cwd inside the repo produced an unrelatable pair for
 // filepath.Rel and was false-rejected with ErrCwdEscapesRepo. Both sides
 // are absolutized before the comparison, so the in-repo absolute cwd is
 // allowed. The relative repo root is constructed with filepath.Rel against
 // the process working directory, so the test needs no os.Chdir and leaks no
-// global cwd state (S6).
+// global cwd state.
 func TestShellExecutorAllowsAbsoluteCwdWithRelativeRepoRoot(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "repo", "sub"), 0o755); err != nil {
@@ -914,8 +914,9 @@ func TestShellExecutorSymlinkedRepoRootAllowsInRepoCwd(t *testing.T) {
 	}
 }
 
-// TestShellExecutorSymlinkedPwdDoesNotFalseRejectInRepoCwd pins S1: pip
-// launched from a shell whose PWD contains a symlink component must not
+// TestShellExecutorSymlinkedPwdDoesNotFalseRejectInRepoCwd pins the
+// symlinked-PWD rule: pip launched from a shell whose PWD contains a
+// symlink component must not
 // false-reject a declared in-repo cwd. os.Getwd trusts the logical PWD (the
 // symlinked path) while the declared cwd resolves through EvalSymlinks (the
 // real path); unless both sides are compared on the same resolved footing,
@@ -990,7 +991,7 @@ func TestShellExecutorSymlinkedPwdDoesNotFalseRejectInRepoCwd(t *testing.T) {
 		t.Errorf(`pwd = %q (%q), want the in-repo cwd %q`, out, gotResolved, want)
 	}
 
-	// A true escape remains fail-closed (S2): the command does not run.
+	// A true escape remains fail-closed: the command does not run.
 	out, err = s.Execute(context.Background(), "touch escape-ran-marker", DeclaredCommand{Cwd: outside})
 	if err == nil {
 		t.Fatalf("cwd %q: expected fail-closed rejection, got nil error (out=%q)", outside, out)
@@ -1060,11 +1061,11 @@ func TestShellExecutorRejectsInRepoSymlinkPointingOutside(t *testing.T) {
 	}
 }
 
-// TestCaseSensitivityProbeUsesRepoRootNotTempDir pins S1: the
-// case-sensitivity determination probes the filesystem holding the repo
-// root, never TMPDIR. The probe is consulted with the repo root path, so a
+// TestCaseSensitivityProbeUsesRepoRootNotTempDir pins the repo-root probe
+// rule: the case-sensitivity determination probes the filesystem holding
+// the repo root, never TMPDIR. The probe is consulted with the repo root path, so a
 // host whose temp volume differs in case sensitivity from the repo volume
-// cannot get a stale cross-volume verdict (R1-case-fold-probe-global).
+// cannot get a stale cross-volume verdict.
 func TestCaseSensitivityProbeUsesRepoRootNotTempDir(t *testing.T) {
 	var probed string
 	saved := caseSensitivityProbe
@@ -1105,12 +1106,12 @@ func TestCaseSensitivityProbeUsesRepoRootNotTempDir(t *testing.T) {
 	}
 }
 
-// TestShellExecutorNamesProbeDegradationOnEscape pins S4: when the
-// case-sensitivity probe cannot run, the boundary falls back to the exact
-// comparison and the resulting ErrCwdEscapesRepo names the degradation —
-// no silent degradation (R4-probe-failure-silent-degradation).
+// TestShellExecutorNamesProbeDegradationOnEscape pins the probe-
+// degradation rule: when the case-sensitivity probe cannot run, the
+// boundary falls back to the exact comparison and the resulting
+// ErrCwdEscapesRepo names the degradation — no silent degradation.
 func TestShellExecutorNamesProbeDegradationOnEscape(t *testing.T) {
-	// Inject a failing probe (S4 seam).
+	// Inject a failing probe.
 	probeErr := errors.New("probe unavailable: stat of repo root failed")
 	saved := caseSensitivityProbe
 	t.Cleanup(func() { caseSensitivityProbe = saved })
@@ -1133,7 +1134,7 @@ func TestShellExecutorNamesProbeDegradationOnEscape(t *testing.T) {
 	if !errors.Is(err, ErrCwdEscapesRepo) {
 		t.Errorf("error = %v, want it to wrap ErrCwdEscapesRepo", err)
 	}
-	// S4: the error must name the degradation (the probe error).
+	// The error must name the degradation (the probe error).
 	if !strings.Contains(err.Error(), "probe unavailable") {
 		t.Errorf("error = %q, want it to name the probe degradation %q", err, probeErr)
 	}
@@ -1147,10 +1148,10 @@ func TestShellExecutorNamesProbeDegradationOnEscape(t *testing.T) {
 	}
 }
 
-// TestProbeCaseSensitivityReachableWithoutCasedRunes pins S3
-// (pip-advisory-followups): on a case-insensitive host the case-fold allow
-// branch must be reachable even when the repo-root path contains no cased
-// runes. The probe derives the comparison from case-folded forms rather
+// TestProbeCaseSensitivityReachableWithoutCasedRunes pins the cased-free
+// reachability rule (pip-advisory-followups): on a case-insensitive host
+// the case-fold allow branch must be reachable even when the repo-root path
+// contains no cased runes. The probe derives the comparison from case-folded forms rather
 // than from cased runes present in the path: a cased-free path folds to
 // itself and resolves to the same directory, so the probe reports
 // case-insensitive instead of degrading ("cannot derive a case-variant"),
@@ -1183,8 +1184,9 @@ func TestProbeCaseSensitivityReachableWithoutCasedRunes(t *testing.T) {
 	}
 }
 
-// TestShellExecutorRejectsDegradedCorroborationStatError pins S2
-// (pip-advisory-followups) end to end: a declared cwd whose stat fails with
+// TestShellExecutorRejectsDegradedCorroborationStatError pins the
+// degraded-corroboration rule (pip-advisory-followups) end to end: a
+// declared cwd whose stat fails with
 // an error other than ErrNotExist must not be silently classified as
 // non-existence (which would corroborate the case-folded allow). The
 // degraded verdict falls back to the exact comparison and the resulting
@@ -1193,7 +1195,7 @@ func TestShellExecutorRejectsDegradedCorroborationStatError(t *testing.T) {
 	if hostIsCaseInsensitive(t) {
 		t.Skip("case-sensitive filesystem required: the declared cwd must be a case-differing path that case-folds into the repo while failing stat with a non-ErrNotExist error")
 	}
-	// Force the case-insensitive verdict through the S5 seam so the
+	// Force the case-insensitive verdict through the probe seam so the
 	// case-fold branch (and its corroboration) is reached.
 	setCaseSensitivityProbe(t, true)
 	root := t.TempDir()
@@ -1219,7 +1221,7 @@ func TestShellExecutorRejectsDegradedCorroborationStatError(t *testing.T) {
 	if !errors.Is(err, ErrCwdEscapesRepo) {
 		t.Errorf("error = %v, want it to wrap ErrCwdEscapesRepo", err)
 	}
-	// S2/S4: the error must name the degraded stat, not a silent
+	// The error must name the degraded stat, not a silent
 	// non-existence verdict.
 	if !strings.Contains(err.Error(), "stat declared cwd") {
 		t.Errorf("error = %q, want it to name the degraded stat %q", err, "stat declared cwd")
@@ -1234,8 +1236,8 @@ func TestShellExecutorRejectsDegradedCorroborationStatError(t *testing.T) {
 	}
 }
 
-// TestCaseFoldCorroborated pins S2: a case-folded containment allow is
-// corroborated by directory identity. A declared cwd that names a different
+// TestCaseFoldCorroborated pins the corroboration rule: a case-folded
+// containment allow is corroborated by directory identity. A declared cwd that names a different
 // directory than the in-repo path it case-folds to is not corroborated
 // (rejected fail-closed); a declared cwd that is the same directory is.
 func TestCaseFoldCorroborated(t *testing.T) {
@@ -1252,7 +1254,7 @@ func TestCaseFoldCorroborated(t *testing.T) {
 	if ok, err := caseFoldCorroborated(dirA, dirA); !ok || err != nil {
 		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (true, nil) (same directory)", dirA, dirA, ok, err)
 	}
-	// Different directories: not corroborated (S2 false-allow guard).
+	// Different directories: not corroborated (the false-allow guard).
 	if ok, err := caseFoldCorroborated(dirA, dirB); ok || err != nil {
 		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, nil) (different directories)", dirA, dirB, ok, err)
 	}
@@ -1269,8 +1271,9 @@ func TestCaseFoldCorroborated(t *testing.T) {
 	}
 }
 
-// TestCaseFoldCorroboratedClassifiesStatErrors pins S2
-// (pip-advisory-followups): only "not exist" is treated as non-existence.
+// TestCaseFoldCorroboratedClassifiesStatErrors pins the stat-error
+// classification rule (pip-advisory-followups): only "not exist" is treated
+// as non-existence.
 // A stat error other than ErrNotExist must never be silently classified as
 // a non-existence verdict (which would corroborate the case-folded allow);
 // it surfaces as an error so the boundary falls back to the exact
@@ -1293,13 +1296,13 @@ func TestCaseFoldCorroboratedClassifiesStatErrors(t *testing.T) {
 	}
 	notDir := filepath.Join(file, "sub")
 
-	// S2: a non-ErrNotExist stat error on the declared cwd is not a silent
+	// A non-ErrNotExist stat error on the declared cwd is not a silent
 	// non-existence verdict: it surfaces as an error (degradation) and does
 	// not corroborate the case-folded allow.
 	if ok, err := caseFoldCorroborated(notDir, dirA); err == nil || ok {
 		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, error) (S2: only not-exist is non-existence)", notDir, dirA, ok, err)
 	}
-	// S2: a non-ErrNotExist stat error on the in-repo path likewise surfaces
+	// A non-ErrNotExist stat error on the in-repo path likewise surfaces
 	// as an error rather than a silent not-corroborated verdict.
 	if ok, err := caseFoldCorroborated(dirA, notDir); err == nil || ok {
 		t.Errorf("caseFoldCorroborated(%q, %q) = (%v, %v), want (false, error) (S2: only not-exist is non-existence)", dirA, notDir, ok, err)
@@ -1317,17 +1320,18 @@ func TestCaseFoldCorroboratedClassifiesStatErrors(t *testing.T) {
 	}
 }
 
-// TestCwdEscapesRepoRejectsCaseDifferingPathOutsideRepo pins S2 end to end
-// on a case-sensitive filesystem: a declared cwd that differs only in case
+// TestCwdEscapesRepoRejectsCaseDifferingPathOutsideRepo pins the
+// fail-closed rejection end to end on a case-sensitive filesystem: a
+// declared cwd that differs only in case
 // from an in-repo path but names a different directory OUTSIDE the repo is
 // rejected fail-closed even when case-folded containment would allow it.
-// The case-insensitive verdict is forced through the S5 seam to reproduce
-// the cross-volume mis-probe (R1) on a case-sensitive host.
+// The case-insensitive verdict is forced through the probe seam to
+// reproduce the cross-volume mis-probe on a case-sensitive host.
 func TestCwdEscapesRepoRejectsCaseDifferingPathOutsideRepo(t *testing.T) {
 	if hostIsCaseInsensitive(t) {
 		t.Skip("case-sensitive filesystem required: a case-differing path naming a different directory outside the repo cannot be constructed on a case-insensitive filesystem")
 	}
-	setCaseSensitivityProbe(t, true) // force the mis-probe (R1)
+	setCaseSensitivityProbe(t, true) // force the mis-probe
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
 	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {

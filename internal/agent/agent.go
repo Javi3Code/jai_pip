@@ -3,8 +3,8 @@
 //
 // The loop knows only two seams:
 //
-//   - ContractResolver: how the working repo's contract is resolved. T1
-//     ships a stub; the faust-backed resolver (FaustResolver, faust.go)
+//   - ContractResolver: how the working repo's contract is resolved. A stub
+//     resolver ships first; the faust-backed resolver (FaustResolver, faust.go)
 //     replaces it in the production wiring; the stub stays for tests and
 //     determinism.
 //   - Provider: how work is planned and acted on. Providers connect through
@@ -22,7 +22,7 @@ import (
 
 // DeclaredCommand is one command declared in the working repo's contract
 // (faust show data.commands.<name>): the command line plus the attributes
-// the executor must honor (R3-declared-command-attrs-dropped).
+// the executor must honor.
 type DeclaredCommand struct {
 	// Cmd is the command line the loop executes.
 	Cmd string
@@ -108,11 +108,11 @@ func (r Report) Render() string {
 // (cwd/env/timeout_s) when the step is a declared command.
 type stepAct func(ctx context.Context, step string, attrs DeclaredCommand) (string, error)
 
-// runLoop is the single mini loop implementation shared by Run and RunGated
-// (R2-DUP-LOOP): resolve the contract, plan, act through the seam, report.
+// runLoop is the single mini loop implementation shared by Run and RunGated:
+// resolve the contract, plan, act through the seam, report.
 // Completed steps are preserved on failure: the report carries the
-// observations of the steps that ran plus the failure (R4-partial-progress-
-// lost) — completed progress is never discarded.
+// observations of the steps that ran plus the failure — completed progress
+// is never discarded.
 func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct) (Report, error) {
 	contract, err := r.Resolve(ctx, repo)
 	if err != nil {
@@ -131,7 +131,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	}
 	// declaredByCmd maps each declared command line to its declared
 	// attributes so the loop honors cwd/env/timeout_s per step
-	// (R3-declared-command-attrs-dropped). Deterministic: names are
+	// Deterministic: names are
 	// visited in sorted order, so the first declaration of a command
 	// line wins.
 	declaredByCmd := make(map[string]DeclaredCommand, len(contract.Commands))
@@ -151,8 +151,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		if err != nil {
 			// Preserve the completed steps: the report carries the
 			// observations of the steps that ran plus the failure —
-			// completed progress is never discarded
-			// (R4-partial-progress-lost).
+			// completed progress is never discarded.
 			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
 			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
@@ -171,7 +170,7 @@ func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolve
 }
 
 // StubProvider is a deterministic stand-in used until the declared connector
-// arrives (T3). It contains no provider-specific logic.
+// arrives. It contains no provider-specific logic.
 type StubProvider struct{}
 
 // Name implements Provider.
@@ -191,8 +190,8 @@ func (StubProvider) Act(ctx context.Context, prompt string, step string) (string
 	return "ok: " + step, nil
 }
 
-// StubResolver resolves a repo's contract by reading TASK.md. It is the T1
-// stub, kept for tests and determinism; the production wiring uses the
+// StubResolver resolves a repo's contract by reading TASK.md. It is the
+// original stub, kept for tests and determinism; the production wiring uses the
 // faust-backed FaustResolver (faust.go).
 type StubResolver struct{}
 

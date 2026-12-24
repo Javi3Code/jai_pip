@@ -41,7 +41,7 @@ func readManifest(t *testing.T, repo string) string {
 	return string(data)
 }
 
-// TestProposePathProducesValidatingManifest pins the S2 propose path: a repo
+// TestProposePathProducesValidatingManifest pins the propose path: a repo
 // without a manifest gets a deterministic jai_faust.yml that the faust
 // validate accepts (the fake serves exit 0), with the required fields, the
 // detected commands, the deny boundaries and the default budgets.
@@ -227,7 +227,7 @@ func TestIterationBudgetExhaustionFailsHonestly(t *testing.T) {
 	}
 }
 
-// TestGrantProposalRecordedAndNoAllow pins the S4 propose-only boundary: the
+// TestGrantProposalRecordedAndNoAllow pins the propose-only boundary: the
 // capabilities the proposed manifest declares are proposed via
 // `grant --propose`, the proposal path and the exact owner command are
 // printed, and NO `grant --allow` invocation ever happens.

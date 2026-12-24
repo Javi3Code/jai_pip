@@ -136,7 +136,7 @@ func TestActPromptIncludesSystemPrompt(t *testing.T) {
 	}
 }
 
-// TestJaiInferenceProviderMissingBinary pins the S3 honesty rule: a missing
+// TestJaiInferenceProviderMissingBinary pins the honesty rule: a missing
 // omlx-client binary fails naming the transport — never a fake success.
 func TestJaiInferenceProviderMissingBinary(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-omlx-client")
@@ -212,7 +212,7 @@ func TestJaiInferenceProviderEmptyPlanText(t *testing.T) {
 }
 
 // TestJaiInferenceProviderCancelledContextNamesTransport pins the honesty
-// rule for the cancellation path (R3-CTX-ERROR-DOES-NAME-TRANSPORT): a
+// rule for the cancellation path: a
 // cancelled or timed-out inference fails with an error naming the transport
 // — never a bare context error that leaves the loop's exit-2 message
 // anonymous.
@@ -234,7 +234,7 @@ func TestJaiInferenceProviderCancelledContextNamesTransport(t *testing.T) {
 }
 
 // TestJaiInferenceProviderDefaultDeadlineNamesTransport pins the default
-// invocation deadline (R4-omlx-no-deadline): when the caller's context
+// invocation deadline: when the caller's context
 // carries no deadline of its own, the invocation is bounded anyway, and a
 // hung transport fails with an error naming the transport.
 func TestJaiInferenceProviderDefaultDeadlineNamesTransport(t *testing.T) {
@@ -253,7 +253,7 @@ func TestJaiInferenceProviderDefaultDeadlineNamesTransport(t *testing.T) {
 }
 
 // TestJaiInferenceProviderReplyExceedsIngestionBound pins the ingestion
-// bound (R3-UNBOUNDED-CHILD-STDOUT / R4-unbounded-envelope-buffer): a
+// bound: a
 // transport that streams more than the named bound fails with a named
 // error instead of growing PIP's memory without bound.
 func TestJaiInferenceProviderReplyExceedsIngestionBound(t *testing.T) {
@@ -273,7 +273,7 @@ func TestJaiInferenceProviderReplyExceedsIngestionBound(t *testing.T) {
 }
 
 // TestJaiInferenceProviderMalformedEnvelopePreviewIsRuneSafe pins the
-// diagnostic truncation (R2-MAGIC-120-BYTE-CUT): the malformed-envelope
+// diagnostic truncation: the malformed-envelope
 // error echoes a bounded preview of the reply, cut on a rune boundary so
 // the honest error is itself valid UTF-8.
 func TestJaiInferenceProviderMalformedEnvelopePreviewIsRuneSafe(t *testing.T) {

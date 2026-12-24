@@ -40,7 +40,7 @@ export const initialCaptureState: CaptureState = {
 };
 
 /**
- * In-flight delivery guard (review R3-001): the App stamps a
+ * In-flight delivery guard: the App stamps a
  * token when a capture chain starts and compares it before dispatching
  * sttDelivered/sttFailed, so a result resolving after the shell was closed
  * (or after a new capture started) is ignored instead of re-opening the

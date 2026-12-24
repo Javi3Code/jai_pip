@@ -6,7 +6,7 @@
 // speaking only the agent.Provider interface, and the adapter here maps a
 // registered Connector to it. The active connector is declared by the CLI
 // (-provider), over env PIP_PROVIDER, over the default name "jai_inference"
-// (the jai_org family default, Q7).
+// (the jai_org family default).
 //
 // Honesty rule: if the declared name has no registered transport, Resolve
 // fails naming the missing connector — never a silent fallback to another
@@ -27,7 +27,7 @@ import (
 )
 
 // DefaultName is the default declared connector name: inference via
-// jai_inference, the jai_org family default (Q7). It resolves to the
+// jai_inference, the jai_org family default. It resolves to the
 // omlx-client transport adapter (JaiInferenceProvider) over jai-inference's
 // public CLI surface; when omlx-client is unavailable the run fails
 // honestly (exit 2), never a silent fallback.
@@ -38,8 +38,8 @@ const DefaultName = "jai_inference"
 // the adapter (Adapt) produces. Connectors are declared by name only: a
 // protocol-classified surface (e.g. jai_faust's ACP connector) arrives with
 // its own registration when the transport that consumes it ships — a dead
-// classification field that mislabels out-of-process transports (the
-// second review's R2-PROTOCOL-DEAD-AND-MISLEADING) was removed instead.
+// classification field that mislabels out-of-process transports was
+// removed instead.
 type Connector struct {
 	// Name is the declared connector name (e.g. "stub", "echo",
 	// "commands"; the default is "jai_inference").
@@ -149,8 +149,8 @@ func mustRegister(r *Registry, c Connector) {
 
 // DeclaredName applies the declaration precedence: an explicitly set flag
 // wins over env PIP_PROVIDER, which wins over DefaultName. "Flag was set"
-// is the declaration signal even when the value is empty
-// (R3-EMPTY-PROVIDER-FLAG-IGNORED): a declared-but-empty connector name
+// is the declaration signal even when the value is empty: a
+// declared-but-empty connector name
 // resolves to nothing and fails as a usage error at the CLI — it never
 // silently falls through to env or the default.
 func DeclaredName(flagSet bool, flagValue, envValue string) string {

@@ -256,8 +256,8 @@ func TestRunGuardDenyBlocksCommand(t *testing.T) {
 }
 
 // TestRunGuardNotOkEnvelopeFailsClosed pins the envelope ok check at the
-// CLI level (R3-guard-envelope-ok-unchecked / R4-guard-ok-flag-unchecked):
-// a guard response with exit 0 but envelope ok=false fails the loop with
+// CLI level: a guard response with exit 0 but envelope ok=false fails the
+// loop with
 // exit 2, naming the guard — the command never runs.
 func TestRunGuardNotOkEnvelopeFailsClosed(t *testing.T) {
 	f, _ := fausttest.New(t)
@@ -420,7 +420,7 @@ func TestRunDefaultConnectorUsesJaiInferenceTransport(t *testing.T) {
 	}
 }
 
-// TestRunEmptyProviderFlagIsUsageError pins R3-EMPTY-PROVIDER-FLAG-IGNORED:
+// TestRunEmptyProviderFlagIsUsageError pins the empty-provider-flag rule:
 // an explicitly set but empty -provider is a usage error (exit 1). The CLI
 // treats "flag was set" as the declaration signal, so a declared-but-empty
 // connector name never silently falls through to env PIP_PROVIDER or the
@@ -441,8 +441,8 @@ func TestRunEmptyProviderFlagIsUsageError(t *testing.T) {
 	}
 }
 
-// TestRunDefaultConnectorSuccessUnderFaustWiring pins R3-NO-SUCCESS-TEST-
-// UNDER-FAUST-WIRING: the combination production actually uses — default
+// TestRunDefaultConnectorSuccessUnderFaustWiring pins the production-wiring
+// success path: the combination production actually uses — default
 // connector + faust resolver + guard gate — succeeds end to end at the CLI
 // level. The fake omlx-client's reply becomes the plan; every plan step
 // passes the guard gate (`guard --stage pre-tool` runs) and executes

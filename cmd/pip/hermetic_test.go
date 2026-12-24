@@ -4,11 +4,11 @@ package main
 // the packaged artifact — the single static binary scripts/package.sh
 // produces — must run from an arbitrary directory against an arbitrary repo
 // with an empty PATH and only -faust-bin pointing at the fake faust
-// harness, writing nothing outside the fixture repo (S1's exit criterion:
+// harness, writing nothing outside the fixture repo (the exit criterion:
 // "a single artifact runs from an arbitrary directory against an arbitrary
 // repo without installing anything into the host").
 //
-// The isolation invariants verified in the S3 audit are pinned here too:
+// The isolation invariants verified in the audit are pinned here too:
 // the only configuration surface is -provider/PIP_PROVIDER,
 // -faust-bin/PIP_FAUST_BIN and jai_faust's own FAUST_STATE_DIR — asserted
 // by running the binary with a scrubbed/hostile environment.
@@ -32,7 +32,7 @@ const hermeticFakeScriptRel = "../../internal/faust/testdata/fake_faust_hermetic
 const packageScriptRel = "../../scripts/package.sh"
 
 // buildPackagedBinary builds the artifact through scripts/package.sh — the
-// packaged artifact is what S1 ships, so the hermetic tests exercise
+// packaged artifact is what ships, so the hermetic tests exercise
 // exactly what the packaging script produces (CGO_ENABLED=0, -trimpath,
 // stripped). It returns the binary path and the sha256 the script printed.
 func buildPackagedBinary(t *testing.T, dir string) (string, string) {
@@ -218,7 +218,8 @@ func asExitError(err error, target **exec.ExitError) bool {
 // entry, which every fresh t.TempDir() carries.
 var emptyTree = map[string]string{"./": "dir"}
 
-// TestPackagedBinaryRunsHermetic pins S1's exit criterion at the artifact
+// TestPackagedBinaryRunsHermetic pins the hermetic exit criterion at the
+// artifact
 // level: the packaged binary runs from an arbitrary directory against an
 // arbitrary repo (a copy of the committed fixture repo) with an empty PATH
 // and only -faust-bin pointing at the fake faust harness; it exits 0, and
@@ -286,7 +287,7 @@ func TestPackagedBinaryRunsHermetic(t *testing.T) {
 	}
 }
 
-// TestPackagedBinaryScrubbedEnvReadsNoHiddenState pins the S3 isolation
+// TestPackagedBinaryScrubbedEnvReadsNoHiddenState pins the isolation
 // invariants from the audit at the artifact level: the only configuration
 // surface is -provider/PIP_PROVIDER and -faust-bin/PIP_FAUST_BIN (plus
 // jai_faust's own FAUST_STATE_DIR, which PIP never touches). With a

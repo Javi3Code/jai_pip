@@ -34,8 +34,8 @@ func TestRunEndToEndOnFixtureRepo(t *testing.T) {
 	}
 }
 
-// TestRunOutputIsDeterministic pins the S1 exit criterion: same input must
-// produce byte-identical output.
+// TestRunOutputIsDeterministic pins the determinism contract: same input
+// must produce byte-identical output.
 func TestRunOutputIsDeterministic(t *testing.T) {
 	a, err := Run(context.Background(), "add a greeting", fixtureRepo, StubProvider{}, StubResolver{})
 	if err != nil {
@@ -152,8 +152,8 @@ func (p failingProvider) Act(ctx context.Context, prompt string, step string) (s
 	return "done: " + step, nil
 }
 
-// TestRunPreservesCompletedStepsOnFailure pins the folded-in T1 handoff
-// (R2-DUP-LOOP / R4-partial-progress-lost): the non-gated Run preserves
+// TestRunPreservesCompletedStepsOnFailure pins the single-loop handoff: the
+// non-gated Run preserves
 // completed steps on failure — the report carries the observations of the
 // steps that ran plus the failure; completed progress is never discarded.
 func TestRunPreservesCompletedStepsOnFailure(t *testing.T) {

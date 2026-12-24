@@ -1,6 +1,5 @@
 // Package memory implements PIP's memory adapter: memory access through a
-// declared adapter whose default backend is Rhizoma (Q1: "Adaptador sobre
-// rizoma, pero dejaremos que puedan usar otra cosa").
+// declared adapter whose default backend is Rhizoma.
 //
 // The adapter speaks an interface, not a backend: the Adapter seam is what
 // the declared adapter set resolves the memory role to (the declaration
