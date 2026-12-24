@@ -1,6 +1,6 @@
 /**
  * PIP physics simulation — the pure module behind the mascot's idle and
- * physics behaviour (PIP-06 T2, design/pip-mascot.md "3D and physics").
+ * physics behaviour (design/pip-mascot.md "3D and physics").
  *
  * Pure module: NO three.js imports, no DOM, no side effects. `stepPhysics`
  * is a pure function (state, pointerInput, dt) -> state; the R3F component

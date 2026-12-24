@@ -1,28 +1,26 @@
 package provider
 
-// The declared default adapter set (roadmap PIP-12, feature
-// pip-adapter-set): PIP's default wiring declares
-// the public jai_org family — inference over jai_inference, memory over
+// The declared default adapter set: PIP's default wiring declares the
+// public jai_org family — inference over jai_inference, memory over
 // Rhizoma, trust/provenance over jai_istari — while every adapter stays
 // replaceable by declaration alone (a declared name, never a code change
 // in the agent loop, which keeps speaking only its interfaces).
 //
-// Honesty (S3): a declared adapter whose backend is unavailable fails
+// Honesty: a declared adapter whose backend is unavailable fails
 // naming the adapter and the missing backend — never a silent fallback to
 // another adapter, never a fake success. The inference adapter keeps the
 // existing jai_inference behavior (exit 2 when omlx-client is unavailable).
-// A declaration naming an unknown adapter fails naming that name (S4) —
+// A declaration naming an unknown adapter fails naming that name —
 // never a silent default substitution.
 //
-// PIP-12 declared the memory and trust seams only. The memory seam's
-// honest failure was replaced by the real transport with roadmap PIP-11
-// (feature pip-memory-adapter): the memory role resolves
-// through the memory adapter registry — the default "rhizoma" name to the
-// Rhizoma transport over the public `rhiz` CLI, and any other registered
-// backend by declaration alone — while the trust seam stays declared-only
-// until its transport lands. The declaration surface — the role, the
-// declared name and the backend — is the contract the transports plug into
-// without touching the loop.
+// The memory and trust seams started as declared-only seams. The memory
+// seam's honest failure was replaced by the real transport: the memory role
+// resolves through the memory adapter registry — the default "rhizoma" name
+// to the Rhizoma transport over the public `rhiz` CLI, and any other
+// registered backend by declaration alone — while the trust seam stays
+// declared-only until its transport lands. The declaration surface — the
+// role, the declared name and the backend — is the contract the transports
+// plug into without touching the loop.
 
 import (
 	"fmt"
@@ -49,7 +47,7 @@ const (
 	RoleTrust Role = "trust"
 )
 
-// The declared default adapter names — the jai_org family (S1).
+// The declared default adapter names — the jai_org family.
 const (
 	// DefaultInferenceAdapter is the default declared inference adapter:
 	// the existing jai_inference connector (DefaultName), resolving to the
@@ -57,16 +55,16 @@ const (
 	// run honestly (exit 2), never a silent fallback.
 	DefaultInferenceAdapter = DefaultName
 	// DefaultMemoryAdapter is the default declared memory adapter over
-	// Rhizoma. The transport landed with roadmap PIP-11: the name resolves
+	// Rhizoma. The transport has landed: the name resolves
 	// through the memory adapter registry to the Rhizoma CLI transport.
 	DefaultMemoryAdapter = memory.DefaultAdapterName
 	// DefaultTrustAdapter is the default declared trust/provenance adapter
-	// over jai_istari. PIP-12 declares the seam only; the transport is a
+	// over jai_istari. The seam is declared only; the transport is a
 	// future unit.
 	DefaultTrustAdapter = "jai_istari"
 )
 
-// Declaration environment variables (S2): the memory and trust roles are
+// Declaration environment variables: the memory and trust roles are
 // declared by env name over their jai_org defaults. The inference role
 // keeps the existing declaration: the -provider flag over env PIP_PROVIDER
 // (DeclaredName). An empty env value is not a declaration — it falls
@@ -90,7 +88,7 @@ type AdapterSet struct {
 }
 
 // DefaultAdapterSet returns PIP's default declared adapter set over the
-// public jai_org family (S1): inference over jai_inference, memory over
+// public jai_org family: inference over jai_inference, memory over
 // Rhizoma, trust/provenance over jai_istari.
 func DefaultAdapterSet() AdapterSet {
 	return AdapterSet{
@@ -100,7 +98,7 @@ func DefaultAdapterSet() AdapterSet {
 	}
 }
 
-// DeclaredAdapterSet applies the declaration precedence per role (S2):
+// DeclaredAdapterSet applies the declaration precedence per role:
 // every adapter is replaceable by declaration alone — a declared name,
 // never a code change in the agent loop. The inference role keeps the
 // existing DeclaredName precedence (the -provider flag wins over env
@@ -129,7 +127,7 @@ func declaredRoleName(envVar, defaultName string) string {
 // role resolves to the agent.Provider the loop speaks (through the
 // connector registry — the loop's interface stays intact), the memory role
 // resolves to the memory.Adapter the declared adapter set speaks (through
-// the memory adapter registry — the real transport since roadmap PIP-11),
+// the memory adapter registry — the real transport),
 // and the trust role resolves to its declared seam.
 type ResolvedAdapterSet struct {
 	// Provider is the agent.Provider the loop speaks for the inference
@@ -144,11 +142,10 @@ type ResolvedAdapterSet struct {
 }
 
 // Seam is a declared adapter seam for a role whose transport has not landed
-// yet (the trust role today; PIP-12 declared the memory and trust seams,
-// and roadmap PIP-11 replaced the memory seam's failure with the real
-// transport). Using a seam fails honestly naming the adapter and the
-// missing backend (S3): never a silent fallback to another adapter, never a
-// fake success.
+// yet (the trust role today; the memory seam stood here too until its
+// failure was replaced by the real transport). Using a seam fails honestly
+// naming the adapter and the missing backend: never a silent fallback to
+// another adapter, never a fake success.
 type Seam struct {
 	// Role is the role the seam fills.
 	Role Role
@@ -163,7 +160,7 @@ type Seam struct {
 // *UnavailableBackendError naming the adapter and the backend — the honest
 // declared behavior, never a fake success. A future transport unit replaces
 // the seam's failure with a real transport without changing the declaration
-// surface, exactly as roadmap PIP-11 did for the memory role.
+// surface, exactly as the memory role's transport did.
 func (s Seam) Use() error {
 	return &UnavailableBackendError{
 		Role:    s.Role,
@@ -186,7 +183,7 @@ func seamUnavailableReason(role Role) string {
 }
 
 // UnavailableBackendError is the honest failure of a declared adapter
-// whose backend is unavailable (S3): it names the adapter and the missing
+// whose backend is unavailable: it names the adapter and the missing
 // backend — never a silent fallback to another adapter, never a fake
 // success.
 type UnavailableBackendError struct {
@@ -205,7 +202,7 @@ func (e *UnavailableBackendError) Error() string {
 }
 
 // UnknownAdapterError is the honest failure of a declaration naming an
-// unknown adapter (S4): it names the unknown name and lists the declared
+// unknown adapter: it names the unknown name and lists the declared
 // adapters for the role — never a silent default substitution.
 type UnknownAdapterError struct {
 	// Role is the role the declaration names an adapter for.
@@ -220,14 +217,14 @@ func (e *UnknownAdapterError) Error() string {
 	return fmt.Sprintf("%s adapter %q is not declared (declared %s adapters: %s)", e.Role, e.Declared, e.Role, strings.Join(e.Known, ", "))
 }
 
-// ResolveSet resolves the declared adapter set (S3/S4): the inference role
+// ResolveSet resolves the declared adapter set: the inference role
 // resolves through the connector registry — an unknown declared connector
-// fails naming it (the existing S4 contract, never a silent fallback) —
+// fails naming it (the existing contract, never a silent fallback) —
 // the memory role resolves through the memory adapter registry to the real
-// transport (roadmap PIP-11; a declaration naming an unregistered adapter
-// fails naming that name, S4), and the trust role resolves to its declared
-// seam; a declaration naming an unknown adapter fails naming that name
-// (S4), never a silent default substitution.
+// transport (a declaration naming an unregistered adapter fails naming
+// that name), and the trust role resolves to its declared seam; a
+// declaration naming an unknown adapter fails naming that name, never a
+// silent default substitution.
 func (r *Registry) ResolveSet(set AdapterSet) (ResolvedAdapterSet, error) {
 	provider, err := r.Resolve(set.Inference)
 	if err != nil {
@@ -247,8 +244,8 @@ func (r *Registry) ResolveSet(set AdapterSet) (ResolvedAdapterSet, error) {
 // resolveMemory resolves the memory role's declared adapter name through
 // the memory adapter registry: the declared name must be registered (the
 // default "rhizoma" to the Rhizoma CLI transport, any other registered
-// backend by declaration alone — S2); an unregistered name fails naming it
-// with the declared adapter list (S4), never a silent default substitution.
+// backend by declaration alone); an unregistered name fails naming it with
+// the declared adapter list, never a silent default substitution.
 func resolveMemory(declared string) (memory.Adapter, error) {
 	reg := memory.Default()
 	if _, ok := reg.Get(declared); !ok {
@@ -263,7 +260,7 @@ func resolveMemory(declared string) (memory.Adapter, error) {
 
 // resolveSeam resolves one role's declared adapter name to its seam: the
 // declared name must be the role's declared adapter; an unknown name fails
-// naming it (S4).
+// naming it.
 func resolveSeam(role Role, declared string) (Seam, error) {
 	name, backend := declaredRole(role)
 	if declared != name {

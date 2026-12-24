@@ -51,7 +51,7 @@ func fakeRhizOnPath(t *testing.T, searchDoc string) string {
 }
 
 // staticMemoryAdapter is a deterministic stand-in backend for the
-// plug-in-by-declaration tests (S2): it speaks only the memory.Adapter
+// plug-in-by-declaration tests: it speaks only the memory.Adapter
 // interface, proving a declared non-default backend resolves and runs.
 type staticMemoryAdapter struct {
 	name string
@@ -68,11 +68,10 @@ func (a *staticMemoryAdapter) Context(_ context.Context, _ string, _ int) (strin
 	return a.doc, nil
 }
 
-// TestDefaultAdapterSetDeclaresJaiOrgFamily pins S1 (feature
-// pip-adapter-set): PIP's default wiring declares the three
-// jai_org family adapters — the inference adapter over jai_inference, the
-// memory adapter over Rhizoma, and the trust/provenance adapter over
-// jai_istari.
+// TestDefaultAdapterSetDeclaresJaiOrgFamily pins the default declared set:
+// PIP's default wiring declares the three jai_org family adapters — the
+// inference adapter over jai_inference, the memory adapter over Rhizoma,
+// and the trust/provenance adapter over jai_istari.
 func TestDefaultAdapterSetDeclaresJaiOrgFamily(t *testing.T) {
 	set := DefaultAdapterSet()
 	if set.Inference != DefaultName {
@@ -89,13 +88,14 @@ func TestDefaultAdapterSetDeclaresJaiOrgFamily(t *testing.T) {
 	}
 }
 
-// TestDeclaredAdapterSetPrecedence pins S2: every adapter is replaceable by
-// declaration alone — a declared name, never a code change in the agent
-// loop. The inference role keeps the existing declaration precedence (the
-// -provider flag wins over env PIP_PROVIDER, which wins over the default);
-// the memory and trust roles are declared by env name over the jai_org
-// defaults. An empty env value is not a declaration (it falls through to
-// the default, the same as env PIP_PROVIDER).
+// TestDeclaredAdapterSetPrecedence pins the declaration precedence: every
+// adapter is replaceable by declaration alone — a declared name, never a
+// code change in the agent loop. The inference role keeps the existing
+// declaration precedence (the -provider flag wins over env PIP_PROVIDER,
+// which wins over the default); the memory and trust roles are declared by
+// env name over the jai_org defaults. An empty env value is not a
+// declaration (it falls through to the default, the same as env
+// PIP_PROVIDER).
 func TestDeclaredAdapterSetPrecedence(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -174,12 +174,12 @@ func TestDeclaredAdapterSetPrecedence(t *testing.T) {
 	}
 }
 
-// TestResolveSetDeclaresReplaceableInference pins S2 at the resolution
-// seam: the resolved set's inference adapter fills the loop's interface —
-// swapping the declared name swaps the agent.Provider, with no change to
-// the loop, which keeps speaking only its interfaces. The memory role
-// resolves to its declared adapter (the real Rhizoma transport since
-// roadmap PIP-11); the trust role resolves to its declared seam.
+// TestResolveSetDeclaresReplaceableInference pins the replaceable-inference
+// rule at the resolution seam: the resolved set's inference adapter fills
+// the loop's interface — swapping the declared name swaps the
+// agent.Provider, with no change to the loop, which keeps speaking only its
+// interfaces. The memory role resolves to its declared adapter (the real
+// Rhizoma transport); the trust role resolves to its declared seam.
 func TestResolveSetDeclaresReplaceableInference(t *testing.T) {
 	reg := Default()
 	resolved, err := reg.ResolveSet(AdapterSet{
@@ -210,12 +210,12 @@ func TestResolveSetDeclaresReplaceableInference(t *testing.T) {
 	}
 }
 
-// TestResolvedMemoryIsTheRealTransport pins S5's replacement at the
-// resolution seam: the memory role's honest PIP-12 UnavailableBackendError
+// TestResolvedMemoryIsTheRealTransport pins the seam replacement at the
+// resolution seam: the memory role's honest seam UnavailableBackendError
 // is replaced by the real transport for the default backend — the resolved
 // memory adapter is the Rhizoma CLI transport, and with `rhiz` unavailable
-// its call fails honestly naming the backend and the missing binary (S3/S4,
-// the exit-2 contract), returning no answer — never a fake success, never a
+// its call fails honestly naming the backend and the missing binary (the
+// exit-2 contract), returning no answer — never a fake success, never a
 // partial or invented answer.
 func TestResolvedMemoryIsTheRealTransport(t *testing.T) {
 	t.Run("with rhiz available the transport runs", func(t *testing.T) {
@@ -253,12 +253,13 @@ func TestResolvedMemoryIsTheRealTransport(t *testing.T) {
 	})
 }
 
-// TestResolveSetDeclaredNonDefaultBackendResolves pins S2 at the resolution
-// seam, unlike the PIP-12 placeholder: a declared non-default backend
-// actually resolves and runs. A different backend plugs in by declaration
-// alone — it registers under its own declared name, the role is declared by
-// env PIP_MEMORY_ADAPTER, and the loop and the core keep speaking only the
-// memory.Adapter interface (no change to either).
+// TestResolveSetDeclaredNonDefaultBackendResolves pins the non-default
+// backend resolution at the resolution seam, unlike the seam-only
+// placeholder: a declared non-default backend actually resolves and runs.
+// A different backend plugs in by declaration alone — it registers under
+// its own declared name, the role is declared by env PIP_MEMORY_ADAPTER,
+// and the loop and the core keep speaking only the memory.Adapter interface
+// (no change to either).
 func TestResolveSetDeclaredNonDefaultBackendResolves(t *testing.T) {
 	const declared = "pip-test-memory-backend"
 	reg := memory.Default()
@@ -293,11 +294,11 @@ func TestResolveSetDeclaredNonDefaultBackendResolves(t *testing.T) {
 	}
 }
 
-// TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend pins S3: a declared
-// adapter whose backend is unavailable fails naming the adapter and the
-// missing backend — never a silent fallback to another adapter, never a
-// fake success. The memory role's seam failure was replaced by the real
-// transport with roadmap PIP-11 (see
+// TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend pins the honest
+// seam failure: a declared adapter whose backend is unavailable fails
+// naming the adapter and the missing backend — never a silent fallback to
+// another adapter, never a fake success. The memory role's seam failure
+// was replaced by the real transport (see
 // TestResolvedMemoryIsTheRealTransport); the trust seam is still declared
 // only, so its Use fails honestly.
 func TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend(t *testing.T) {
@@ -335,11 +336,12 @@ func TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend(t *testing.T) {
 	}
 }
 
-// TestResolveSetUnknownAdapterFailsNamingIt pins S4: a declaration naming
-// an unknown adapter fails naming the unknown name — never a silent
-// default substitution. The memory and trust roles fail with the declared
-// adapter list; the inference role keeps the existing registry contract
-// (the error names the missing connector and lists the registered ones).
+// TestResolveSetUnknownAdapterFailsNamingIt pins the unknown-adapter
+// contract: a declaration naming an unknown adapter fails naming the
+// unknown name — never a silent default substitution. The memory and trust
+// roles fail with the declared adapter list; the inference role keeps the
+// existing registry contract (the error names the missing connector and
+// lists the registered ones).
 func TestResolveSetUnknownAdapterFailsNamingIt(t *testing.T) {
 	reg := Default()
 	t.Run("unknown memory adapter", func(t *testing.T) {

@@ -1,4 +1,4 @@
-// Unit test for the pure visual-contract module (PIP-06 T1, S2).
+// Unit test for the pure visual-contract module.
 // Asserts the contract constants only — no three.js, no DOM.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

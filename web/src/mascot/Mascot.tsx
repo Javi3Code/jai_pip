@@ -99,29 +99,28 @@ const glowMaterialProps = {
 /**
  * Warning accent for the mascot `error` state (design/pip-mascot.md, state
  * table): the cyan accents — eye glow, visor rim, mic bar, HUD dot — shift
- * to a warning amber/red. The contract palette lives in ./contract.ts (PIP-06,
- * untouched), so the warning colour is local to the error rendering.
+ * to a warning amber/red. The contract palette lives in ./contract.ts
+ * (untouched), so the warning colour is local to the error rendering.
  */
 const WARNING_AMBER = '#ffb020';
 
 export interface MascotProps {
   /**
    * Called when an eye pill is pressed (a click, not a drag) — the prompt
-   * shell opens/closes (PIP-07 T1, S1). Optional so the rest pose keeps
-   * working without it.
+   * shell opens/closes. Optional so the rest pose keeps working without it.
    */
   onEyePress?: () => void;
-  /** When true the mouth opens wide for the prompt shell (S2). */
+  /** When true the mouth opens wide for the prompt shell. */
   mouthOpen?: boolean;
   /**
-   * When true the mascot is in the `error` state (PIP-08 T1, S4): the cyan
+   * When true the mascot is in the `error` state: the cyan
    * accents shift to warning amber and a warning glyph appears in the visor.
    * Recovery is an interaction with the mascot (visor press / pill press),
    * not a control on the error state itself.
    */
   error?: boolean;
   /**
-   * Drives the `speaking` state (PIP-09 T1, S2): while present the mouth
+   * Drives the `speaking` state: while present the mouth
    * animates open/closed with the speech rhythm (a deterministic oscillation
    * driven by the audio duration, not a baked constant) and the eyes relax.
    * Additive like `error` — the rest pose and physics are untouched.
@@ -179,10 +178,10 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
   const eyeRightPos = onSphere(EYE_SHELL, EYE_THETA, Math.PI / 2 + EYE_PHI_OFFSET);
   const mouthPos = onSphere(1.03, 1.78, Math.PI / 2);
 
-  // Error state: cyan accents shift to warning amber (S4).
+  // Error state: cyan accents shift to warning amber.
   const accent = error ? WARNING_AMBER : PALETTE.cyanGlow;
 
-  // --- Physics wiring (PIP-06 T2): the pure simulation in ./physics.ts is
+  // --- Physics wiring: the pure simulation in ./physics.ts is
   // stepped every frame and its state applied to the scene here. ---
   const simRef = useRef<PhysicsState>(
     createPhysicsState((Math.random() * 0x7fffffff) | 0),
@@ -211,7 +210,7 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
     }
 
     // Blink: squash the eye pills vertically while a blink is in progress.
-    // While speaking the eyes relax (partially closed, S2 state table).
+    // While speaking the eyes relax (partially closed, state table).
     const blink = s.blinking
       ? Math.max(
           0.05,
@@ -224,8 +223,8 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
     }
 
     // Mouth: ease wide open while the prompt shell is up, back to the smile
-    // at rest (PIP-07, S2: the shell is the mouth opening wide). While
-    // speaking, the speech rhythm drives the mouth instead (PIP-09, S2).
+    // at rest (the shell is the mouth opening wide). While speaking, the
+    // speech rhythm drives the mouth instead.
     const mouth = mouthRef.current;
     if (mouth) {
       let target = mouthOpen ? 2.6 : 1;
@@ -261,7 +260,7 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
   const endDrag = (e?: ThreeEvent<PointerEvent>) => {
     dragRef.current.active = false;
     // A pointerup that barely moved after starting on an eye is a press on
-    // that eye, not a drag (PIP-07, S1). Anything else leaves drag alone.
+    // that eye, not a drag. Anything else leaves drag alone.
     const press = eyePressRef.current;
     eyePressRef.current = null;
     if (press && e && onEyePress) {

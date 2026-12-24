@@ -1,5 +1,5 @@
 /**
- * The rack's extensible slot contract (PIP-10 T1, S1/S2/S3 — frozen API).
+ * The rack's extensible slot contract (frozen API).
  *
  * A gadget is anything that mounts on a slot and presses as one element
  * (design/pip-mascot.md, "Extensible slots"). This module is the slot

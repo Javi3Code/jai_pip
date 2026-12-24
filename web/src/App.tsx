@@ -19,30 +19,30 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
 /**
  * The whole UI is the ball and its gadgets: a full-viewport canvas with the
  * rest-pose mascot on its dark stage. No chrome of any kind. The prompt bar
- * is part of the mascot's surface (the shell, PIP-07 S2/S4): pressing an eye
- * opens the mouth wide and the glassy bar takes the text; it submits to the
+ * is part of the mascot's surface (the shell): pressing an eye opens the
+ * mouth wide and the glassy bar takes the text; it submits to the
  * same-origin `POST /api/prompt` and renders the honest result.
  *
- * The rack (PIP-10 T1, S1/S2/S3) is the slot contract behind the pills: the
- * surface renders exactly the gadgets registered in ./rack/ (STT, TTS and the
- * copy gadget in ./gadgets/copy.ts) through `useSyncExternalStore`, so future
- * gadgets mount without core changes. A failing gadget action reports
- * honestly in the shell (`gadgetError`, S4) — never a fake success.
+ * The rack is the slot contract behind the pills: the surface renders exactly
+ * the gadgets registered in ./rack/ (STT, TTS and the copy gadget in
+ * ./gadgets/copy.ts) through `useSyncExternalStore`, so future gadgets mount
+ * without core changes. A failing gadget action reports honestly in the shell
+ * (`gadgetError`) — never a fake success.
  *
- * The STT gadget (PIP-08 T1, S1/S2/S4) is the HUD callout pill at the upper
- * right — the only STT affordance on the surface. Press starts a capture
- * (listening), press again stops it (capturing → delivering); the wav is
- * POSTed to same-origin `POST /api/stt` and the transcript lands in the
- * prompt shell draft. Any failure lands the mascot in `error` with a message
- * naming the failing component — never fake text, never a silent fallback.
+ * The STT gadget is the HUD callout pill at the upper right — the only STT
+ * affordance on the surface. Press starts a capture (listening), press again
+ * stops it (capturing → delivering); the wav is POSTed to same-origin
+ * `POST /api/stt` and the transcript lands in the prompt shell draft. Any
+ * failure lands the mascot in `error` with a message naming the failing
+ * component — never fake text, never a silent fallback.
  *
- * The TTS gadget (PIP-09 T1, S1/S2/S4) is the matching pill at the upper
- * left: pressing it switches speak mode. When on, a prompt response is
- * POSTed to same-origin `POST /api/tts` and the returned wav plays while the
- * `speaking` state drives the mascot (mouth rhythm, relaxed eyes, lit
- * indicator, spoken text in the bar). A failed synthesis is reported
- * honestly in the shell while the response still renders silently — speech
- * is additive, never a gate on the text.
+ * The TTS gadget is the matching pill at the upper left: pressing it
+ * switches speak mode. When on, a prompt response is POSTed to same-origin
+ * `POST /api/tts` and the returned wav plays while the `speaking` state
+ * drives the mascot (mouth rhythm, relaxed eyes, lit indicator, spoken text
+ * in the bar). A failed synthesis is reported honestly in the shell while
+ * the response still renders silently — speech is additive, never a gate on
+ * the text.
  */
 export default function App() {
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
@@ -55,23 +55,23 @@ export default function App() {
   // In-flight delivery guard (R3-001): a result resolving after the shell
   // was closed (or after a new capture started) is ignored, never a reopen.
   const deliveryRef = useRef(createDeliveryGuard());
-  // TTS mode + speaking state (PIP-09 T1): the pure machine in ./tts/.
+  // TTS mode + speaking state: the pure machine in ./tts/.
   const [tts, dispatchTts] = useReducer(speakingReducer, initialSpeakingState);
   const ttsRef = useRef(tts);
   ttsRef.current = tts;
   // Live-utterance guard (R4-001): a new utterance or a toggle off stops all
   // live handles; an orphan can never touch the current one.
   const guardRef = useRef(createUtteranceGuard());
-  // The rack (PIP-10 T1, S1/S3): the surface renders exactly the registered
+  // The rack: the surface renders exactly the registered
   // gadgets. The registry caches its snapshot, so useSyncExternalStore
   // re-renders only on register/unregister.
   const gadgets = useSyncExternalStore(subscribe, listGadgets);
 
   /**
-   * Speak a response (PIP-09 T1, S1/S4): POST the text to /api/tts, play the
-   * wav and drive the `speaking` state for the audio duration. Any failure
-   * lands the honest error in the shell while the response keeps rendering
-   * silently — never a fake success, never a gate on the text.
+   * Speak a response: POST the text to /api/tts, play the wav and drive the
+   * `speaking` state for the audio duration. Any failure lands the honest
+   * error in the shell while the response keeps rendering silently — never a
+   * fake success, never a gate on the text.
    */
   const speak = useCallback(async (text: string) => {
     // A new utterance stops ALL live handles and invalidates the previous
@@ -125,7 +125,7 @@ export default function App() {
           ? { type: 'submitSuccess', response: result.response, exitCode: result.exitCode }
           : { type: 'submitFailure', error: result.error, exitCode: result.exitCode },
       );
-      // Speak mode on: the response is spoken after it renders (S1). An
+      // Speak mode on: the response is spoken after it renders. An
       // empty response has nothing to say and stays silent.
       if (result.ok && ttsRef.current.mode === 'on' && result.response.trim().length > 0) {
         void speak(result.response);
@@ -133,7 +133,7 @@ export default function App() {
     });
   }, [speak]);
 
-  /** Honest failure: mascot `error` + the shell carries the message (S4). */
+  /** Honest failure: mascot `error` + the shell carries the message. */
   const failCapture = useCallback(
     (component: 'mic' | 'stt', message: string, exitCode = 2) => {
       dispatchCapture({ type: 'failure', component, message });
@@ -145,7 +145,7 @@ export default function App() {
   const handleSttPress = useCallback(() => {
     const s = captureRef.current;
 
-    // Pressing the pill again from `error` returns to rest (S4).
+    // Pressing the pill again from `error` returns to rest.
     if (s.status === 'error') {
       deliveryRef.current.invalidate();
       dispatchCapture({ type: 'reset' });
@@ -207,7 +207,7 @@ export default function App() {
     }
   }, [failCapture]);
 
-  /** Closing the shell returns to rest (S4): cancel any live capture. */
+  /** Closing the shell returns to rest: cancel any live capture. */
   const handleClose = useCallback(() => {
     // Invalidate any in-flight STT delivery so a late result cannot re-open
     // the shell the user just closed (R3-001).
@@ -221,7 +221,7 @@ export default function App() {
   }, []);
 
   /**
-   * TTS gadget press (PIP-09 T1, S1/S2): switch speak mode. Toggling off
+   * TTS gadget press: switch speak mode. Toggling off
    * while speaking stops the playback and returns the mascot to rest; the
    * next response renders silently.
    */
@@ -232,8 +232,8 @@ export default function App() {
   }, []);
 
   /**
-   * A rack press (PIP-10 T1, S3): dispatch through the slot registry. A
-   * gadget that throws reports honestly in the shell (S4) — never silently.
+   * A rack press: dispatch through the slot registry. A gadget that throws
+   * reports honestly in the shell — never silently.
    */
   const handleGadgetPress = useCallback((id: string) => {
     void pressGadget(id).catch((err: unknown) => {
@@ -242,7 +242,7 @@ export default function App() {
     });
   }, []);
 
-  // Mount the gadgets through the slot contract (PIP-10 T1, S3): STT, TTS and
+  // Mount the gadgets through the slot contract: STT, TTS and
   // the copy gadget register on free slots; the cleanup unregisters them, so
   // a remount (StrictMode) re-registers cleanly.
   useEffect(() => {
@@ -300,11 +300,11 @@ export default function App() {
         />
       </Canvas>
 
-      {/* The rack (PIP-10 T1, S1/S2/S3): one pill per registered gadget,
-          rendered from the slot registry — the surface is the mascot and its
-          gadgets only, no panel, no legend, no chrome (S2). STT keeps its
-          upper-right callout, TTS its upper-left pill; the copy gadget joins
-          the same row at the upper middle. */}
+      {/* The rack: one pill per registered gadget, rendered from the slot
+          registry — the surface is the mascot and its gadgets only, no
+          panel, no legend, no chrome. STT keeps its upper-right callout, TTS
+          its upper-left pill; the copy gadget joins the same row at the
+          upper middle. */}
       {gadgets.map((gadget) => {
         if (gadget.id === 'stt') {
           return (
@@ -325,7 +325,7 @@ export default function App() {
                   vectorEffect="non-scaling-stroke"
                 />
               </svg>
-              {/* STT HUD callout pill (PIP-08, design/pip-mascot.md): floating
+              {/* STT HUD callout pill (design/pip-mascot.md): floating
                   glassy dark rounded pill with a light blue border at the
                   upper right — 5-bar cyan waveform icon, "STT" label, cyan
                   status dot. It is the only STT affordance on the surface. */}

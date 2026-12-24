@@ -1,11 +1,11 @@
 /**
- * Thin same-origin client for `POST /api/tts` (PIP-09 T1, frozen API
+ * Thin same-origin client for `POST /api/tts` (frozen API
  * contract). JSON body `{"text": "<string>"}`; on success HTTP 200 with
  * `Content-Type: audio/wav` and the wav bytes as the body, on failure
  * `{"ok": false, "error": "...", "exitCode": n}`. This helper normalises
  * both shapes and never fabricates a success — anything that is not a
  * well-formed 200 audio body becomes an honest failure naming the `tts`
- * component (S4). The fetch implementation is injectable for tests; the
+ * component. The fetch implementation is injectable for tests; the
  * audio device is never touched here (see ./player.ts).
  */
 
@@ -90,7 +90,7 @@ export async function requestSpeech(
     };
   }
 
-  // An empty body is never a fake success (S4).
+  // An empty body is never a fake success.
   if (wav.byteLength === 0) {
     return {
       ok: false,

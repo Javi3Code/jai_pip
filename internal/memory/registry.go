@@ -6,20 +6,20 @@ import (
 	"strings"
 )
 
-// DefaultAdapterName is the declared default memory adapter name (S5, the
-// PIP-12 declaration surface): it stays "rhizoma". The declaration surface —
+// DefaultAdapterName is the declared default memory adapter name (the
+// declaration surface): it stays "rhizoma". The declaration surface —
 // the role, the declared name and env PIP_MEMORY_ADAPTER — lives in the
 // provider package; this is the transport side's single source of truth for
 // the default name.
 const DefaultAdapterName = "rhizoma"
 
-// BackendRhizoma is the backend the default adapter speaks over (S1): the
+// BackendRhizoma is the backend the default adapter speaks over: the
 // error messages name the backend, never just the adapter.
 const BackendRhizoma = "Rhizoma"
 
 // Connector is a registered memory adapter: a declared name plus the
 // transport that speaks it. A different backend plugs in by declaration
-// alone (S2): it registers under its own declared name here, and the
+// alone: it registers under its own declared name here, and the
 // declaration (env PIP_MEMORY_ADAPTER) names it — no change to the agent
 // loop or the core, which keep speaking only the Adapter interface.
 type Connector struct {

@@ -64,8 +64,8 @@ func TestRunLoopFailureOnMissingRepo(t *testing.T) {
 	}
 }
 
-// TestRunDeterministicStdout pins the S1 exit criterion at the CLI level:
-// same input must produce byte-identical stdout.
+// TestRunDeterministicStdout pins the CLI-level determinism contract: same
+// input must produce byte-identical stdout.
 func TestRunDeterministicStdout(t *testing.T) {
 	var out1, err1 bytes.Buffer
 	code1 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out1, &err1)
@@ -82,7 +82,7 @@ func TestRunDeterministicStdout(t *testing.T) {
 	}
 }
 
-// ---- faust wiring (T2, S3) ----------------------------------------------------
+// ---- faust wiring -----------------------------------------------------------
 
 // fakeFaust prepares the shared fake jai_faust harness (fausttest) with
 // the fixture contract's default responses and returns the fake binary
@@ -152,7 +152,7 @@ func fakeOmlxClientOnPath(t *testing.T, chatOut string, chatExit int, chatErr st
 	}
 }
 
-// TestRunDefaultConnectorMissingOmlxClient pins the S3 honesty rule: with
+// TestRunDefaultConnectorMissingOmlxClient pins the honesty rule: with
 // nothing declared, the default connector name jai_inference resolves to
 // the jai-inference omlx-client transport; when omlx-client is missing the
 // run fails with exit 2 naming the missing transport. Never a silent
@@ -305,7 +305,7 @@ func TestRunInvalidResolverValue(t *testing.T) {
 	}
 }
 
-// ---- config flow subcommand (feature pip-config-flow T1, S1-S4) -------------
+// ---- config flow subcommand -------------------------------------------------
 
 // TestRunConfigSubcommandSuccess pins the CLI happy path: `pip config -repo
 // <path>` on a Go fixture repo without a manifest proposes a manifest, the
@@ -366,10 +366,10 @@ func TestRunConfigSubcommandUsageErrors(t *testing.T) {
 	}
 }
 
-// ---- declared provider connector (T3, S2) -----------------------------------
+// ---- declared provider connector --------------------------------------------
 
-// TestRunDeclaredConnectorSwapChangesProvider proves the S2 exit criterion
-// at the CLI level: declaring connector A vs connector B changes the
+// TestRunDeclaredConnectorSwapChangesProvider proves the connector-swap exit
+// criterion at the CLI level: declaring connector A vs connector B changes the
 // provider in the report with NO code change in the loop — the same loop
 // code runs both times; only the declared connector differs.
 func TestRunDeclaredConnectorSwapChangesProvider(t *testing.T) {
@@ -403,7 +403,7 @@ func TestRunDeclaredConnectorSwapChangesProvider(t *testing.T) {
 // behavior of the default declared run: with nothing declared, the default
 // connector name jai_inference resolves to the jai-inference omlx-client
 // transport, so the default run completes through the fake omlx-client and
-// the report names the provider (feature pip-jai-inference).
+// the report names the provider.
 func TestRunDefaultConnectorUsesJaiInferenceTransport(t *testing.T) {
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
 	t.Setenv("PIP_PROVIDER", "")
@@ -535,18 +535,19 @@ func TestRunEnvDeclaredUnknownConnectorIsUsageError(t *testing.T) {
 	}
 }
 
-// ---- declared adapter set (roadmap PIP-12, feature pip-adapter-set) --------
+// ---- declared adapter set ---------------------------------------------------
 //
 // The CLI declares the full adapter set at startup: the inference role
 // keeps the -provider/PIP_PROVIDER declaration, and the memory and trust
 // roles are declared by env PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER over
 // the jai_org defaults. An unknown declared adapter name is a usage error
-// naming that name (S4); valid declarations leave the loop run intact
-// (S2 — the loop keeps speaking only its interfaces).
+// naming that name; valid declarations leave the loop run intact — the loop
+// keeps speaking only its interfaces.
 
-// TestRunUnknownDeclaredMemoryAdapterIsUsageError pins S4 at the CLI level:
-// an env-declared unknown memory adapter is a usage error (exit 1) naming
-// the unknown name — never a silent default substitution, never ignored.
+// TestRunUnknownDeclaredMemoryAdapterIsUsageError pins the unknown-adapter
+// usage error at the CLI level: an env-declared unknown memory adapter is a
+// usage error (exit 1) naming the unknown name — never a silent default
+// substitution, never ignored.
 func TestRunUnknownDeclaredMemoryAdapterIsUsageError(t *testing.T) {
 	t.Setenv("PIP_PROVIDER", "")
 	t.Setenv("PIP_MEMORY_ADAPTER", "bogus-memory")
@@ -583,10 +584,11 @@ func TestRunUnknownDeclaredTrustAdapterIsUsageError(t *testing.T) {
 	}
 }
 
-// TestRunDeclaredAdapterSetDoesNotChangeTheLoop pins S2 at the CLI level:
-// declaring the default memory/trust adapters leaves the loop run intact —
-// the declared seams are not consumed by the loop, the run still completes
-// through the declared inference adapter, and the report is unchanged.
+// TestRunDeclaredAdapterSetDoesNotChangeTheLoop pins the unchanged-loop rule
+// at the CLI level: declaring the default memory/trust adapters leaves the
+// loop run intact — the declared seams are not consumed by the loop, the run
+// still completes through the declared inference adapter, and the report is
+// unchanged.
 func TestRunDeclaredAdapterSetDoesNotChangeTheLoop(t *testing.T) {
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
 	t.Setenv("PIP_PROVIDER", "")
@@ -606,7 +608,7 @@ func TestRunDeclaredAdapterSetDoesNotChangeTheLoop(t *testing.T) {
 }
 
 // staticTestMemoryAdapter is a deterministic stand-in memory backend for
-// the CLI-level plug-in test (S2): it speaks only the memory.Adapter
+// the CLI-level plug-in test: it speaks only the memory.Adapter
 // interface, never a backend-specific type.
 type staticTestMemoryAdapter struct{ doc string }
 
@@ -620,14 +622,15 @@ func (a *staticTestMemoryAdapter) Context(_ context.Context, _ string, _ int) (s
 	return a.doc, nil
 }
 
-// TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone pins S2 at the CLI
-// level, unlike the PIP-12 placeholder: a different memory backend plugs in
-// by declaration alone — it registers under its own declared name and env
-// PIP_MEMORY_ADAPTER declares it — and the loop run stays intact: the loop
-// keeps speaking only its interfaces (no change to the agent loop), the run
-// completes through the declared inference adapter, and the report is
-// unchanged. Unlike the PIP-12 placeholder, the declared non-default
-// backend actually resolves (no exit-1 unknown-adapter failure).
+// TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone pins the
+// plug-in-by-declaration rule at the CLI level, unlike the seam-only
+// placeholder: a different memory backend plugs in by declaration alone —
+// it registers under its own declared name and env PIP_MEMORY_ADAPTER
+// declares it — and the loop run stays intact: the loop keeps speaking only
+// its interfaces (no change to the agent loop), the run completes through
+// the declared inference adapter, and the report is unchanged. Unlike the
+// seam-only placeholder, the declared non-default backend actually resolves
+// (no exit-1 unknown-adapter failure).
 func TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone(t *testing.T) {
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
 	const declared = "cli-test-memory"
@@ -655,7 +658,7 @@ func TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone(t *testing.T) {
 	}
 }
 
-// TestRunNeverInvokesTheMemoryBackend pins the PIP-11 honesty boundary at
+// TestRunNeverInvokesTheMemoryBackend pins the honesty boundary at
 // the CLI level (the verifier's durable regression pin): the memory role is
 // declared and its transport — the Rhizoma adapter over the public `rhiz`
 // CLI — resolves, but a loop run never invokes it: the loop must keep
@@ -708,7 +711,7 @@ func TestRunServeUnknownDeclaredMemoryAdapterIsUsageError(t *testing.T) {
 	}
 }
 
-// ---- serve subcommand (PIP-07 T2, S1+S3) ------------------------------------
+// ---- serve subcommand -------------------------------------------------------
 //
 // The serve handler's behavior is pinned at the HTTP level in
 // internal/serve; these CLI tests pin the subcommand's wiring surface:
@@ -784,11 +787,11 @@ func TestRunServeRejectsPositionalArgs(t *testing.T) {
 	}
 }
 
-// TestRunDeclaredCwdEscapingRepoFailsClosed pins S2 at the CLI level: a
-// declared command whose cwd escapes the repo root — relative ("../…") or
-// absolute outside — fails the loop with exit 2 and the named boundary
-// error (naming the repo root and the offending cwd), and the command never
-// executes (no marker anywhere the command could have landed).
+// TestRunDeclaredCwdEscapingRepoFailsClosed pins the fail-closed cwd boundary
+// at the CLI level: a declared command whose cwd escapes the repo root —
+// relative ("../…") or absolute outside — fails the loop with exit 2 and the
+// named boundary error (naming the repo root and the offending cwd), and the
+// command never executes (no marker anywhere the command could have landed).
 func TestRunDeclaredCwdEscapingRepoFailsClosed(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")

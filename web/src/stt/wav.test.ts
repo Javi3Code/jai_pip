@@ -1,4 +1,4 @@
-// Unit tests for the pure wav encoder (PIP-08 T1, S1/S3 contract).
+// Unit tests for the pure wav encoder.
 // The browser must emit 16 kHz mono 16-bit PCM wav itself (the host has no
 // ffmpeg/sox), so encodeWav is pure: no DOM, no fetch, synthetic samples only.
 import { test } from 'node:test';

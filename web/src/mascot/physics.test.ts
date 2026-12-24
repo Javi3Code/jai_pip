@@ -1,4 +1,4 @@
-// Unit tests for the pure physics module (PIP-06 T2, S1/S2).
+// Unit tests for the pure physics module.
 // Asserts the contract behaviours only — no three.js, no DOM:
 // damped settle, breathing loop, randomized blink cadence, drag impulse.
 import { test } from 'node:test';

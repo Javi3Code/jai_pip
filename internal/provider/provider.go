@@ -1,6 +1,6 @@
-// Package provider implements PIP's declared provider connector seam
-// (T3, spec S2 / roadmap PIP-02): a registry of declared connectors and
-// the declaration resolution that picks the active one.
+// Package provider implements PIP's declared provider connector seam: a
+// registry of declared connectors and the declaration resolution that
+// picks the active one.
 //
 // The connector is declared, the provider is not baked in: the loop keeps
 // speaking only the agent.Provider interface, and the adapter here maps a
@@ -115,7 +115,7 @@ func (r *Registry) Resolve(name string) (agent.Provider, error) {
 // honestly at call time (exit 2), never a fake success.
 func Default() *Registry {
 	r := NewRegistry()
-	// The deterministic stub stays a declared connector (T1).
+	// The deterministic stub stays a declared connector.
 	mustRegister(r, Connector{
 		Name: "stub",
 		New:  func() agent.Provider { return agent.StubProvider{} },
@@ -125,16 +125,15 @@ func Default() *Registry {
 		Name: "echo",
 		New:  func() agent.Provider { return EchoProvider{} },
 	})
-	// The T2 command provider, now a declared connector: the faust
+	// The command provider, now a declared connector: the faust
 	// wiring declares it with -provider commands.
 	mustRegister(r, Connector{
 		Name: "commands",
 		New:  func() agent.Provider { return agent.CommandProvider{} },
 	})
-	// The default declared connector: the jai-inference transport adapter
-	// (feature pip-jai-inference). It speaks
-	// `omlx-client chat --envelope`; an unavailable omlx-client fails the
-	// run honestly, never a fake success.
+	// The default declared connector: the jai-inference transport adapter.
+	// It speaks `omlx-client chat --envelope`; an unavailable omlx-client
+	// fails the run honestly, never a fake success.
 	mustRegister(r, Connector{
 		Name: DefaultName,
 		New:  func() agent.Provider { return &JaiInferenceProvider{} },

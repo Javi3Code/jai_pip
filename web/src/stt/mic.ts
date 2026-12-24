@@ -1,11 +1,11 @@
 /**
- * Thin mic-capture adapter (PIP-08 T1).
+ * Thin mic-capture adapter.
  *
  * The ONLY place the STT gadget touches the DOM media APIs: getUserMedia +
  * AudioContext, collecting Float32 chunks until the capture is stopped. The
  * pure parts (wav encoding, capture lifecycle) live in ./wav.ts and
  * ./capture.ts and are unit-tested; this adapter is wiring and is exercised
- * end-to-end by the T3 e2e with fake media devices, not by unit tests.
+ * end-to-end by e2e tests with fake media devices, not by unit tests.
  */
 
 /** A live mic capture session. */
@@ -19,7 +19,7 @@ export interface MicSession {
 /**
  * Open the microphone and start collecting samples. Rejects when the mic is
  * denied or unavailable — the caller turns that into an honest `mic` failure
- * (S4: never a silent fallback).
+ * (never a silent fallback).
  */
 export async function startMicCapture(): Promise<MicSession> {
   if (!navigator.mediaDevices?.getUserMedia) {

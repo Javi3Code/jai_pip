@@ -1,6 +1,6 @@
 package serve
 
-// Tests for the `pip serve` bridge (PIP-07 T2, S1+S3): the HTTP handler
+// Tests for the `pip serve` bridge: the HTTP handler
 // serves the built web/dist assets and POST /api/prompt, through which the
 // browser prompt shell reaches the existing mini loop. The tests drive the
 // handler with net/http/httptest, a stub provider and the shared fake jai_faust
@@ -74,7 +74,7 @@ func newTestHandler(t *testing.T, dist string) http.Handler {
 	return h
 }
 
-// TestPromptHappyPathStubWiring pins the S1/S3 happy path at the HTTP level:
+// TestPromptHappyPathStubWiring pins the happy path at the HTTP level:
 // a typed prompt reaches the mini loop (stub wiring) and the loop's report
 // comes back as {"ok": true, "response": ..., "exitCode": 0} with HTTP 200.
 func TestPromptHappyPathStubWiring(t *testing.T) {

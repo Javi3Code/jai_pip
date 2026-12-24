@@ -1,4 +1,4 @@
-// Unit tests for the pure rack slot registry (PIP-10 T1, S1/S3 frozen contract).
+// Unit tests for the pure rack slot registry (frozen contract).
 // Asserts the registry through its public API only — no DOM, no React.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,5 +1,5 @@
 /**
- * Pure TTS speaking-state machine (PIP-09 T1, S1/S2).
+ * Pure TTS speaking-state machine.
  *
  * Owns the two orthogonal axes of the speak mode — the TTS toggle (`mode`)
  * and the utterance lifecycle (`phase`) — with NO DOM, NO fetch and NO

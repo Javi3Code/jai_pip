@@ -1,12 +1,12 @@
 /**
- * Pure STT capture state machine (PIP-08 T1, S1/S4).
+ * Pure STT capture state machine.
  *
  * The gadget press lifecycle — idle → listening → capturing → delivering →
  * idle | error — with NO DOM, NO fetch and NO mic, so every transition is
  * testable in isolation. The thin adapters (./mic.ts, ./client.ts) and the
  * App wiring dispatch these actions; the scene renders from this state.
  *
- * Invariants (PIP-08 T1, S4):
+ * Invariants:
  * - A failure always lands in `error` with the failing component named —
  *   never a silent fallback, never fake text.
  * - Pressing the pill again from `error` returns to the exact rest state.
@@ -40,7 +40,7 @@ export const initialCaptureState: CaptureState = {
 };
 
 /**
- * In-flight delivery guard (PIP-08 T1, review R3-001): the App stamps a
+ * In-flight delivery guard (review R3-001): the App stamps a
  * token when a capture chain starts and compares it before dispatching
  * sttDelivered/sttFailed, so a result resolving after the shell was closed
  * (or after a new capture started) is ignored instead of re-opening the
@@ -103,7 +103,7 @@ export function captureReducer(state: CaptureState, action: CaptureAction): Capt
         case 'listening':
           return { status: 'capturing', error: null };
         case 'error':
-          // Pressing the pill again returns to rest (S4).
+          // Pressing the pill again returns to rest.
           return initialCaptureState;
         default:
           return state;

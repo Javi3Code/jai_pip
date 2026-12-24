@@ -1,5 +1,5 @@
 /**
- * Pure speech-rhythm helper (PIP-09 T1, S2): the mouth open factor (0..1)
+ * Pure speech-rhythm helper: the mouth open factor (0..1)
  * as a deterministic function of elapsed time and audio duration. No DOM,
  * no audio device — the scene samples this every frame while speaking.
  *

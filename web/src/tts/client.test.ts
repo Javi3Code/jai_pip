@@ -1,4 +1,4 @@
-// Unit test for the thin same-origin TTS client (PIP-09 T1, S4 honesty).
+// Unit test for the thin same-origin TTS client.
 // The fetch implementation is injected; the audio device is never touched.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

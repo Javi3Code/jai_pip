@@ -1,11 +1,10 @@
-// Package config is PIP's faust config expertise flow (roadmap PIP-04,
-// feature pip-config-flow): it inspects a repo
+// Package config is PIP's faust config expertise flow: it inspects a repo
 // through jai_faust's public surface (`validate`, `show --json`,
 // `plan --json`), proposes a deterministic jai_faust.yml skeleton
 // iteratively until it validates, and walks the owner through the grant
 // boundary propose-only.
 //
-// PIP never creates a grant (S4): for the capabilities the proposed
+// PIP never creates a grant: for the capabilities the proposed
 // manifest declares it runs `jai_faust grant --propose <cap-id> --requested-by
 // pip --context "pip config flow"`, prints the proposal path and the exact
 // owner command `jai_faust grant --allow <cap> --from-proposal`, and never
@@ -42,7 +41,7 @@ type Options struct {
 	// Repo is the target repo path (must be an existing directory).
 	Repo string
 	// Client is the jai_faust binary client (the flow consumes jai_faust
-	// strictly as a separate binary, S3).
+	// strictly as a separate binary).
 	Client *faust.Client
 	// Stdout receives the flow report.
 	Stdout io.Writer
@@ -95,7 +94,7 @@ func (e *ViolationError) Error() string {
 	return fmt.Sprintf("jai_faust validate: %s: %s", cause, strings.Join(parts, "; "))
 }
 
-// Run executes the config flow (S1-S4) against the repo in opts.Repo:
+// Run executes the config flow against the repo in opts.Repo:
 //
 //  1. Inspect: `validate`, `show --json` and `plan --json` through the
 //     client. A repo without a manifest makes validate exit 3 (not_found) —
@@ -108,7 +107,7 @@ func (e *ViolationError) Error() string {
 //     envelope's error violations are parsed and known patterns fixed in a
 //     bounded loop (MaxValidateIterations); unknown violations or budget
 //     exhaustion fail honestly.
-//  4. Grant propose (S4): for the capabilities the proposed manifest
+//  4. Grant propose: for the capabilities the proposed manifest
 //     declares, `grant --propose` records the request; the proposal path
 //     and the exact owner command are printed. PIP NEVER runs `grant
 //     --allow`.
@@ -140,7 +139,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{ManifestPath: manifestPath, Existing: true}, nil
 	}
 
-	// Propose path (S2): no manifest on disk. Exercise the read surface —
+	// Propose path: no manifest on disk. Exercise the read surface —
 	// through the real binary show/plan report not_found (exit 3), the
 	// propose path, not an error — then propose the deterministic skeleton.
 	if err := exerciseReadSurface(ctx, opts.Client, repo); err != nil {
@@ -151,14 +150,14 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{ManifestPath: manifestPath, WroteManifest: true}, err
 	}
 
-	// 3. Validate iteration (S1): bounded loop fixing known violations.
+	// 3. Validate iteration: bounded loop fixing known violations.
 	if err := iterateValidate(ctx, opts.Client, repo, manifestPath, doc, filepath.Base(repo)); err != nil {
 		return Result{ManifestPath: manifestPath, WroteManifest: true}, err
 	}
 	fmt.Fprintf(opts.Stdout, "pip config: repo %s\n", repo)
 	fmt.Fprintf(opts.Stdout, "pip config: manifest %s proposed and validates\n", manifestPath)
 
-	// 4. Grant propose (S4): propose-only; PIP never runs grant --allow.
+	// 4. Grant propose: propose-only; PIP never runs grant --allow.
 	caps := doc.DeclaredCapabilities()
 	if len(caps) == 0 {
 		fmt.Fprintf(opts.Stdout, "pip config: capabilities declared: none (commands are guard-gated, boundaries and budgets are declarative — never grant-gated)\n")
@@ -182,8 +181,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
-// inspectExisting inspects an existing manifest through the full surface
-// (S1): `validate` must pass — an invalid manifest fails honestly naming the
+// inspectExisting inspects an existing manifest through the full surface:
+// `validate` must pass — an invalid manifest fails honestly naming the
 // violations, and the owner's document is never rewritten — then `show` and
 // `plan` exercise the read surface.
 func inspectExisting(ctx context.Context, client *faust.Client, repo, manifestPath string) error {

@@ -8,7 +8,7 @@ import (
 )
 
 // echoConnector is the second deterministic declared connector used by the
-// tests (spec S2 / roadmap PIP-02).
+// tests.
 func echoConnector() Connector {
 	return Connector{
 		Name: "echo",
@@ -144,9 +144,9 @@ func TestRegistryNamesSorted(t *testing.T) {
 // TestDefaultRegistryDeclaresBuiltInConnectors pins the built-in declared
 // connectors: the deterministic stub, the echo connector, the command
 // provider and the default name jai_inference are all registered. The
-// default name resolves to the jai-inference omlx-client transport adapter
-// (feature pip-jai-inference); an unavailable omlx-client
-// fails the run honestly at call time, never a fake success.
+// default name resolves to the jai-inference omlx-client transport adapter;
+// an unavailable omlx-client fails the run honestly at call time, never a
+// fake success.
 func TestDefaultRegistryDeclaresBuiltInConnectors(t *testing.T) {
 	r := Default()
 	for _, name := range []string{"stub", "echo", "commands", DefaultName} {

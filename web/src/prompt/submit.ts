@@ -1,5 +1,5 @@
 /**
- * Network wiring for the prompt shell (PIP-07 T1, S3).
+ * Network wiring for the prompt shell.
  *
  * Thin same-origin client for `POST /api/prompt` with body
  * `{"prompt": "<text>"}`. The server answers
@@ -24,7 +24,7 @@ export interface PromptFailure {
 
 export type PromptResult = PromptSuccess | PromptFailure;
 
-/** Exit code the mini loop uses for loop/transport failures (S3). */
+/** Exit code the mini loop uses for loop/transport failures. */
 const TRANSPORT_EXIT_CODE = 2;
 
 function asNumber(value: unknown, fallback: number): number {

@@ -1,5 +1,5 @@
 /**
- * Pure WAV encoder (PIP-08 T1, S1/S3 contract).
+ * Pure WAV encoder.
  *
  * The host has no ffmpeg/sox, so the browser must emit the 16 kHz mono
  * 16-bit PCM wav itself. This module is PURE: no DOM, no fetch, no mic —

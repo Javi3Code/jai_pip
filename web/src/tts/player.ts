@@ -1,8 +1,8 @@
 /**
- * Thin wav playback adapter (PIP-09 T1). The only DOM-touching part of the
+ * Thin wav playback adapter. The only DOM-touching part of the
  * TTS module: an HTMLAudioElement over an object URL. Unit tests cover the
  * pure parts (./speaking.ts, ./rhythm.ts, ./client.ts), not the audio
- * device. Failures are honest (S4): an undecodable body or an unavailable
+ * device. Failures are honest: an undecodable body or an unavailable
  * duration throws an error naming the `tts` component — never a silent
  * fallback.
  */

@@ -1,11 +1,11 @@
 /**
- * The "copy last response" gadget (PIP-10 T1, S3/S4).
+ * The "copy last response" gadget.
  *
  * onPress copies the shell's last response to the clipboard. The pure part —
  * `copyLastResponse` — decides the honest outcome and is unit-tested; the DOM
  * clipboard adapter in App.tsx (`navigator.clipboard`) is thin and untested by
  * design. A clipboard that is unavailable or failing is an honest failure
- * naming the component (S4), never a fake success.
+ * naming the component, never a fake success.
  */
 import type { GadgetMount } from '../rack/registry.ts';
 
@@ -17,7 +17,7 @@ export interface Clipboard {
   writeText(text: string): Promise<void>;
 }
 
-/** The honest outcome of a copy attempt (S4): never a fake success. */
+/** The honest outcome of a copy attempt: never a fake success. */
 export type CopyOutcome = { ok: true } | { ok: false; error: string };
 
 /** The slot id the copy gadget mounts under. */
@@ -53,7 +53,7 @@ export async function copyLastResponse(
 export interface CopyGadgetOptions {
   /** The shell's last response, read at press time (null when there is none). */
   getLastResponse: () => string | null;
-  /** Honest failure channel (S4): the shell renders the message. */
+  /** Honest failure channel: the shell renders the message. */
   reportFailure: (error: string) => void;
   /** The clipboard adapter, read at press time (null when unavailable). */
   getClipboard: () => Clipboard | null;

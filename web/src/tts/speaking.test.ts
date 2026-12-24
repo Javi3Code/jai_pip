@@ -1,4 +1,4 @@
-// Unit test for the pure TTS speaking-state machine (PIP-09 T1, S1/S2).
+// Unit test for the pure TTS speaking-state machine.
 // Asserts state transitions only — no DOM, no fetch, no audio device.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,4 +1,4 @@
-// Unit test for the pure prompt-shell state module (PIP-07 T1, S1/S2/S4).
+// Unit test for the pure prompt-shell state module.
 // Asserts state transitions only — no DOM, no fetch, no three.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -164,7 +164,7 @@ test('sttDelivered opens the shell with the transcript as the draft', () => {
 
 test('an empty transcript still opens the shell with an empty draft', () => {
   // The bridge stays honest: an empty capture is a success; the shell decides
-  // what an empty capture means (PIP-08 API contract).
+  // what an empty capture means.
   const delivered = apply(initialShellState, { type: 'sttDelivered', text: '' });
   assert.equal(delivered.open, true);
   assert.equal(delivered.draft, '');

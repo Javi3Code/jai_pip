@@ -23,9 +23,9 @@ body {
   touch-action: none;
 }
 
-/* Prompt shell (PIP-07): the floating glassy bar is part of the mascot's
- * surface (design/pip-mascot.md, S2/S4) — translucent glass over the stage,
- * cyan glow accents from the contract palette, no page chrome. */
+/* Prompt shell: the floating glassy bar is part of the mascot's surface
+ * (design/pip-mascot.md) — translucent glass over the stage, cyan glow
+ * accents from the contract palette, no page chrome. */
 .prompt-shell {
   position: fixed;
   left: 50%;
@@ -127,11 +127,11 @@ body {
   color: #ffb9cd;
 }
 
-/* STT HUD callout pill (PIP-08 T1, design/pip-mascot.md): a floating glassy
- * dark rounded pill with a light blue border at the upper right — cyan 5-bar
+/* STT HUD callout pill (design/pip-mascot.md): a floating glassy dark
+ * rounded pill with a light blue border at the upper right — cyan 5-bar
  * waveform icon, "STT" label in light sans-serif, small cyan status dot —
  * joined to the right ear cup by a thin curved cyan leader line. It is the
- * STT affordance; no other chrome (S2 surface rule). */
+ * STT affordance; no other chrome (surface rule). */
 .stt-pill {
   position: fixed;
   top: 2rem;
@@ -244,7 +244,7 @@ body {
 }
 
 /* Error: the HUD dot (and the pill border) shift to warning amber — the
- * mascot's cyan accents do the same in the scene (S4). */
+ * mascot's cyan accents do the same in the scene. */
 .stt-pill-error {
   border-color: rgba(255, 176, 32, 0.6);
 }
@@ -259,9 +259,9 @@ body {
   box-shadow: 0 0 6px rgba(255, 176, 32, 0.7);
 }
 
-/* TTS mode gadget (PIP-09 T1, design/pip-mascot.md): the matching glassy
- * charcoal pill at the upper left — cyan speaker icon, "TTS" label, cyan
- * active indicator. One element, one press; no chrome (S2 surface rule).
+/* TTS mode gadget (design/pip-mascot.md): the matching glassy charcoal pill
+ * at the upper left — cyan speaker icon, "TTS" label, cyan active indicator.
+ * One element, one press; no chrome (surface rule).
  * The indicator is dim at rest, lit when speak mode is on, and pulses while
  * the mascot is speaking (state table). */
 .tts-gadget {
@@ -335,7 +335,7 @@ body {
   animation: tts-dot-pulse 1s ease-in-out infinite;
 }
 
-/* Honest TTS failure (S4): reported in the shell in warning amber while the
+/* Honest TTS failure: reported in the shell in warning amber while the
  * response text still renders silently — speech is additive. */
 .prompt-speech-error {
   padding: 0 0.25rem;
@@ -346,9 +346,9 @@ body {
   color: #ffb020;
 }
 
-/* Copy gadget (PIP-10 T1, design/pip-mascot.md): the third pill on the rack,
- * upper middle — the same glassy charcoal pill and palette as its siblings.
- * One element, one press; no chrome (S2 surface rule). */
+/* Copy gadget (design/pip-mascot.md): the third pill on the rack, upper
+ * middle — the same glassy charcoal pill and palette as its siblings. One
+ * element, one press; no chrome (surface rule). */
 .copy-gadget {
   position: fixed;
   top: 2rem;
@@ -406,7 +406,7 @@ body {
   background: rgba(63, 217, 255, 0.25);
 }
 
-/* Honest gadget failure (PIP-10 S4): reported in the shell in warning amber,
+/* Honest gadget failure: reported in the shell in warning amber,
  * naming the failing component — never a silent fallback, never a fake
  * success. */
 .prompt-gadget-error {

@@ -80,13 +80,13 @@ export const PROPORTIONS = {
 } as const;
 
 /**
- * Tunable physics parameters (PIP-06 T2, contract "3D and physics"). Every
+ * Tunable physics parameters (contract "3D and physics"). Every
  * number the simulation uses lives here — breathing amplitude, blink cadence
  * bounds, damping, restitution — so behaviour is never baked into the scene.
  * The pure simulation module `./physics.ts` consumes these constants.
  */
 export const PHYSICS = {
-  // --- Breathing (S2: slow idle amplitude loop while at rest) ---
+  // --- Breathing (slow idle amplitude loop while at rest) ---
   /** Scale amplitude of the breath loop around 1. */
   breathAmplitude: 0.02,
   /** Vertical translation amplitude of the breath loop. */
@@ -96,7 +96,7 @@ export const PHYSICS = {
   /** Above this speed the breath fades out (breathing is an idle behaviour). */
   restSpeedThreshold: 0.5,
 
-  // --- Blink (S2: periodic blink on a randomized cadence) ---
+  // --- Blink (periodic blink on a randomized cadence) ---
   /** Shortest gap between two blinks, in seconds. */
   blinkMinIntervalSeconds: 1.6,
   /** Longest gap between two blinks, in seconds. */
@@ -104,7 +104,7 @@ export const PHYSICS = {
   /** How long one blink lasts, in seconds. */
   blinkDurationSeconds: 0.16,
 
-  // --- Sway / roll (S2: pointer drag with mass, carries motion) ---
+  // --- Sway / roll (pointer drag with mass, carries motion) ---
   /** Velocity imparted per unit of pointer drag delta. */
   dragImpulse: 0.9,
   /** Screen pixels mapped to one scene unit of drag delta. */
@@ -118,7 +118,7 @@ export const PHYSICS = {
   /** How fast roll velocity approaches its driven target, per second. */
   rollResponse: 6,
 
-  // --- Damped settle / bounce (S2: damping brings it to rest) ---
+  // --- Damped settle / bounce (damping brings it to rest) ---
   /** Downward acceleration, scene units per second squared. */
   gravity: 9.8,
   /** Energy kept on floor contact (0 = dead stop, 1 = perfect bounce). */

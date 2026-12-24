@@ -1,10 +1,9 @@
-// Package serve implements the `pip serve` subcommand's HTTP bridge
-// (PIP-07 T2, S1+S3): it serves the built web prompt shell (the -dist
-// directory, web/dist by default) and exposes POST /api/prompt, through
-// which the browser prompt shell reaches the existing provider-agnostic
-// mini loop — the same wiring as `pip -prompt`: the declared connector plus
-// the faust resolver with the guard gate (or the deterministic stub wiring
-// for tests).
+// Package serve implements the `pip serve` subcommand's HTTP bridge: it
+// serves the built web prompt shell (the -dist directory, web/dist by
+// default) and exposes POST /api/prompt, through which the browser prompt
+// shell reaches the existing provider-agnostic mini loop — the same wiring
+// as `pip -prompt`: the declared connector plus the faust resolver with the
+// guard gate (or the deterministic stub wiring for tests).
 //
 // The API contract (frozen — do not diverge):
 //
@@ -23,7 +22,7 @@
 //	honest message naming the missing build — no silent empty page, no
 //	fallback HTML.
 //
-// The STT bridge (PIP-08 T2, S1+S3) adds one more route:
+// The STT bridge adds one more route:
 //
 //	POST /api/stt, multipart form field "file" (wav bytes). The handler
 //	forwards the capture to the configured STT upstream (the host's omlx
@@ -40,7 +39,7 @@
 //	"text": "" — the bridge stays honest: never a silent fallback, never
 //	fake text.
 //
-// The TTS bridge (PIP-09 T2, S1+S3) adds one more route:
+// The TTS bridge adds one more route:
 //
 //	POST /api/tts, Content-Type application/json, body {"text": "<string>"}.
 //	The handler forwards the text to the configured TTS upstream (the host's
@@ -81,7 +80,7 @@ import (
 const DefaultAddr = "127.0.0.1:8798"
 
 // DefaultSTTURL is the default STT upstream: the host's omlx audio runtime
-// loopback forwarder (PIP-08 S3, stock local-audio-runtime).
+// loopback forwarder (stock local-audio-runtime).
 const DefaultSTTURL = "http://127.0.0.1:8082"
 
 // DefaultSTTTimeout bounds the upstream STT call so a hung STT server
@@ -89,19 +88,19 @@ const DefaultSTTURL = "http://127.0.0.1:8082"
 const DefaultSTTTimeout = 60 * time.Second
 
 // DefaultTTSURL is the default TTS upstream: the host's omlx audio runtime
-// loopback forwarder (PIP-09 S3, stock local-audio-runtime).
+// loopback forwarder (stock local-audio-runtime).
 const DefaultTTSURL = "http://127.0.0.1:8082"
 
 // DefaultTTSTimeout bounds the upstream TTS call so a hung TTS server
 // cannot pin the request.
 const DefaultTTSTimeout = 60 * time.Second
 
-// sttModel is the frozen transcription model of the host's omlx runtime
-// (PIP-08 S3): parakeet-tdt-0.6b-v3, model_type audio_stt.
+// sttModel is the frozen transcription model of the host's omlx runtime:
+// parakeet-tdt-0.6b-v3, model_type audio_stt.
 const sttModel = "parakeet-tdt-0.6b-v3"
 
-// ttsModel is the frozen synthesis model of the host's omlx runtime
-// (PIP-09 S3): Qwen3-TTS-12Hz-0.6B-Base-8bit, model_type audio_tts.
+// ttsModel is the frozen synthesis model of the host's omlx runtime:
+// Qwen3-TTS-12Hz-0.6B-Base-8bit, model_type audio_tts.
 const ttsModel = "Qwen3-TTS-12Hz-0.6B-Base-8bit"
 
 // maxTTSBodyBytes bounds the upstream wav body the bridge relays: a
@@ -280,12 +279,12 @@ func writeSTTFailure(w http.ResponseWriter, status, exitCode int, msg string) {
 	writeSTT(w, status, sttResponse{Error: msg, ExitCode: exitCode})
 }
 
-// handleSTT bridges one wav capture to the STT upstream (PIP-08 T2,
-// S1+S3): it validates the multipart request (a non-empty "file" field
-// carrying a RIFF/WAVE wav), forwards the capture to
-// <stt-url>/v1/audio/transcriptions with model parakeet-tdt-0.6b-v3, and
-// answers with the frozen JSON contract. The upstream call is bounded by
-// the configured timeout so a hung STT server cannot pin the request.
+// handleSTT bridges one wav capture to the STT upstream: it validates the
+// multipart request (a non-empty "file" field carrying a RIFF/WAVE wav),
+// forwards the capture to <stt-url>/v1/audio/transcriptions with model
+// parakeet-tdt-0.6b-v3, and answers with the frozen JSON contract. The
+// upstream call is bounded by the configured timeout so a hung STT server
+// cannot pin the request.
 func (s *Server) handleSTT(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(maxSTTUploadBytes); err != nil {
 		writeSTTFailure(w, http.StatusBadRequest, 1, "stt request: malformed multipart form: "+err.Error())
@@ -395,14 +394,14 @@ func writeTTSFailure(w http.ResponseWriter, status, exitCode int, msg string) {
 	_ = json.NewEncoder(w).Encode(ttsResponse{Error: msg, ExitCode: exitCode})
 }
 
-// handleTTS bridges one response text to the TTS upstream (PIP-09 T2,
-// S1+S3): it validates the JSON request (a non-empty "text"), forwards the
-// text to <tts-url>/v1/audio/speech with model
-// Qwen3-TTS-12Hz-0.6B-Base-8bit and voice "default", and answers with the
-// upstream wav bytes (HTTP 200, Content-Type audio/wav) or the frozen JSON
-// failure contract. The upstream call is bounded by the configured timeout
-// and the body by maxTTSBodyBytes so a hung or runaway TTS server cannot
-// pin the request or serve a truncated wav as success.
+// handleTTS bridges one response text to the TTS upstream: it validates the
+// JSON request (a non-empty "text"), forwards the text to
+// <tts-url>/v1/audio/speech with model Qwen3-TTS-12Hz-0.6B-Base-8bit and
+// voice "default", and answers with the upstream wav bytes (HTTP 200,
+// Content-Type audio/wav) or the frozen JSON failure contract. The upstream
+// call is bounded by the configured timeout and the body by maxTTSBodyBytes
+// so a hung or runaway TTS server cannot pin the request or serve a
+// truncated wav as success.
 func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	var req ttsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -467,7 +466,7 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 }
 
 // isWav reports whether data carries the RIFF/WAVE magic: "RIFF" at offset
-// 0 and "WAVE" at offset 8. The host has no ffmpeg/sox (PIP-08 S3), so the
+// 0 and "WAVE" at offset 8. The host has no ffmpeg/sox, so the
 // capture must be a wav the browser encoded itself.
 func isWav(data []byte) bool {
 	return len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WAVE"

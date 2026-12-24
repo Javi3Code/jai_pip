@@ -1,6 +1,6 @@
 package serve
 
-// Tests for the `pip serve` TTS bridge (PIP-09 T2, S1+S3): POST /api/tts
+// Tests for the `pip serve` TTS bridge: POST /api/tts
 // accepts JSON {"text": "..."} and forwards it to the configured TTS
 // upstream (the host's omlx forwarder, default http://127.0.0.1:8082) at
 // /v1/audio/speech with model Qwen3-TTS-12Hz-0.6B-Base-8bit, answering with
@@ -111,7 +111,7 @@ func fakeTTSServer(t *testing.T, status int, respBody []byte) (*httptest.Server,
 	return srv, &seen, &inputs
 }
 
-// TestTTSHappyPath pins the S1/S3 happy path at the HTTP level: the posted
+// TestTTSHappyPath pins the happy path at the HTTP level: the posted
 // text is forwarded to the TTS upstream and the wav bytes come back as
 // HTTP 200 with Content-Type audio/wav. The fake upstream also verifies the
 // forwarded request shape (path, model, input, voice).

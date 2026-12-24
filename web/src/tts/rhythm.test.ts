@@ -1,4 +1,4 @@
-// Unit test for the pure speech-rhythm helper (PIP-09 T1, S2): the mouth
+// Unit test for the pure speech-rhythm helper: the mouth
 // open factor as a deterministic function of elapsed time and audio duration.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

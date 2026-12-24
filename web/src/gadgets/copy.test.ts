@@ -1,4 +1,4 @@
-// Unit tests for the "copy last response" gadget (PIP-10 T1, S3/S4).
+// Unit tests for the "copy last response" gadget.
 // The pure parts are tested here; the DOM clipboard adapter in App.tsx is
 // thin and untested by design.
 import { test } from 'node:test';

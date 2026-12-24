@@ -1,6 +1,6 @@
 package serve
 
-// Tests for the `pip serve` STT bridge (PIP-08 T2, S1+S3): POST /api/stt
+// Tests for the `pip serve` STT bridge: POST /api/stt
 // accepts a multipart wav capture and forwards it to the configured STT
 // upstream (the host's omlx forwarder, default http://127.0.0.1:8082) at
 // /v1/audio/transcriptions with model parakeet-tdt-0.6b-v3, answering with
@@ -24,7 +24,7 @@ import (
 
 // testWav builds a minimal byte slice carrying the RIFF/WAVE magic:
 // "RIFF" at offset 0 and "WAVE" at offset 8. The bridge only checks the
-// magic; the payload shape is the browser encoder's contract (T1).
+// magic; the payload shape is the browser encoder's contract.
 func testWav() []byte {
 	return []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x80\x3e\x00\x00\x01\x00\x10\x00data\x00\x00\x00\x00")
 }
@@ -124,7 +124,7 @@ func fakeSTTServer(t *testing.T, status int, respBody string) (*httptest.Server,
 	return srv, &seen
 }
 
-// TestSTTHappyPath pins the S1/S3 happy path at the HTTP level: a wav
+// TestSTTHappyPath pins the happy path at the HTTP level: a wav
 // capture is forwarded to the STT upstream and the transcript comes back as
 // {"ok": true, "text": ..., "exitCode": 0} with HTTP 200. The fake upstream
 // also verifies the forwarded request shape (path, model, file field).

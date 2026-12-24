@@ -7,7 +7,7 @@
 //	pip config -repo <path> [-faust-bin <path>]
 //	pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
-// The `serve` subcommand (PIP-07 T2, S1+S3) bridges the browser prompt shell
+// The `serve` subcommand bridges the browser prompt shell
 // to the loop: it serves the built web/dist assets and exposes
 // POST /api/prompt, which runs the mini loop once per prompt with the same
 // wiring as `pip -prompt` (declared connector + resolver), answering with
@@ -16,7 +16,7 @@
 // loop's honest error, never a silent fallback. It binds loopback by
 // default (127.0.0.1:8798) and exposes only those routes.
 //
-// The STT bridge (PIP-08 T2, S1+S3) adds POST /api/stt: a multipart wav
+// The STT bridge adds POST /api/stt: a multipart wav
 // capture is forwarded to the host's omlx STT upstream (-stt-url, default
 // http://127.0.0.1:8082) at /v1/audio/transcriptions with model
 // parakeet-tdt-0.6b-v3, answering {"ok": true, "text": ..., "exitCode": 0}
@@ -25,7 +25,7 @@
 // upstream fails, is unreachable or times out; never a silent fallback,
 // never fake text.
 //
-// The TTS bridge (PIP-09 T2, S1+S3) adds POST /api/tts: JSON {"text": ...}
+// The TTS bridge adds POST /api/tts: JSON {"text": ...}
 // is forwarded to the host's omlx TTS upstream (-tts-url, default
 // http://127.0.0.1:8082) at /v1/audio/speech with model
 // Qwen3-TTS-12Hz-0.6B-Base-8bit, answering HTTP 200 audio/wav bytes on
@@ -34,7 +34,7 @@
 // fails, is unreachable, times out or returns an empty body; never a
 // silent fallback, never fake audio.
 //
-// The provider connector is declared, the provider is not baked in (S2):
+// The provider connector is declared, the provider is not baked in:
 // -provider names a registered connector (stub, echo, commands, or the
 // default jai_inference), over env PIP_PROVIDER, over the default
 // "jai_inference". The default connector resolves to jai-inference's
@@ -43,13 +43,12 @@
 // transport — never a silent fallback, never a fake success. An explicitly
 // declared unknown or empty connector is a usage error.
 //
-// The declared adapter set (roadmap PIP-12, feature pip-adapter-set)
-// declares the jai_org family — inference over jai_inference, memory over
-// Rhizoma, trust/provenance over jai_istari — replaceable by declaration
-// alone (env PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER over the jai_org
-// defaults), with no change to the agent loop. The memory role carries the
-// real transport since roadmap PIP-11: the declared adapter "rhizoma"
-// resolves to the Rhizoma transport over the public `rhiz` CLI, and a
+// The declared adapter set declares the jai_org family — inference over
+// jai_inference, memory over Rhizoma, trust/provenance over jai_istari —
+// replaceable by declaration alone (env PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER
+// over the jai_org defaults), with no change to the agent loop. The memory
+// role carries the real transport: the declared adapter "rhizoma" resolves
+// to the Rhizoma transport over the public `rhiz` CLI, and a
 // different memory backend plugs in by declaration alone; a failed memory
 // call fails honestly naming the backend and the missing binary — never a
 // silent fallback, never a partial or invented answer — following the
@@ -63,7 +62,7 @@
 // through the guard gate: each command passes `jai_faust guard --stage
 // pre-tool` first, in one deterministic verdict; a deny blocks execution.
 // The faust binary path is configurable: -faust-bin, then env PIP_FAUST_BIN,
-// then resolved from PATH. -resolver stub keeps the T1 deterministic stub
+// then resolved from PATH. -resolver stub keeps the deterministic stub
 // wiring for tests. The provider connector is orthogonal to the resolver.
 //
 // Exit codes:
@@ -76,12 +75,11 @@
 //	   the default jai_inference connector; a failed memory call naming
 //	   its backend follows the same contract), or the loop itself failed
 //
-// The `config` subcommand (feature pip-config-flow, S1-S4) runs the faust
-// config expertise flow: inspect the repo, propose a jai_faust.yml
-// iteratively until it validates, and walk the owner through the grant
-// boundary propose-only. It exits 0 on success, 1 on usage error, 2 on
-// loop failure (a manifest that does not validate, a grant proposal that
-// fails) — the same exit-code contract.
+// The `config` subcommand runs the faust config expertise flow: inspect the
+// repo, propose a jai_faust.yml iteratively until it validates, and walk the
+// owner through the grant boundary propose-only. It exits 0 on success, 1 on
+// usage error, 2 on loop failure (a manifest that does not validate, a grant
+// proposal that fails) — the same exit-code contract.
 package main
 
 import (
@@ -166,7 +164,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Declare the adapter set (S2/S4): the -provider flag wins over env
+	// Declare the adapter set: the -provider flag wins over env
 	// PIP_PROVIDER, which wins over the default name; the memory and trust
 	// roles are declared by env PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER over
 	// the jai_org defaults. "Flag was set" is the declaration signal, even
@@ -206,7 +204,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// source.
 		rep, err = agent.Run(ctx, *prompt, *repo, p, agent.StubResolver{})
 	case "faust":
-		// Production wiring (S3): faust-backed contract resolver, and every
+		// Production wiring: faust-backed contract resolver, and every
 		// command line the loop executes passes the guard gate first. The
 		// guard is a decision gate, not a sandbox: allow passes through.
 		// The declared connector fills the Provider seam; the guard-gated
@@ -226,15 +224,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runServe runs the `pip serve` subcommand (PIP-07 T2, S1+S3; PIP-08 T2;
-// PIP-09 T2): the browser prompt shell bridge. It serves the built web/dist
-// assets, exposes POST /api/prompt (the mini loop once per prompt, same
-// wiring as `pip -prompt`), POST /api/stt (the STT gadget bridge: a
-// multipart wav capture forwarded to the host's omlx STT upstream) and
-// POST /api/tts (the TTS bridge: response text forwarded to the host's
-// omlx TTS upstream, wav bytes out). Exit 0 while the
-// server runs, 1 on usage error (including an unregistered declared
-// connector), 2 when the server cannot start or dies.
+// runServe runs the `pip serve` subcommand: the browser prompt shell bridge.
+// It serves the built web/dist assets, exposes POST /api/prompt (the mini
+// loop once per prompt, same wiring as `pip -prompt`), POST /api/stt (the
+// STT gadget bridge: a multipart wav capture forwarded to the host's omlx
+// STT upstream) and POST /api/tts (the TTS bridge: response text forwarded
+// to the host's omlx TTS upstream, wav bytes out). Exit 0 while the server
+// runs, 1 on usage error (including an unregistered declared connector), 2
+// when the server cannot start or dies.
 func runServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pip serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -347,9 +344,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runConfig runs the `pip config` subcommand (feature pip-config-flow T1,
-// S1-S4): the faust config expertise flow. Exit 0 on success, 1 usage
-// error, 2 loop failure — consistent with the loop's exit-code contract.
+// runConfig runs the `pip config` subcommand: the faust config expertise
+// flow. Exit 0 on success, 1 usage error, 2 loop failure — consistent with
+// the loop's exit-code contract.
 func runConfig(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pip config", flag.ContinueOnError)
 	fs.SetOutput(stderr)

@@ -1,5 +1,5 @@
 /**
- * Pure prompt-shell state (PIP-07 T1, S1/S2/S4).
+ * Pure prompt-shell state.
  *
  * The shell is the mouth opening wide with a floating glassy prompt bar that
  * takes the text (design/pip-mascot.md, visual contract). This module owns
@@ -31,13 +31,13 @@ export interface ShellState {
   /** Honest error message rendered after a failed submit. */
   error: string | null;
   /**
-   * Honest TTS failure message (PIP-09 T1, S4): speech is additive, so a
+   * Honest TTS failure message: speech is additive, so a
    * failed synthesis is reported here while the response text still renders
    * silently. Null unless a speech attempt failed for the current response.
    */
   speechError: string | null;
   /**
-   * Honest gadget failure message (PIP-10 T1, S4): a failing gadget action
+   * Honest gadget failure message: a failing gadget action
    * (e.g. the copy gadget) reports here, naming the failing component.
    * Applies only while the shell is open and is cleared on a new submit.
    * Null unless a gadget action failed for the current shell session.
@@ -73,27 +73,27 @@ export type ShellAction =
   /** Server answered `{"ok": false, "error": ..., "exitCode": n}`. */
   | { type: 'submitFailure'; error: string; exitCode: number }
   /**
-   * TTS synthesis failed for the rendered response (PIP-09 T1, S4): record
+   * TTS synthesis failed for the rendered response: record
    * the honest error naming the failing component; the response text keeps
    * rendering silently. Ignored unless the shell is open with a rendered
    * response, so a late failure can never reopen or fake anything.
    */
   | { type: 'ttsFailed'; error: string }
   /**
-   * A gadget action failed (PIP-10 T1, S4): record the honest error naming
+   * A gadget action failed: record the honest error naming
    * the failing component (e.g. the copy gadget). Applies only while the
    * shell is open, so a late failure can never reopen or fake anything; a
    * new submit clears it and closing returns to rest.
    */
   | { type: 'gadgetFailed'; error: string }
   /**
-   * STT delivered a transcript (PIP-08 T1): open the shell with the
+   * STT delivered a transcript: open the shell with the
    * transcript as the draft. An empty transcript still opens the shell with
    * an empty draft — the bridge stays honest, the shell decides meaning.
    */
   | { type: 'sttDelivered'; text: string }
   /**
-   * STT capture failed (PIP-08 T1, S4): open the shell with the honest
+   * STT capture failed: open the shell with the honest
    * error message naming the failing component; never fake text.
    */
   | { type: 'sttFailed'; error: string; exitCode: number };
@@ -135,7 +135,7 @@ export function shellReducer(state: ShellState, action: ShellAction): ShellState
         ? { ...state, speechError: action.error }
         : state;
     case 'gadgetFailed':
-      // Honest gadget failure (S4): applies only while the shell is open.
+      // Honest gadget failure: applies only while the shell is open.
       return state.open ? { ...state, gadgetError: action.error } : state;
     case 'sttDelivered':
       // Always opens fresh with the transcript as the draft, even when empty.

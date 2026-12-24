@@ -1,5 +1,5 @@
 // Package faust is PIP's client for the jai_faust binary: the faust-based
-// harness wiring (roadmap PIP-03, spec S3).
+// harness wiring.
 //
 // PIP consumes jai_faust strictly as a separate binary over its public
 // interfaces — `show --json`, `session --json`, `plan --json`,
@@ -426,7 +426,7 @@ func (c *Client) Validate(ctx context.Context, dir, manifestPath string) (*Envel
 // <by> --context <ctx> --json` in dir: the agent asks, the owner disposes.
 // It records what was requested and by whom; it grants nothing — every
 // consumption point keeps refusing (exit 5) until the owner runs `grant
-// --allow` (S4, the propose-only grant boundary). PIP NEVER calls `grant
+// --allow` (the propose-only grant boundary). PIP NEVER calls `grant
 // --allow`: this method exists only to write proposals. Exit 0 returns the
 // envelope; every other exit maps to its typed error (exit 3: a capability
 // is not declared in the manifest).

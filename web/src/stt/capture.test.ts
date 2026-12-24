@@ -1,4 +1,4 @@
-// Unit tests for the pure STT capture state machine (PIP-08 T1, S1/S4).
+// Unit tests for the pure STT capture state machine.
 // Transitions only — no DOM, no fetch, no mic. The adapter modules wire the
 // real getUserMedia/AudioContext/fetch side effects to these transitions.
 import { test } from 'node:test';

@@ -1,11 +1,11 @@
 /**
- * Thin same-origin client for `POST /api/stt` (PIP-08 T1, frozen API
+ * Thin same-origin client for `POST /api/stt` (frozen API
  * contract). Multipart form field `file` (wav bytes); the bridge answers
  * `{"ok": true, "text": "...", "exitCode": 0}` or
  * `{"ok": false, "error": "...", "exitCode": n}`. This helper normalises
  * both shapes and never fabricates a success — anything that is not a
  * well-formed ok:true body becomes an honest failure naming the `stt`
- * component (S4). An empty transcript is a success with `text: ""`.
+ * component. An empty transcript is a success with `text: ""`.
  */
 
 export interface SttSuccess {

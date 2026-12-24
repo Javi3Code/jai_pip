@@ -1,4 +1,4 @@
-// Package version holds the pinned base versions PIP is built on (spec S4).
+// Package version holds the pinned base versions PIP is built on.
 //
 // PIP consumes jai_faust as a separate binary; the memory adapter
 // (internal/memory) consumes Rhizoma through its public `rhiz` CLI

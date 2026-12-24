@@ -1,8 +1,7 @@
 package agent
 
-// Faust wiring (T2, spec S3 / roadmap PIP-03): the faust-backed
-// ContractResolver, the guard gate in front of every command line PIP
-// executes, and the gated loop path.
+// Faust wiring: the faust-backed ContractResolver, the guard gate in front
+// of every command line PIP executes, and the gated loop path.
 //
 // The faust invariants that bind PIP (master skill §Faust contract
 // consumption rules) hold here: reads never execute (the client only invokes
@@ -184,7 +183,7 @@ const (
 var ErrCommandOutputBound = errors.New("command output exceeded the ingestion bound")
 
 // ErrCwdEscapesRepo is the named error for a declared command cwd that
-// resolves outside the repo root (S2 fail-closed boundary): the command
+// resolves outside the repo root (the fail-closed boundary): the command
 // does not run — a manifest cannot place execution outside the repository
 // it declares.
 var ErrCwdEscapesRepo = errors.New("declared cwd escapes the repo root")
@@ -217,7 +216,7 @@ func resolveExistingPath(p string) (string, bool) {
 	// symlink). The "verdict computed on the resolved target" path this
 	// branch used to document is unreachable — EvalSymlinks(p) only fails
 	// for a symlink when its target is unresolvable, in which case
-	// EvalSymlinks(target) fails again — so it is removed (S7); the
+	// EvalSymlinks(target) fails again — so it is removed; the
 	// dangling-symlink fail-closed behavior is preserved and pinned by
 	// TestShellExecutorRejectsDanglingSymlinkDeclaredCwd.
 	if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
@@ -247,16 +246,16 @@ func resolveExistingPath(p string) (string, bool) {
 }
 
 // caseSensitivityProbe determines whether the filesystem holding the given
-// path is case-insensitive. It is a package-level func var — the S5
+// path is case-insensitive. It is a package-level func var — the
 // injection seam — so tests on case-sensitive hosts can exercise the
 // case-insensitive allow branch without skipping. The production value is
 // probeCaseSensitivity, which probes the filesystem holding the path
 // read-only. The seam is consulted per check (no process-global cache), so
-// the verdict is never a single bool that goes stale across volumes (S1).
+// the verdict is never a single bool that goes stale across volumes.
 var caseSensitivityProbe = probeCaseSensitivity
 
 // probeCaseSensitivity probes read-only whether the filesystem holding
-// rootPath is case-insensitive (macOS APFS default, Windows NTFS) — S1: it
+// rootPath is case-insensitive (macOS APFS default, Windows NTFS): it
 // examines the filesystem that actually holds the repo root, never TMPDIR,
 // and never writes into any repository. It stats a case-variant of the
 // existing rootPath and compares directory identity with os.SameFile:
@@ -270,12 +269,12 @@ var caseSensitivityProbe = probeCaseSensitivity
 //
 // When the repo-root path contains no cased runes, the comparison is derived
 // from the case-folded form of the path rather than from cased runes present
-// in it (S3, pip-advisory-followups): the folded form of a cased-free path
+// in it: the folded form of a cased-free path
 // is the path itself, so the comparison is degenerate (the same directory)
 // and the probe reports case-insensitive — keeping the case-fold allow
 // branch reachable on case-insensitive hosts instead of degrading. On a
 // case-sensitive host the false case-insensitive verdict cannot false-allow:
-// the case-folded allow is corroborated by directory identity (S2), and a
+// the case-folded allow is corroborated by directory identity, and a
 // case-differing in-repo path on a case-sensitive filesystem is a different
 // (non-existent) directory, which fails closed.
 func probeCaseSensitivity(rootPath string) (bool, error) {
@@ -285,7 +284,7 @@ func probeCaseSensitivity(rootPath string) (bool, error) {
 	}
 	variant, ok := caseVariant(rootPath)
 	if !ok {
-		// S3: no cased runes in the path — derive the comparison from the
+		// No cased runes in the path — derive the comparison from the
 		// case-folded form instead of degrading (the folded form of a
 		// cased-free path is the path itself).
 		variant = strings.ToLower(rootPath)
@@ -323,7 +322,7 @@ func caseVariant(p string) (string, bool) {
 
 // caseFoldCorroborated reports whether a case-folded containment allow of
 // declared — which case-folds to inRepo under the repo root — is
-// corroborated by directory identity (S2). Case-folded containment alone
+// corroborated by directory identity. Case-folded containment alone
 // must not allow: a declared cwd that names a DIFFERENT directory than the
 // in-repo path it case-folds to is rejected fail-closed on case-sensitive
 // filesystems, so a case-differing path naming a directory outside the repo
@@ -338,18 +337,18 @@ func caseVariant(p string) (string, bool) {
 //   - both exist: corroborated only when they are the same directory
 //     (os.SameFile).
 //
-// The second return value carries the stat error when a verdict degraded
-// (S2, pip-advisory-followups): only "not exist" is treated as
-// non-existence; any other stat error is surfaced rather than silently
-// classified as a non-existence verdict, so the caller can fall back to the
-// exact comparison and name the degradation in ErrCwdEscapesRepo.
+// The second return value carries the stat error when a verdict degraded:
+// only "not exist" is treated as non-existence; any other stat error is
+// surfaced rather than silently classified as a non-existence verdict, so
+// the caller can fall back to the exact comparison and name the degradation
+// in ErrCwdEscapesRepo.
 func caseFoldCorroborated(declared, inRepo string) (bool, error) {
 	d, err1 := os.Stat(declared)
 	if err1 != nil {
 		if errors.Is(err1, os.ErrNotExist) {
 			return true, nil // declared cwd does not exist: names no directory
 		}
-		// S2: a degraded stat is not a silent non-existence verdict.
+		// A degraded stat is not a silent non-existence verdict.
 		return false, fmt.Errorf("stat declared cwd %q: %w", declared, err1)
 	}
 	i, err2 := os.Stat(inRepo)
@@ -357,7 +356,7 @@ func caseFoldCorroborated(declared, inRepo string) (bool, error) {
 		if errors.Is(err2, os.ErrNotExist) {
 			return false, nil // not the same directory: not corroborated
 		}
-		// S2: a degraded stat is not a silent not-corroborated verdict.
+		// A degraded stat is not a silent not-corroborated verdict.
 		return false, fmt.Errorf("stat in-repo path %q: %w", inRepo, err2)
 	}
 	return os.SameFile(d, i), nil
@@ -379,7 +378,7 @@ func pathEscapes(root, dir string) bool {
 // the same directory), so a launch path with symlink components (a symlinked
 // PWD or a relative repo root) would keep one side on the symlinked path
 // while the other side is resolved by EvalSymlinks — the two sides diverge
-// and an in-repo declared cwd is false-rejected (S1). Anchoring both sides
+// and an in-repo declared cwd is false-rejected. Anchoring both sides
 // of the containment comparison to the resolved cwd keeps them on one
 // footing. Absolute paths are already resolved by resolveExistingPath and
 // are only cleaned.
@@ -392,7 +391,7 @@ func absResolved(p string) (string, error) {
 		return "", err
 	}
 	// Resolve the logical cwd through symlinks so the anchor matches the
-	// EvalSymlinks-resolved declared cwd (S1).
+	// EvalSymlinks-resolved declared cwd.
 	if phys, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = phys
 	}
@@ -409,17 +408,17 @@ func absResolved(p string) (string, error) {
 // declared cwd is inside the repo. The absolutization anchors relative
 // paths to the physical (symlink-resolved) process cwd, not the logical
 // PWD, so a launch path with symlink components does not diverge from the
-// resolved declared cwd (S1).
+// resolved declared cwd.
 //
 // When the exact comparison says escape, the case-folding path is
 // considered (R3-cwd-boundary-case-folding): a declared cwd differing only
 // in case from the repo root path may name the same directory on a
-// case-insensitive filesystem and must not be false-rejected (S3). The
+// case-insensitive filesystem and must not be false-rejected. The
 // case-sensitivity determination probes the filesystem holding the repo
-// root (S1), and a case-folded allow is corroborated by directory identity
-// (S2) so a case-differing path naming a different directory outside the
-// repo is rejected fail-closed. The second return value carries the probe
-// error when the determination degraded, so the caller can name it (S4).
+// root, and a case-folded allow is corroborated by directory identity so a
+// case-differing path naming a different directory outside the repo is
+// rejected fail-closed. The second return value carries the probe error
+// when the determination degraded, so the caller can name it.
 func cwdEscapesRepo(repoRoot, dir string) (bool, error) {
 	rootResolved, rootOK := resolveExistingPath(repoRoot)
 	dirResolved, dirOK := resolveExistingPath(dir)
@@ -440,11 +439,11 @@ func cwdEscapesRepo(repoRoot, dir string) (bool, error) {
 		return false, nil // exact containment: inside the repo
 	}
 	// The exact comparison says escape. Consider case-folding, but only with
-	// the filesystem that holds the repo root (S1) and corroborated by
-	// directory identity (S2).
+	// the filesystem that holds the repo root and corroborated by directory
+	// identity.
 	caseInsensitive, probeErr := caseSensitivityProbe(absRoot)
 	if probeErr != nil {
-		// S4: no silent degradation — fall back to the exact comparison
+		// No silent degradation — fall back to the exact comparison
 		// (which says escape) and surface the probe failure to the caller.
 		return true, probeErr
 	}
@@ -457,7 +456,7 @@ func cwdEscapesRepo(repoRoot, dir string) (bool, error) {
 		return true, nil
 	}
 	// Case-folded containment would allow. Corroborate with directory
-	// identity (S2): the declared cwd must be the same directory as the
+	// identity: the declared cwd must be the same directory as the
 	// in-repo path it case-folds to.
 	rel, err := filepath.Rel(foldedRoot, foldedDir)
 	if err != nil {
@@ -465,9 +464,9 @@ func cwdEscapesRepo(repoRoot, dir string) (bool, error) {
 	}
 	corroborated, corrErr := caseFoldCorroborated(absDir, filepath.Join(absRoot, rel))
 	if corrErr != nil {
-		// S2: the corroboration verdict degraded — no silent non-existence
+		// The corroboration verdict degraded — no silent non-existence
 		// verdict. Fall back to the exact comparison (which says escape) and
-		// surface the degradation so the caller names it (S4).
+		// surface the degradation so the caller names it.
 		return true, corrErr
 	}
 	if !corroborated {
@@ -508,7 +507,7 @@ func (l *limitedBuffer) String() string { return l.buf.String() }
 // ShellExecutor executes a command line through the system shell in Dir.
 // Dir is the repo root PIP was given: it anchors both the default working
 // directory and the resolution of a declared command's relative cwd, and it
-// is the boundary a declared cwd may not escape (S2).
+// is the boundary a declared cwd may not escape.
 type ShellExecutor struct {
 	Dir string
 	// timeout bounds one command when the caller's context carries no
@@ -535,11 +534,11 @@ func (s ShellExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 		} else {
 			dir = filepath.Join(s.Dir, attrs.Cwd)
 		}
-		// Fail-closed boundary (S2): a declared cwd that resolves outside
+		// Fail-closed boundary: a declared cwd that resolves outside
 		// the repo root — relative ("../…") or absolute outside the repo
 		// root — is rejected with a named error and the command does not
 		// run. When the case-sensitivity determination degraded, the error
-		// names it (S4) instead of degrading silently.
+		// names it instead of degrading silently.
 		escapes, probeErr := cwdEscapesRepo(s.Dir, dir)
 		if escapes {
 			if probeErr != nil {
@@ -629,7 +628,7 @@ func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 
 // CommandProvider plans the repo's declared commands as ordered steps: each
 // step is one declared command line, ordered deterministically by command
-// name. It is the deterministic stand-in for the declared connector (T3):
+// name. It is the deterministic stand-in for the declared connector:
 // the loop executes each step through its Executor seam (gated in
 // production), so every command PIP runs is preceded by a guard verdict.
 type CommandProvider struct{}
