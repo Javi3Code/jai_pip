@@ -54,10 +54,21 @@ func TestReadmeDeclaredSetConsistentWithPins(t *testing.T) {
 		"jai_istari",
 		"PIP_MEMORY_ADAPTER",
 		"PIP_TRUST_ADAPTER",
+		// S6 (roadmap PIP-11): the memory role's transport is wired — the
+		// README states the real consumption surface, the public `rhiz` CLI
+		// — so a wording drift back to "documentation-only" fails here.
+		"rhiz search",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("README declared-set wording does not mention %q", want)
 		}
+	}
+
+	// The Rhizoma "Built on" row carries the real consumption surface (S6):
+	// the pinned version the public `rhiz` CLI surface was verified against.
+	rhizRow := findLine(readme, "| Rhizoma |")
+	if rhizRow != "" && !strings.Contains(rhizRow, "`rhiz`") {
+		t.Errorf("README Built-on Rhizoma row does not carry the `rhiz` consumption surface: %q", rhizRow)
 	}
 }
 

@@ -14,12 +14,15 @@ package provider
 // A declaration naming an unknown adapter fails naming that name (S4) —
 // never a silent default substitution.
 //
-// PIP-12 declares the memory and trust seams only: their transports are
-// future units (the memory adapter transport lands with roadmap PIP-11),
-// so a declared seam fails honestly naming the adapter and the backend
+// PIP-12 declared the memory and trust seams only. The memory seam's
+// honest failure was replaced by the real transport with roadmap PIP-11
+// (feature odd/tasks/pip-memory-adapter.md): the memory role resolves
+// through the memory adapter registry — the default "rhizoma" name to the
+// Rhizoma transport over the public `rhiz` CLI, and any other registered
+// backend by declaration alone — while the trust seam stays declared-only
 // until its transport lands. The declaration surface — the role, the
-// declared name and the backend — is the contract a future transport unit
-// plugs into without touching the loop.
+// declared name and the backend — is the contract the transports plug into
+// without touching the loop.
 
 import (
 	"fmt"
@@ -27,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
+	"github.com/Javi3Code/jai_pip/internal/memory"
 )
 
 // Role is one slot of PIP's declared adapter set: the role a declared
@@ -53,9 +57,9 @@ const (
 	// run honestly (exit 2), never a silent fallback.
 	DefaultInferenceAdapter = DefaultName
 	// DefaultMemoryAdapter is the default declared memory adapter over
-	// Rhizoma. PIP-12 declares the seam only; the transport lands with the
-	// memory adapter unit (roadmap PIP-11).
-	DefaultMemoryAdapter = "rhizoma"
+	// Rhizoma. The transport landed with roadmap PIP-11: the name resolves
+	// through the memory adapter registry to the Rhizoma CLI transport.
+	DefaultMemoryAdapter = memory.DefaultAdapterName
 	// DefaultTrustAdapter is the default declared trust/provenance adapter
 	// over jai_istari. PIP-12 declares the seam only; the transport is a
 	// future unit.
@@ -123,38 +127,43 @@ func declaredRoleName(envVar, defaultName string) string {
 
 // ResolvedAdapterSet is the resolved declared adapter set: the inference
 // role resolves to the agent.Provider the loop speaks (through the
-// connector registry — the loop's interface stays intact), and the memory
-// and trust roles resolve to their declared seams.
+// connector registry — the loop's interface stays intact), the memory role
+// resolves to the memory.Adapter the declared adapter set speaks (through
+// the memory adapter registry — the real transport since roadmap PIP-11),
+// and the trust role resolves to its declared seam.
 type ResolvedAdapterSet struct {
 	// Provider is the agent.Provider the loop speaks for the inference
 	// role.
 	Provider agent.Provider
-	// Memory is the declared memory seam.
-	Memory Seam
+	// Memory is the declared memory adapter: the real transport for the
+	// default backend (the Rhizoma CLI over `rhiz`) and for any other
+	// registered backend, declared by env PIP_MEMORY_ADAPTER.
+	Memory memory.Adapter
 	// Trust is the declared trust/provenance seam.
 	Trust Seam
 }
 
-// Seam is a declared adapter seam (PIP-12): the role, the declared name
-// and the backend the adapter speaks over. PIP-12 declares the seam only —
-// the transport lands with a future unit — so using a seam fails honestly
-// naming the adapter and the missing backend (S3): never a silent fallback
-// to another adapter, never a fake success.
+// Seam is a declared adapter seam for a role whose transport has not landed
+// yet (the trust role today; PIP-12 declared the memory and trust seams,
+// and roadmap PIP-11 replaced the memory seam's failure with the real
+// transport). Using a seam fails honestly naming the adapter and the
+// missing backend (S3): never a silent fallback to another adapter, never a
+// fake success.
 type Seam struct {
 	// Role is the role the seam fills.
 	Role Role
-	// Name is the declared adapter name (e.g. "rhizoma").
+	// Name is the declared adapter name (e.g. "jai_istari").
 	Name string
-	// Backend is the backend the adapter speaks over (e.g. "Rhizoma").
+	// Backend is the backend the adapter speaks over (e.g. "jai_istari").
 	Backend string
 }
 
-// Use reports the declared adapter's backend availability. In PIP-12 the
-// Rhizoma and jai_istari transports are not wired (future units), so Use
-// fails with an *UnavailableBackendError naming the adapter and the
-// backend — the honest declared behavior, never a fake success. A future
-// transport unit (roadmap PIP-11 for memory) replaces the seam's failure
-// with a real transport without changing the declaration surface.
+// Use reports the declared adapter's backend availability. A role whose
+// transport has not landed yet (the trust role) fails with an
+// *UnavailableBackendError naming the adapter and the backend — the honest
+// declared behavior, never a fake success. A future transport unit replaces
+// the seam's failure with a real transport without changing the declaration
+// surface, exactly as roadmap PIP-11 did for the memory role.
 func (s Seam) Use() error {
 	return &UnavailableBackendError{
 		Role:    s.Role,
@@ -164,13 +173,11 @@ func (s Seam) Use() error {
 	}
 }
 
-// seamUnavailableReason names why a role's backend is unavailable in
-// PIP-12: the transport is a future unit, so PIP has no way to reach the
-// backend yet.
+// seamUnavailableReason names why a role's backend is unavailable for a
+// declared-only seam: the transport is a future unit, so PIP has no way to
+// reach the backend yet.
 func seamUnavailableReason(role Role) string {
 	switch role {
-	case RoleMemory:
-		return "no Rhizoma transport is wired in PIP yet — the memory adapter transport lands with roadmap PIP-11"
 	case RoleTrust:
 		return "no jai_istari transport is wired in PIP yet — the trust/provenance adapter transport is a future unit"
 	default:
@@ -216,15 +223,17 @@ func (e *UnknownAdapterError) Error() string {
 // ResolveSet resolves the declared adapter set (S3/S4): the inference role
 // resolves through the connector registry — an unknown declared connector
 // fails naming it (the existing S4 contract, never a silent fallback) —
-// and the memory and trust roles resolve to their declared seams; a
-// declaration naming an unknown adapter fails naming that name (S4), never
-// a silent default substitution.
+// the memory role resolves through the memory adapter registry to the real
+// transport (roadmap PIP-11; a declaration naming an unregistered adapter
+// fails naming that name, S4), and the trust role resolves to its declared
+// seam; a declaration naming an unknown adapter fails naming that name
+// (S4), never a silent default substitution.
 func (r *Registry) ResolveSet(set AdapterSet) (ResolvedAdapterSet, error) {
 	provider, err := r.Resolve(set.Inference)
 	if err != nil {
 		return ResolvedAdapterSet{}, err
 	}
-	memory, err := resolveSeam(RoleMemory, set.Memory)
+	memAdapter, err := resolveMemory(set.Memory)
 	if err != nil {
 		return ResolvedAdapterSet{}, err
 	}
@@ -232,7 +241,24 @@ func (r *Registry) ResolveSet(set AdapterSet) (ResolvedAdapterSet, error) {
 	if err != nil {
 		return ResolvedAdapterSet{}, err
 	}
-	return ResolvedAdapterSet{Provider: provider, Memory: memory, Trust: trust}, nil
+	return ResolvedAdapterSet{Provider: provider, Memory: memAdapter, Trust: trust}, nil
+}
+
+// resolveMemory resolves the memory role's declared adapter name through
+// the memory adapter registry: the declared name must be registered (the
+// default "rhizoma" to the Rhizoma CLI transport, any other registered
+// backend by declaration alone — S2); an unregistered name fails naming it
+// with the declared adapter list (S4), never a silent default substitution.
+func resolveMemory(declared string) (memory.Adapter, error) {
+	reg := memory.Default()
+	if _, ok := reg.Get(declared); !ok {
+		return nil, &UnknownAdapterError{Role: RoleMemory, Declared: declared, Known: reg.Names()}
+	}
+	adapter, err := reg.Resolve(declared)
+	if err != nil {
+		return nil, err
+	}
+	return adapter, nil
 }
 
 // resolveSeam resolves one role's declared adapter name to its seam: the
@@ -247,11 +273,9 @@ func resolveSeam(role Role, declared string) (Seam, error) {
 }
 
 // declaredRole returns the declared default adapter name and the backend
-// for a role.
+// for a declared-only role.
 func declaredRole(role Role) (name, backend string) {
 	switch role {
-	case RoleMemory:
-		return DefaultMemoryAdapter, "Rhizoma"
 	case RoleTrust:
 		return DefaultTrustAdapter, "jai_istari"
 	default:

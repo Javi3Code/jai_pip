@@ -1,12 +1,72 @@
 package provider
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
+	"github.com/Javi3Code/jai_pip/internal/memory"
 )
+
+// fakeRhizScriptRel is the fake rhiz binary (same pattern as the fake
+// omlx-client): it emits the documented `rhiz search`/`rhiz context`
+// document from $FAKE_RHIZ_DIR and never touches the real binary, the
+// network or any machine state.
+const fakeRhizScriptRel = "testdata/fake_rhiz.sh"
+
+// fakeRhizOnPath prepares the fake rhiz binary and puts it on PATH, so the
+// declared default memory adapter (which resolves "rhiz" from PATH at call
+// time) finds it. It returns the response directory.
+func fakeRhizOnPath(t *testing.T, searchDoc string) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("FAKE_RHIZ_DIR", dir)
+	src, err := filepath.Abs(fakeRhizScriptRel)
+	if err != nil {
+		t.Fatalf("resolve fake rhiz script: %v", err)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read fake rhiz script: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rhiz"), data, 0o755); err != nil {
+		t.Fatalf("write fake rhiz: %v", err)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	write("search.out", searchDoc)
+	write("search.exit", "0")
+	write("context.out", searchDoc)
+	write("context.exit", "0")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+// staticMemoryAdapter is a deterministic stand-in backend for the
+// plug-in-by-declaration tests (S2): it speaks only the memory.Adapter
+// interface, proving a declared non-default backend resolves and runs.
+type staticMemoryAdapter struct {
+	name string
+	doc  string
+}
+
+func (a *staticMemoryAdapter) Name() string { return a.name }
+
+func (a *staticMemoryAdapter) Search(_ context.Context, _ string) (string, error) {
+	return a.doc, nil
+}
+
+func (a *staticMemoryAdapter) Context(_ context.Context, _ string, _ int) (string, error) {
+	return a.doc, nil
+}
 
 // TestDefaultAdapterSetDeclaresJaiOrgFamily pins S1 (feature
 // odd/tasks/pip-adapter-set.md): PIP's default wiring declares the three
@@ -117,8 +177,9 @@ func TestDeclaredAdapterSetPrecedence(t *testing.T) {
 // TestResolveSetDeclaresReplaceableInference pins S2 at the resolution
 // seam: the resolved set's inference adapter fills the loop's interface —
 // swapping the declared name swaps the agent.Provider, with no change to
-// the loop, which keeps speaking only its interfaces. The memory and trust
-// roles resolve to their declared seams.
+// the loop, which keeps speaking only its interfaces. The memory role
+// resolves to its declared adapter (the real Rhizoma transport since
+// roadmap PIP-11); the trust role resolves to its declared seam.
 func TestResolveSetDeclaresReplaceableInference(t *testing.T) {
 	reg := Default()
 	resolved, err := reg.ResolveSet(AdapterSet{
@@ -135,11 +196,11 @@ func TestResolveSetDeclaresReplaceableInference(t *testing.T) {
 	if p == nil || p.Name() != "echo" {
 		t.Errorf("ResolveSet inference provider = %v, want the echo provider (declaration swapped it)", resolved.Provider)
 	}
-	if resolved.Memory.Name != DefaultMemoryAdapter || resolved.Memory.Role != RoleMemory {
-		t.Errorf("ResolveSet memory seam = %+v, want the rhizoma memory seam", resolved.Memory)
-	}
-	if resolved.Memory.Backend != "Rhizoma" {
-		t.Errorf("ResolveSet memory backend = %q, want %q", resolved.Memory.Backend, "Rhizoma")
+	// The memory role resolves to the declared memory adapter, speaking the
+	// memory.Adapter interface — never a backend-specific type.
+	var mem memory.Adapter = resolved.Memory
+	if mem == nil || mem.Name() != DefaultMemoryAdapter {
+		t.Errorf("ResolveSet memory adapter = %v, want the rhizoma memory adapter", resolved.Memory)
 	}
 	if resolved.Trust.Name != DefaultTrustAdapter || resolved.Trust.Role != RoleTrust {
 		t.Errorf("ResolveSet trust seam = %+v, want the jai_istari trust seam", resolved.Trust)
@@ -149,11 +210,96 @@ func TestResolveSetDeclaresReplaceableInference(t *testing.T) {
 	}
 }
 
+// TestResolvedMemoryIsTheRealTransport pins S5's replacement at the
+// resolution seam: the memory role's honest PIP-12 UnavailableBackendError
+// is replaced by the real transport for the default backend — the resolved
+// memory adapter is the Rhizoma CLI transport, and with `rhiz` unavailable
+// its call fails honestly naming the backend and the missing binary (S3/S4,
+// the exit-2 contract), returning no answer — never a fake success, never a
+// partial or invented answer.
+func TestResolvedMemoryIsTheRealTransport(t *testing.T) {
+	t.Run("with rhiz available the transport runs", func(t *testing.T) {
+		fakeRhizOnPath(t, `{"results":[{"id":"m1","score":0.9}]}`)
+		resolved, err := Default().ResolveSet(DefaultAdapterSet())
+		if err != nil {
+			t.Fatalf("ResolveSet: %v", err)
+		}
+		got, err := resolved.Memory.Search(t.Context(), "deployment")
+		if err != nil {
+			t.Fatalf("resolved memory Search: %v", err)
+		}
+		if got != `{"results":[{"id":"m1","score":0.9}]}` {
+			t.Errorf("resolved memory Search document = %q, want the backend's public document", got)
+		}
+	})
+	t.Run("with rhiz unavailable the call fails honestly", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir()) // hermetic: no rhiz anywhere
+		resolved, err := Default().ResolveSet(DefaultAdapterSet())
+		if err != nil {
+			t.Fatalf("ResolveSet: %v", err)
+		}
+		got, err := resolved.Memory.Search(t.Context(), "deployment")
+		if err == nil {
+			t.Fatal("resolved memory Search with no rhiz: expected error, got nil (a fake success)")
+		}
+		if got != "" {
+			t.Errorf("resolved memory Search returned an invented answer: %q", got)
+		}
+		for _, want := range []string{"rhizoma", "Rhizoma", "rhiz"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error does not name %q:\n%s", want, err)
+			}
+		}
+	})
+}
+
+// TestResolveSetDeclaredNonDefaultBackendResolves pins S2 at the resolution
+// seam, unlike the PIP-12 placeholder: a declared non-default backend
+// actually resolves and runs. A different backend plugs in by declaration
+// alone — it registers under its own declared name, the role is declared by
+// env PIP_MEMORY_ADAPTER, and the loop and the core keep speaking only the
+// memory.Adapter interface (no change to either).
+func TestResolveSetDeclaredNonDefaultBackendResolves(t *testing.T) {
+	const declared = "pip-test-memory-backend"
+	reg := memory.Default()
+	if _, exists := reg.Get(declared); !exists {
+		if err := reg.Register(memory.Connector{
+			Name: declared,
+			New:  func() memory.Adapter { return &staticMemoryAdapter{name: declared, doc: `{"results":[{"id":"alt"}]}`} },
+		}); err != nil {
+			t.Fatalf("register the test memory backend: %v", err)
+		}
+	}
+	// The declaration alone — env PIP_MEMORY_ADAPTER over the declared set —
+	// resolves the non-default backend.
+	t.Setenv(MemoryEnvVar, declared)
+	set := DeclaredAdapterSet(false, DefaultName)
+	if set.Memory != declared {
+		t.Fatalf("declared memory adapter = %q, want %q (the env declaration)", set.Memory, declared)
+	}
+	resolved, err := Default().ResolveSet(set)
+	if err != nil {
+		t.Fatalf("ResolveSet with a declared non-default memory backend: %v", err)
+	}
+	if resolved.Memory == nil || resolved.Memory.Name() != declared {
+		t.Fatalf("ResolveSet memory adapter = %v, want the declared non-default backend", resolved.Memory)
+	}
+	got, err := resolved.Memory.Search(t.Context(), "q")
+	if err != nil {
+		t.Fatalf("declared non-default backend Search: %v", err)
+	}
+	if got != `{"results":[{"id":"alt"}]}` {
+		t.Errorf("declared non-default backend answer = %q, want the backend's own answer", got)
+	}
+}
+
 // TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend pins S3: a declared
 // adapter whose backend is unavailable fails naming the adapter and the
 // missing backend — never a silent fallback to another adapter, never a
-// fake success. PIP-12 declares the memory and trust seams only (their
-// transports are future units), so their Use fails honestly.
+// fake success. The memory role's seam failure was replaced by the real
+// transport with roadmap PIP-11 (see
+// TestResolvedMemoryIsTheRealTransport); the trust seam is still declared
+// only, so its Use fails honestly.
 func TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend(t *testing.T) {
 	resolved, err := Default().ResolveSet(DefaultAdapterSet())
 	if err != nil {
@@ -164,11 +310,6 @@ func TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend(t *testing.T) {
 		seam Seam
 		want []string
 	}{
-		{
-			name: "memory seam over Rhizoma",
-			seam: resolved.Memory,
-			want: []string{"memory", "rhizoma", "Rhizoma", "unavailable"},
-		},
 		{
 			name: "trust seam over jai_istari",
 			seam: resolved.Trust,

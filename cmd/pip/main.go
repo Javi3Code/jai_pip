@@ -47,11 +47,16 @@
 // declares the jai_org family — inference over jai_inference, memory over
 // Rhizoma, trust/provenance over jai_istari — replaceable by declaration
 // alone (env PIP_MEMORY_ADAPTER / PIP_TRUST_ADAPTER over the jai_org
-// defaults), with no change to the agent loop. PIP-12 declares the memory
-// and trust seams only: their transports are future units, so a declared
-// seam fails honestly naming the adapter and the missing backend — never
-// a silent fallback, never a fake success. A declaration naming an unknown
-// adapter is a usage error naming that name.
+// defaults), with no change to the agent loop. The memory role carries the
+// real transport since roadmap PIP-11: the declared adapter "rhizoma"
+// resolves to the Rhizoma transport over the public `rhiz` CLI, and a
+// different memory backend plugs in by declaration alone; a failed memory
+// call fails honestly naming the backend and the missing binary — never a
+// silent fallback, never a partial or invented answer — following the
+// exit-2 contract when it surfaces through a run. The trust seam stays
+// declared-only until its transport lands: a declared trust seam fails
+// honestly naming the adapter and the missing backend. A declaration
+// naming an unknown adapter is a usage error naming that name.
 //
 // The production wiring (-resolver faust, the default) resolves the repo's
 // contract through the jai_faust binary and executes every command line
@@ -68,7 +73,8 @@
 //	   or adapter that is not registered
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
 //	   execution), an unavailable transport (e.g. omlx-client missing for
-//	   the default jai_inference connector), or the loop itself failed
+//	   the default jai_inference connector; a failed memory call naming
+//	   its backend follows the same contract), or the loop itself failed
 //
 // The `config` subcommand (feature pip-config-flow, S1-S4) runs the faust
 // config expertise flow: inspect the repo, propose a jai_faust.yml
@@ -121,10 +127,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "jai_inference); the loop speaks only the provider interface. The default")
 		fmt.Fprintln(stderr, "connector resolves to jai-inference's omlx-client transport; when")
 		fmt.Fprintln(stderr, "omlx-client is unavailable the run fails honestly with exit 2.")
-		fmt.Fprintln(stderr, "The declared adapter set declares the jai_org family: memory over Rhizoma")
-		fmt.Fprintln(stderr, "(env PIP_MEMORY_ADAPTER) and trust over jai_istari (env PIP_TRUST_ADAPTER),")
-		fmt.Fprintln(stderr, "replaceable by declaration alone; an unknown declared adapter name is a")
-		fmt.Fprintln(stderr, "usage error.")
+		fmt.Fprintln(stderr, "The declared adapter set declares the jai_org family: memory over Rhizoma's")
+		fmt.Fprintln(stderr, "public `rhiz` CLI (env PIP_MEMORY_ADAPTER, default rhizoma) and trust over")
+		fmt.Fprintln(stderr, "jai_istari (env PIP_TRUST_ADAPTER), replaceable by declaration alone; an")
+		fmt.Fprintln(stderr, "unknown declared adapter name is a usage error.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")

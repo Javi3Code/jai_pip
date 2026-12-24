@@ -54,7 +54,7 @@ PIP is built on pinned base versions:
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
 | jai_faust | `v1.9.0` | a separate binary; PIP reads its contract only through the public interfaces |
-| Rhizoma | `v0.8.0` | pinned base; the default adapter set declares the memory adapter over Rhizoma — declaration only, the transport is a future unit (roadmap PIP-11) — so the pin stays documentation-only until it lands |
+| Rhizoma | `v0.8.0` | a separate CLI (`rhiz`); the default memory adapter consumes only its public CLI surface (`rhiz search`, `rhiz context`), never its Python modules — the pin is the version that surface was verified against |
 
 The pins live in code as the `FaustVersion` and `RhizomaVersion` constants in
 `internal/version`, guarded by a test that fails on drift. A pin is a
@@ -73,18 +73,25 @@ adapter set (roadmap PIP-12, feature `pip-adapter-set` T1):
 | Role | Declared adapter | Backend | Declaration |
 | --- | --- | --- | --- |
 | inference | `jai_inference` | jai-inference's `omlx-client` CLI | `-provider` / env `PIP_PROVIDER` |
-| memory | `rhizoma` | Rhizoma (`v0.8.0`, pinned in `internal/version`) | env `PIP_MEMORY_ADAPTER` |
+| memory | `rhizoma` | Rhizoma's public `rhiz` CLI (`v0.8.0`, pinned in `internal/version`) | env `PIP_MEMORY_ADAPTER` |
 | trust / provenance | `jai_istari` | jai_istari's trust gate | env `PIP_TRUST_ADAPTER` |
 
 Every adapter is replaceable by declaration alone — a declared name, never
 a code change in the agent loop, which keeps speaking only its interfaces.
 A declaration naming an unknown adapter fails naming that name (exit 1, a
-usage error). PIP-12 declares the memory and trust seams only: their
-transports are future units (memory: roadmap PIP-11), so a declared seam
-fails honestly naming the adapter and the missing backend — never a silent
-fallback to another adapter, never a fake success. The inference adapter
-keeps its existing behavior: an unavailable `omlx-client` fails the run
-with exit 2.
+usage error). The memory role carries the real transport since roadmap
+PIP-11: the declared adapter `rhizoma` consumes Rhizoma only through its
+public `rhiz` CLI (`rhiz search` / `rhiz context`), never its Python
+modules; a failed memory call fails honestly naming the backend and the
+missing binary — never a silent fallback to another adapter, never a partial
+or invented answer — and follows the existing exit-2 contract when it
+surfaces through a run. A different memory backend plugs in by declaration
+alone (`PIP_MEMORY_ADAPTER` over a registered adapter), with no change to
+the agent loop. The trust seam stays declared-only until its transport
+lands: a declared trust seam fails honestly naming the adapter and the
+missing backend — never a silent fallback to another adapter, never a fake
+success. The inference adapter keeps its existing behavior: an unavailable
+`omlx-client` fails the run with exit 2.
 
 ## Implementation status
 
@@ -120,8 +127,17 @@ The core is implemented on `main` (commits through the hardening units):
   `jai_istari` (see [Declared adapter set](#declared-adapter-set)); every
   adapter is replaceable by declaration alone with no change to the agent
   loop, an unknown declared adapter name fails naming that name, and the
-  declared memory/trust seams fail honestly naming the adapter and the
-  missing backend until their transports land.
+  declared trust seam fails honestly naming the adapter and the missing
+  backend until its transport lands (the memory transport landed with
+  PIP-11).
+- **Memory adapter** (roadmap PIP-11, feature `pip-memory-adapter` T1):
+  memory access through the declared memory adapter — Rhizoma as the
+  default backend, consumed only through its public `rhiz` CLI (`rhiz
+  search` / `rhiz context`), never its Python modules; a missing `rhiz`
+  fails honestly naming the backend and the missing binary, a failed call
+  never returns a partial or invented answer, and a different backend
+  plugs in by declaration alone (`PIP_MEMORY_ADAPTER`) with no change to
+  the agent loop.
 
 What is still open: the PIP-04..PIP-10 roadmap (faust-config expertise
 flows, deployable isolated packaging, the 3D mascot, the eye → mouth prompt

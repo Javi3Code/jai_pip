@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
+	"github.com/Javi3Code/jai_pip/internal/memory"
 )
 
 const fixtureRepo = "../../internal/agent/testdata/fixture-repo"
@@ -593,6 +595,56 @@ func TestRunDeclaredAdapterSetDoesNotChangeTheLoop(t *testing.T) {
 	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "provider: jai_inference") {
+		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "do the thing") {
+		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
+	}
+}
+
+// staticTestMemoryAdapter is a deterministic stand-in memory backend for
+// the CLI-level plug-in test (S2): it speaks only the memory.Adapter
+// interface, never a backend-specific type.
+type staticTestMemoryAdapter struct{ doc string }
+
+func (a *staticTestMemoryAdapter) Name() string { return "cli-test-memory" }
+
+func (a *staticTestMemoryAdapter) Search(_ context.Context, _ string) (string, error) {
+	return a.doc, nil
+}
+
+func (a *staticTestMemoryAdapter) Context(_ context.Context, _ string, _ int) (string, error) {
+	return a.doc, nil
+}
+
+// TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone pins S2 at the CLI
+// level, unlike the PIP-12 placeholder: a different memory backend plugs in
+// by declaration alone — it registers under its own declared name and env
+// PIP_MEMORY_ADAPTER declares it — and the loop run stays intact: the loop
+// keeps speaking only its interfaces (no change to the agent loop), the run
+// completes through the declared inference adapter, and the report is
+// unchanged. Unlike the PIP-12 placeholder, the declared non-default
+// backend actually resolves (no exit-1 unknown-adapter failure).
+func TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone(t *testing.T) {
+	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
+	const declared = "cli-test-memory"
+	reg := memory.Default()
+	if _, exists := reg.Get(declared); !exists {
+		if err := reg.Register(memory.Connector{
+			Name: declared,
+			New:  func() memory.Adapter { return &staticTestMemoryAdapter{doc: `{"results":[]}`} },
+		}); err != nil {
+			t.Fatalf("register the test memory backend: %v", err)
+		}
+	}
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_MEMORY_ADAPTER", declared)
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 — the declared non-default memory backend must resolve (stderr: %s)", code, errBuf.String())
 	}
 	if !strings.Contains(out.String(), "provider: jai_inference") {
 		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
