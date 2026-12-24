@@ -1005,8 +1005,8 @@ func TestShellExecutorSymlinkedPwdDoesNotFalseRejectInRepoCwd(t *testing.T) {
 		t.Errorf("the command executed outside the repo (marker: %v)", statErr)
 	}
 
-	// E-boundary (independent verifier, odd/tasks/pip-advisory-followups.md
-	// L4): a ..-traversal out of a symlinked root stays fail-closed — the
+	// E-boundary (an independent-verifier follow-up): a ..-traversal out of
+	// a symlinked root stays fail-closed — the
 	// resolved declared cwd (the real parent, outside the repo) must not be
 	// allowed just because the symlinked path lexically contains it.
 	traversal := filepath.Join(link, "..", "outside")

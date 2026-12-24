@@ -1,5 +1,5 @@
 // Package config is PIP's faust config expertise flow (roadmap PIP-04,
-// feature odd/tasks/pip-config-flow.md T1, S1-S4): it inspects a repo
+// feature pip-config-flow): it inspects a repo
 // through jai_faust's public surface (`validate`, `show --json`,
 // `plan --json`), proposes a deterministic jai_faust.yml skeleton
 // iteratively until it validates, and walks the owner through the grant

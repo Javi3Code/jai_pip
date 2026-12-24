@@ -1,7 +1,6 @@
 {
   "title": "PIP — living 3D mascot",
   "brief": "Full-bleed product surface: PIP, the glossy white-sphere mascot with visor face, headphones and boom mic, alive in WebGL with breathing, blinking and drag-driven sway — its gadget rack (STT pill, TTS toggle, free slots) and the glassy prompt bar are real affordances on the body, and every state is reachable by interaction, not by a panel.",
-  "feature": "odd/tasks/pip-bootstrap.md",
   "artboards": [
     {
       "file": "01-living-ball.html",

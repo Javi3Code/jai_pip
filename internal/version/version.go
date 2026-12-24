@@ -13,12 +13,12 @@ package version
 const (
 	// FaustVersion is the pinned jai_faust version PIP's harness is built
 	// against (faust/v1 envelopes, exit codes 0-5, guard --stage pre-tool).
-	// Tag v1.9.0 = HEAD 9edfbf5 (odd/tasks/pip-version-bump-v19.md).
+	// Tag v1.9.0 = HEAD 9edfbf5.
 	FaustVersion = "v1.9.0"
 
 	// RhizomaVersion is the pinned Rhizoma version. The memory adapter
 	// (internal/memory) consumes Rhizoma through its public `rhiz` CLI; this
 	// pin is the version that consumption surface was verified against.
-	// Tag v0.8.0 = HEAD c73fe52 (odd/tasks/pip-version-bump-v18.md).
+	// Tag v0.8.0 = HEAD c73fe52.
 	RhizomaVersion = "v0.8.0"
 )

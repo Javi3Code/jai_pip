@@ -1,6 +1,6 @@
 package main
 
-// Hermetic packaging tests (feature odd/tasks/pip-packaging.md T1, S1-S3):
+// Hermetic packaging tests (feature pip-packaging):
 // the packaged artifact — the single static binary scripts/package.sh
 // produces — must run from an arbitrary directory against an arbitrary repo
 // with an empty PATH and only -faust-bin pointing at the fake faust

@@ -1,8 +1,8 @@
 #!/bin/sh
-# package.sh — build the single static pip artifact (feature
-# odd/tasks/pip-packaging.md T1, S1): CGO_ENABLED=0, -trimpath, stripped
-# ldflags. The artifact runs from anywhere over any repo's faust contract —
-# isolated, and not necessarily installed (S1's exit criterion).
+# package.sh — build the single static pip artifact (feature pip-packaging):
+# CGO_ENABLED=0, -trimpath, stripped ldflags. The artifact runs from anywhere
+# over any repo's faust contract — isolated, and not necessarily installed
+# (the packaging exit criterion).
 #
 # Usage: scripts/package.sh <output-path> [--force]
 #

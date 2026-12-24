@@ -1,6 +1,6 @@
 #!/bin/sh
 # Hermetic fake jai_faust for the packaging isolation test (feature
-# odd/tasks/pip-packaging.md T1, S3): like fake_faust.sh it emits canned
+# pip-packaging): like fake_faust.sh it emits canned
 # faust/v1 documents from $FAKE_FAUST_DIR and records every call, but it
 # uses SHELL BUILTINS ONLY — no external command — so it runs correctly
 # with an empty PATH, which the hermetic packaging test gives the pip

@@ -1,7 +1,7 @@
 package provider
 
 // The declared default adapter set (roadmap PIP-12, feature
-// odd/tasks/pip-adapter-set.md, T1, S1-S4): PIP's default wiring declares
+// pip-adapter-set): PIP's default wiring declares
 // the public jai_org family — inference over jai_inference, memory over
 // Rhizoma, trust/provenance over jai_istari — while every adapter stays
 // replaceable by declaration alone (a declared name, never a code change
@@ -16,7 +16,7 @@ package provider
 //
 // PIP-12 declared the memory and trust seams only. The memory seam's
 // honest failure was replaced by the real transport with roadmap PIP-11
-// (feature odd/tasks/pip-memory-adapter.md): the memory role resolves
+// (feature pip-memory-adapter): the memory role resolves
 // through the memory adapter registry — the default "rhizoma" name to the
 // Rhizoma transport over the public `rhiz` CLI, and any other registered
 // backend by declaration alone — while the trust seam stays declared-only

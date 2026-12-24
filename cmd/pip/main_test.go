@@ -403,7 +403,7 @@ func TestRunDeclaredConnectorSwapChangesProvider(t *testing.T) {
 // behavior of the default declared run: with nothing declared, the default
 // connector name jai_inference resolves to the jai-inference omlx-client
 // transport, so the default run completes through the fake omlx-client and
-// the report names the provider (feature odd/tasks/pip-jai-inference.md T1).
+// the report names the provider (feature pip-jai-inference).
 func TestRunDefaultConnectorUsesJaiInferenceTransport(t *testing.T) {
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
 	t.Setenv("PIP_PROVIDER", "")

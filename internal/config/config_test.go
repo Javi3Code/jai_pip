@@ -1,6 +1,6 @@
 package config_test
 
-// Config-flow tests (feature odd/tasks/pip-config-flow.md T1, S1-S4):
+// Config-flow tests (feature pip-config-flow):
 // offline with the fausttest harness and fixture repos with and without a
 // manifest. The fake jai_faust never touches the real binary, the network
 // or any machine state.

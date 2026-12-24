@@ -161,5 +161,5 @@ Everything in this document is specified. Nothing is implemented: no 3D scene,
 no physics, no gadgets, no state machine exists yet. A visual design
 direction — a self-contained living-3D artboard — lives at
 `design/pip-mascot-3d/01-living-ball.html`; it is a design reference, not an
-implementation. The build order lives in `odd/tasks/pip-roadmap.md`
-(local-only scaffolding, ignored by git; units PIP-06 through PIP-10).
+implementation. The build order is tracked in the project's internal
+roadmap, which is not part of this published repository.

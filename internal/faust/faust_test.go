@@ -226,7 +226,7 @@ func TestGuardAllowVerdict(t *testing.T) {
 func TestGuardDenyVerdictIsNotAnError(t *testing.T) {
 	f, c := fausttest.New(t)
 	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
-	v, err := c.GuardPreTool(context.Background(), t.TempDir(), "cat odd/tasks/feature.md")
+	v, err := c.GuardPreTool(context.Background(), t.TempDir(), "cat docs/feature.md")
 	if err != nil {
 		t.Fatalf("GuardPreTool on deny: %v (deny is a verdict, not an error)", err)
 	}

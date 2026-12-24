@@ -145,7 +145,7 @@ func TestRegistryNamesSorted(t *testing.T) {
 // connectors: the deterministic stub, the echo connector, the command
 // provider and the default name jai_inference are all registered. The
 // default name resolves to the jai-inference omlx-client transport adapter
-// (feature odd/tasks/pip-jai-inference.md T1); an unavailable omlx-client
+// (feature pip-jai-inference); an unavailable omlx-client
 // fails the run honestly at call time, never a fake success.
 func TestDefaultRegistryDeclaresBuiltInConnectors(t *testing.T) {
 	r := Default()

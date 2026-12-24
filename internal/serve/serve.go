@@ -6,7 +6,7 @@
 // the faust resolver with the guard gate (or the deterministic stub wiring
 // for tests).
 //
-// The API contract (odd/tasks/pip-prompt-shell.md, frozen — do not diverge):
+// The API contract (frozen — do not diverge):
 //
 //	POST /api/prompt, Content-Type application/json, body {"prompt": "<text>"}
 //	  success: {"ok": true, "response": "<text>", "exitCode": 0}  (HTTP 200)

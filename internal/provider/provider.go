@@ -132,7 +132,7 @@ func Default() *Registry {
 		New:  func() agent.Provider { return agent.CommandProvider{} },
 	})
 	// The default declared connector: the jai-inference transport adapter
-	// (feature odd/tasks/pip-jai-inference.md T1). It speaks
+	// (feature pip-jai-inference). It speaks
 	// `omlx-client chat --envelope`; an unavailable omlx-client fails the
 	// run honestly, never a fake success.
 	mustRegister(r, Connector{

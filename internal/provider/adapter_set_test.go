@@ -69,7 +69,7 @@ func (a *staticMemoryAdapter) Context(_ context.Context, _ string, _ int) (strin
 }
 
 // TestDefaultAdapterSetDeclaresJaiOrgFamily pins S1 (feature
-// odd/tasks/pip-adapter-set.md): PIP's default wiring declares the three
+// pip-adapter-set): PIP's default wiring declares the three
 // jai_org family adapters — the inference adapter over jai_inference, the
 // memory adapter over Rhizoma, and the trust/provenance adapter over
 // jai_istari.

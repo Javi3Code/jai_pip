@@ -1,5 +1,5 @@
 // Package memory implements PIP's memory adapter (roadmap PIP-11, feature
-// odd/tasks/pip-memory-adapter.md, T1, S1-S4): memory access through a
+// pip-memory-adapter): memory access through a
 // declared adapter whose default backend is Rhizoma (Q1: "Adaptador sobre
 // rizoma, pero dejaremos que puedan usar otra cosa").
 //
