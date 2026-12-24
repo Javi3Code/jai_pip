@@ -23,8 +23,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Javi3Code/jai_pip/internal/faust"
 )
@@ -197,11 +197,10 @@ var ErrCwdEscapesRepo = errors.New("declared cwd escapes the repo root")
 // closed (false) when a symlink in the path has no target to resolve to
 // (R1-cwd-final-component-symlink):
 //
-//   - the final component is a symlink: its target is resolved and the
-//     verdict is computed on the resolved target; a dangling symlink
-//     (unresolvable target) fails closed, because a verdict computed on the
-//     symlink path says nothing about where the child actually chdirs once
-//     the target exists;
+//   - the final component is a symlink that cannot be resolved (its target
+//     is dangling or unresolvable): fails closed, because a verdict computed
+//     on the symlink path says nothing about where the child actually
+//     chdirs once the target exists;
 //   - an ancestor component is a dangling symlink: same fail-closed rule.
 //
 // Residual TOCTOU window: the verdict is computed on the resolved target at
@@ -212,24 +211,17 @@ func resolveExistingPath(p string) (string, bool) {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r, true
 	}
-	// Final component symlink: EvalSymlinks failed, but the component may
-	// still exist as a symlink whose target resolves (or dangles). Resolve
-	// the target and compare on the resolved path; a dangling target fails
-	// closed as an escape.
+	// Final component is a symlink that EvalSymlinks could not resolve: its
+	// target is dangling or otherwise unresolvable, so there is no resolved
+	// target to compute a verdict on. Fail closed (R1-cwd-final-component-
+	// symlink). The "verdict computed on the resolved target" path this
+	// branch used to document is unreachable — EvalSymlinks(p) only fails
+	// for a symlink when its target is unresolvable, in which case
+	// EvalSymlinks(target) fails again — so it is removed (S7); the
+	// dangling-symlink fail-closed behavior is preserved and pinned by
+	// TestShellExecutorRejectsDanglingSymlinkDeclaredCwd.
 	if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(p)
-		if err != nil {
-			return "", false
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(p), target)
-		}
-		r, err := filepath.EvalSymlinks(target)
-		if err != nil {
-			// Dangling/unresolvable target: fail closed.
-			return "", false
-		}
-		return r, true
+		return "", false
 	}
 	var tail []string
 	cur := p
@@ -254,30 +246,102 @@ func resolveExistingPath(p string) (string, bool) {
 	}
 }
 
-var (
-	caseInsensitiveOnce sync.Once
-	caseInsensitiveFS   bool
-)
+// caseSensitivityProbe determines whether the filesystem holding the given
+// path is case-insensitive. It is a package-level func var — the S5
+// injection seam — so tests on case-sensitive hosts can exercise the
+// case-insensitive allow branch without skipping. The production value is
+// probeCaseSensitivity, which probes the filesystem holding the path
+// read-only. The seam is consulted per check (no process-global cache), so
+// the verdict is never a single bool that goes stale across volumes (S1).
+var caseSensitivityProbe = probeCaseSensitivity
 
-// fsIsCaseInsensitive probes once per process whether the filesystem is
-// case-insensitive (macOS APFS default, Windows NTFS): create a temp file,
-// stat it under a different case. The result is cached (sync.Once) so the
-// probe runs at most once per process.
-func fsIsCaseInsensitive() bool {
-	caseInsensitiveOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "pip-fs-probe")
-		if err != nil {
-			return
+// probeCaseSensitivity probes read-only whether the filesystem holding
+// rootPath is case-insensitive (macOS APFS default, Windows NTFS) — S1: it
+// examines the filesystem that actually holds the repo root, never TMPDIR,
+// and never writes into any repository. It stats a case-variant of the
+// existing rootPath and compares directory identity with os.SameFile:
+//
+//   - the case-variant does not exist: the filesystem distinguishes case
+//     (case-sensitive);
+//   - the case-variant exists and is the same directory (same inode): the
+//     filesystem folds case (case-insensitive);
+//   - the case-variant exists but is a different directory: a genuinely
+//     distinct path, i.e. a case-sensitive filesystem where both cases exist.
+func probeCaseSensitivity(rootPath string) (bool, error) {
+	base, err := os.Stat(rootPath)
+	if err != nil {
+		return false, fmt.Errorf("stat repo root %q: %w", rootPath, err)
+	}
+	variant, ok := caseVariant(rootPath)
+	if !ok {
+		return false, fmt.Errorf("cannot derive a case-variant of %q", rootPath)
+	}
+	v, err := os.Stat(variant)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil // case-sensitive: the case-variant does not exist
 		}
-		defer func() { _ = os.RemoveAll(dir) }()
-		p := filepath.Join(dir, "CaseProbe.txt")
-		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-			return
+		return false, fmt.Errorf("stat case-variant %q: %w", variant, err)
+	}
+	return os.SameFile(base, v), nil
+}
+
+// caseVariant returns p with the case of its first cased rune flipped, and
+// reports whether such a variant could be derived.
+func caseVariant(p string) (string, bool) {
+	for i, r := range p {
+		if !unicode.IsLetter(r) {
+			continue
 		}
-		_, err = os.Stat(filepath.Join(dir, "caseprobe.txt"))
-		caseInsensitiveFS = err == nil
-	})
-	return caseInsensitiveFS
+		var flipped rune
+		if unicode.IsUpper(r) {
+			flipped = unicode.ToLower(r)
+		} else {
+			flipped = unicode.ToUpper(r)
+		}
+		if flipped == r {
+			continue
+		}
+		return p[:i] + string(flipped) + p[i+len(string(r)):], true
+	}
+	return "", false
+}
+
+// caseFoldCorroborated reports whether a case-folded containment allow of
+// declared — which case-folds to inRepo under the repo root — is
+// corroborated by directory identity (S2). Case-folded containment alone
+// must not allow: a declared cwd that names a DIFFERENT directory than the
+// in-repo path it case-folds to is rejected fail-closed on case-sensitive
+// filesystems, so a case-differing path naming a directory outside the repo
+// cannot be false-allowed.
+//
+//   - the declared cwd does not exist: it names no directory, so there is
+//     no different-directory false-allow to guard against; it is within the
+//     case-folded repo boundary (and a non-existent cwd cannot execute), so
+//     the case-folded containment stands;
+//   - the declared cwd exists but the in-repo path does not: they are not
+//     the same directory — not corroborated;
+//   - both exist: corroborated only when they are the same directory
+//     (os.SameFile).
+func caseFoldCorroborated(declared, inRepo string) bool {
+	d, err1 := os.Stat(declared)
+	if err1 != nil {
+		return true
+	}
+	i, err2 := os.Stat(inRepo)
+	if err2 != nil {
+		return false
+	}
+	return os.SameFile(d, i)
+}
+
+// pathEscapes reports whether dir resolves outside root via filepath.Rel.
+func pathEscapes(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return true
+	}
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // cwdEscapesRepo reports whether dir resolves outside repoRoot. Both sides
@@ -287,36 +351,64 @@ func fsIsCaseInsensitive() bool {
 // Both sides are absolutized before the Rel comparison (R3-cwd-boundary-
 // relative-repo-root): a relative executor dir combined with an absolute
 // declared cwd is an unrelatable pair for filepath.Rel even when the
-// declared cwd is inside the repo. On case-insensitive filesystems the
-// comparison folds case (R3-cwd-boundary-case-folding): a declared cwd
-// differing only in case from the repo root path names the same directory
-// and must not be false-rejected; on case-sensitive filesystems the exact
-// comparison stays.
-func cwdEscapesRepo(repoRoot, dir string) bool {
+// declared cwd is inside the repo.
+//
+// When the exact comparison says escape, the case-folding path is
+// considered (R3-cwd-boundary-case-folding): a declared cwd differing only
+// in case from the repo root path may name the same directory on a
+// case-insensitive filesystem and must not be false-rejected (S3). The
+// case-sensitivity determination probes the filesystem holding the repo
+// root (S1), and a case-folded allow is corroborated by directory identity
+// (S2) so a case-differing path naming a different directory outside the
+// repo is rejected fail-closed. The second return value carries the probe
+// error when the determination degraded, so the caller can name it (S4).
+func cwdEscapesRepo(repoRoot, dir string) (bool, error) {
 	rootResolved, rootOK := resolveExistingPath(repoRoot)
 	dirResolved, dirOK := resolveExistingPath(dir)
 	if !rootOK || !dirOK {
 		// Fail closed: a dangling symlink in either path has no resolved
 		// target to compare on (R1-cwd-final-component-symlink).
-		return true
+		return true, nil
 	}
 	absRoot, err := filepath.Abs(rootResolved)
 	if err != nil {
-		return true
+		return true, nil
 	}
 	absDir, err := filepath.Abs(dirResolved)
 	if err != nil {
-		return true
+		return true, nil
 	}
-	if fsIsCaseInsensitive() {
-		absRoot = strings.ToLower(absRoot)
-		absDir = strings.ToLower(absDir)
+	if !pathEscapes(absRoot, absDir) {
+		return false, nil // exact containment: inside the repo
 	}
-	rel, err := filepath.Rel(absRoot, absDir)
+	// The exact comparison says escape. Consider case-folding, but only with
+	// the filesystem that holds the repo root (S1) and corroborated by
+	// directory identity (S2).
+	caseInsensitive, probeErr := caseSensitivityProbe(absRoot)
+	if probeErr != nil {
+		// S4: no silent degradation — fall back to the exact comparison
+		// (which says escape) and surface the probe failure to the caller.
+		return true, probeErr
+	}
+	if !caseInsensitive {
+		return true, nil
+	}
+	foldedRoot := strings.ToLower(absRoot)
+	foldedDir := strings.ToLower(absDir)
+	if pathEscapes(foldedRoot, foldedDir) {
+		return true, nil
+	}
+	// Case-folded containment would allow. Corroborate with directory
+	// identity (S2): the declared cwd must be the same directory as the
+	// in-repo path it case-folds to.
+	rel, err := filepath.Rel(foldedRoot, foldedDir)
 	if err != nil {
-		return true
+		return true, nil
 	}
-	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if !caseFoldCorroborated(absDir, filepath.Join(absRoot, rel)) {
+		return true, nil
+	}
+	return false, nil
 }
 
 // limitedBuffer is a bytes.Buffer that ingests at most limit bytes: it
@@ -381,8 +473,14 @@ func (s ShellExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 		// Fail-closed boundary (S2): a declared cwd that resolves outside
 		// the repo root — relative ("../…") or absolute outside the repo
 		// root — is rejected with a named error and the command does not
-		// run.
-		if cwdEscapesRepo(s.Dir, dir) {
+		// run. When the case-sensitivity determination degraded, the error
+		// names it (S4) instead of degrading silently.
+		escapes, probeErr := cwdEscapesRepo(s.Dir, dir)
+		if escapes {
+			if probeErr != nil {
+				return "", fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q (case-sensitivity probe degraded, exact comparison applied: %v)",
+					ErrCwdEscapesRepo, attrs.Cwd, dir, s.Dir, probeErr)
+			}
 			return "", fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q",
 				ErrCwdEscapesRepo, attrs.Cwd, dir, s.Dir)
 		}
