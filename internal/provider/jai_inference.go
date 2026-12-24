@@ -210,7 +210,8 @@ func (p *JaiInferenceProvider) binary() (string, error) {
 // the task, asking for one ordered step per line.
 func planPrompt(prompt string, c agent.Contract) string {
 	var b strings.Builder
-	b.WriteString("You are PIP, a mini agent working over a repository contract.\n")
+	b.WriteString(agent.SystemPrompt)
+	b.WriteString("\n\nYou are PIP, a mini agent working over a repository contract.\n")
 	fmt.Fprintf(&b, "Repo: %s\n", c.Name)
 	if len(c.Tasks) > 0 {
 		b.WriteString("Tasks:\n")
@@ -226,7 +227,8 @@ func planPrompt(prompt string, c agent.Contract) string {
 // actPrompt builds the Act inference prompt for one plan step.
 func actPrompt(prompt, step string) string {
 	var b strings.Builder
-	b.WriteString("You are PIP, a mini agent working over a repository contract.\n")
+	b.WriteString(agent.SystemPrompt)
+	b.WriteString("\n\nYou are PIP, a mini agent working over a repository contract.\n")
 	fmt.Fprintf(&b, "Task: %s\n", prompt)
 	fmt.Fprintf(&b, "Step: %s\n", step)
 	b.WriteString("Reply with the observation for this step.")

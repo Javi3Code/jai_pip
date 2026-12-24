@@ -111,6 +111,31 @@ func TestJaiInferenceProviderPlanAct(t *testing.T) {
 	}
 }
 
+// TestPlanPromptIncludesSystemPrompt pins that the Plan inference prompt
+// carries PIP's system prompt (agent.SystemPrompt) ahead of the contract
+// context and the task.
+func TestPlanPromptIncludesSystemPrompt(t *testing.T) {
+	got := planPrompt("add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}})
+	if !strings.Contains(got, agent.SystemPrompt) {
+		t.Error("planPrompt does not include agent.SystemPrompt")
+	}
+	if !strings.Contains(got, "add a greeting") {
+		t.Error("planPrompt does not carry the task")
+	}
+}
+
+// TestActPromptIncludesSystemPrompt pins that the Act inference prompt
+// carries PIP's system prompt (agent.SystemPrompt) ahead of the step.
+func TestActPromptIncludesSystemPrompt(t *testing.T) {
+	got := actPrompt("add a greeting", "step one")
+	if !strings.Contains(got, agent.SystemPrompt) {
+		t.Error("actPrompt does not include agent.SystemPrompt")
+	}
+	if !strings.Contains(got, "step one") {
+		t.Error("actPrompt does not carry the step")
+	}
+}
+
 // TestJaiInferenceProviderMissingBinary pins the S3 honesty rule: a missing
 // omlx-client binary fails naming the transport — never a fake success.
 func TestJaiInferenceProviderMissingBinary(t *testing.T) {
