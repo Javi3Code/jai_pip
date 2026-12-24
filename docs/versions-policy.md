@@ -12,7 +12,7 @@ the code-level pins — the constants in `internal/version` (`FaustVersion`,
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
 | jai_faust | `v1.9.0` | separate binary; PIP reads the contract only through its public interfaces |
-| Rhizoma | `v0.8.0` | pinned base; the adapter that consumes it is a future unit — no adapter code in the repo yet |
+| Rhizoma | `v0.8.0` | pinned base; the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search` / `rhiz context`) |
 
 Verified in `odd/tasks/pip-base-versions.md` (2026-12-23): jai_faust tag
 `v1.7.1` (annotated tag → HEAD `b83205b`), Rhizoma tag `v0.7.0` (HEAD
@@ -97,12 +97,14 @@ after the bump:
   the default `jai_inference` wiring) still connects through the same
   interfaces; changing the connector must still change the provider without
   a code change in the loop.
-- **Rhizoma adapter surface** — no adapter code exists in jai_pip today; this
-  bullet applies to the adapter once it lands as a future unit. Until then the
-  Rhizoma pin is documentation-only (the pin itself remains a deliberate
-  request per the rule above). Once the adapter exists, its contract with
-  Rhizoma must still match; any interface change in the new Rhizoma version is
-  readapted in the adapter, never leaked into the loop.
+- **Rhizoma adapter surface** — the memory adapter (`internal/memory`)
+  consumes Rhizoma through its public `rhiz` CLI (`rhiz search --query <q>`
+  and `rhiz context --query <q> --max-tokens <n>`, each emitting one stable
+  JSON document on stdout with exit codes 0/1/2). This bullet applies to
+  that adapter: its contract with Rhizoma must still match; any interface
+  change in the new Rhizoma version is readapted in the adapter, never
+  leaked into the loop (the pin itself remains a deliberate request per the
+  rule above).
 
 ## Readaptation procedure
 

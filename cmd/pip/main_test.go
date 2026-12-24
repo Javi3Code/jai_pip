@@ -15,6 +15,7 @@ import (
 
 const fixtureRepo = "../../internal/agent/testdata/fixture-repo"
 const fakeOmlxScriptRel = "../../internal/provider/testdata/fake_omlx_client.sh"
+const fakeRhizScriptRel = "../../internal/memory/testdata/fake_rhiz.sh"
 
 func TestRunSuccess(t *testing.T) {
 	var out, errBuf bytes.Buffer
@@ -651,6 +652,43 @@ func TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "do the thing") {
 		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
+	}
+}
+
+// TestRunNeverInvokesTheMemoryBackend pins the PIP-11 honesty boundary at
+// the CLI level (the verifier's durable regression pin): the memory role is
+// declared and its transport — the Rhizoma adapter over the public `rhiz`
+// CLI — resolves, but a loop run never invokes it: the loop must keep
+// speaking only the interface. The fake `rhiz` is present on PATH (it
+// records every invocation in calls.log), so a successful run must leave
+// calls.log absent.
+func TestRunNeverInvokesTheMemoryBackend(t *testing.T) {
+	// The declared inference transport still runs: the default connector
+	// resolves to jai-inference's omlx-client transport, so the fake
+	// omlx-client must be on PATH for the run to complete (exit 0).
+	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
+	dir := t.TempDir()
+	t.Setenv("FAKE_RHIZ_DIR", dir)
+	src, err := filepath.Abs(fakeRhizScriptRel)
+	if err != nil {
+		t.Fatalf("resolve fake rhiz script: %v", err)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read fake rhiz script: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rhiz"), data, 0o755); err != nil {
+		t.Fatalf("write fake rhiz: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PIP_PROVIDER", "")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "calls.log")); !os.IsNotExist(err) {
+		t.Errorf("the run invoked the memory backend — the loop must keep speaking only the interface (calls.log stat: %v)", err)
 	}
 }
 

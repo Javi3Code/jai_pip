@@ -334,3 +334,19 @@ func TestRhizomaReplyExceedsIngestionBound(t *testing.T) {
 		t.Errorf("error does not name the ingestion bound:\n%s", err)
 	}
 }
+
+// TestRhizomaReplyAtIngestionBoundSucceeds pins the other side of the
+// ingestion bound (the verifier's durable regression pin): a reply of
+// EXACTLY maxMemoryReplyBytes succeeds — the bound itself is within bound.
+// The over-bound side is pinned by TestRhizomaReplyExceedsIngestionBound.
+func TestRhizomaReplyAtIngestionBoundSucceeds(t *testing.T) {
+	bin := fakeRhiz(t, strings.Repeat("x", maxMemoryReplyBytes), 0, "", "", 0, "")
+	a := &RhizomaAdapter{Bin: bin}
+	got, err := a.Search(t.Context(), "deployment")
+	if err != nil {
+		t.Fatalf("Search with a reply of exactly the bound: %v", err)
+	}
+	if len(got) != maxMemoryReplyBytes {
+		t.Errorf("document length = %d, want %d (the bound itself is within bound)", len(got), maxMemoryReplyBytes)
+	}
+}
