@@ -22,6 +22,27 @@ commits past the tag). Previous pins
 were verified in `odd/tasks/pip-core.md` Log L4 (2026-12-23): jai_faust tag
 `v1.6.1` (HEAD `0c8a596`), Rhizoma tag `v0.6.7` (HEAD `4f59dc5`).
 
+Verified in `odd/tasks/pip-version-bump-v18.md` (2026-12): jai_faust tag
+`v1.8.0` (tag → HEAD `130e79f`), Rhizoma tag `v0.8.0` (tag → HEAD `c73fe52`).
+The re-check checklist was executed against the real binaries built from
+source at those tags (jai_faust `cmd/jai_faust` from a clean clone of the tag
+commit; PIP at `123f79f`): the faust/v1 envelope holds on every contract read
+(`validate --json`, `show --json`, `session --json`, `plan --json`,
+`show --task --json`) — exactly one JSON document each, schema `faust/v1`,
+every field PIP parses present, additive-only; exit codes 0/2/3/5 hold (0 ok,
+2 invalid config, 3 not found, 5 guard deny / capability not granted); the
+`guard --stage pre-tool` verdict shape is unchanged (stage/decision/violations/
+limits/next/provenance; deny violations carry code/pattern/input/boundary/
+rule/reason); `--profile` is additive and unused by PIP (base-manifest
+behavior without it; profile failures reuse exit 2); end-to-end, one task
+through the loop with the real binary as `-faust-bin`: a guard verdict
+precedes every executed command line and a deny blocks execution (exit 2, the
+command never runs). Rhizoma adapter surface: no adapter code exists in jai_pip
+(the pin is documentation-only; go.mod has zero Rhizoma dependencies), so
+there is no interface to re-verify in code; Rhizoma v0.8.0's delta (keyless
+loopback inference, pinned preset) touches no PIP-consumed interface. No
+readaptation points; the pins stand.
+
 ## The rule: the pin is a deliberate request, never silent
 
 A base-version pin changes only when a **future wave explicitly requests the
