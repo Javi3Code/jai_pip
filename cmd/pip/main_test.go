@@ -607,3 +607,58 @@ func TestRunServeRejectsPositionalArgs(t *testing.T) {
 		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
 	}
 }
+
+// TestRunDeclaredCwdEscapingRepoFailsClosed pins S2 at the CLI level: a
+// declared command whose cwd escapes the repo root — relative ("../…") or
+// absolute outside — fails the loop with exit 2 and the named boundary
+// error (naming the repo root and the offending cwd), and the command never
+// executes (no marker anywhere the command could have landed).
+func TestRunDeclaredCwdEscapingRepoFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatalf("MkdirAll repo: %v", err)
+	}
+	escape := filepath.Join(root, "escape")
+	if err := os.MkdirAll(escape, 0o755); err != nil {
+		t.Fatalf("MkdirAll escape: %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		declared string
+		marker   string
+	}{
+		{"relative escape", "../escape", "rel-marker"},
+		{"absolute outside", escape, "abs-marker"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := fausttest.New(t)
+			f.Set(t, "show", fausttest.EnvDoc("show", true, fmt.Sprintf(
+				`{"name":"fixture-repo","commands":{"mark":{"cmd":"touch %s","cwd":%q,"timeout_s":30,"env":{}}}}`,
+				tc.marker, tc.declared), 0), 0)
+
+			var out, errBuf bytes.Buffer
+			code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands"}, &out, &errBuf)
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2 (fail-closed cwd boundary; stderr: %s)", code, errBuf.String())
+			}
+			for _, want := range []string{"escapes the repo root", tc.declared, repo} {
+				if !strings.Contains(errBuf.String(), want) {
+					t.Errorf("stderr does not contain %q:\n%s", want, errBuf.String())
+				}
+			}
+			if out.Len() != 0 {
+				t.Errorf("stdout not empty on loop failure: %q", out.String())
+			}
+			// No execution: the marker must not appear wherever the command
+			// could have landed (the escape dir, the repo, or their parent).
+			for _, dir := range []string{escape, root, repo} {
+				if _, statErr := os.Stat(filepath.Join(dir, tc.marker)); !os.IsNotExist(statErr) {
+					t.Fatalf("escaping command ran anyway: marker %q exists (stat err: %v)", filepath.Join(dir, tc.marker), statErr)
+				}
+			}
+		})
+	}
+}

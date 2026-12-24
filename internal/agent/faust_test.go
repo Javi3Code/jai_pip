@@ -364,10 +364,17 @@ func TestShellExecutorHonorsDeclaredTimeoutS(t *testing.T) {
 
 // TestShellExecutorHonorsDeclaredCwd pins the cwd attribute: the command
 // runs in the declared directory, not the executor's (R3-declared-command-
-// attrs-dropped).
+// attrs-dropped). The declared cwd is inside the repo: an absolute declared
+// cwd outside the repo root is rejected fail-closed (see
+// TestShellExecutorRejectsEscapingDeclaredCwd), so the honored-cwd case has
+// to live inside the boundary.
 func TestShellExecutorHonorsDeclaredCwd(t *testing.T) {
-	declared := t.TempDir()
-	s := ShellExecutor{Dir: t.TempDir()}
+	repo := t.TempDir()
+	declared := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(declared, 0o755); err != nil {
+		t.Fatalf("MkdirAll sub: %v", err)
+	}
+	s := ShellExecutor{Dir: repo}
 	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: declared})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -430,16 +437,79 @@ func TestShellExecutorResolvesDeclaredCwdAgainstRepo(t *testing.T) {
 	if got := cwdOf(t, "sub"); got != resolved(t, filepath.Join(repo, "sub")) {
 		t.Errorf(`cwd "sub" ran at %q, want %q`, got, resolved(t, filepath.Join(repo, "sub")))
 	}
+	// An absolute declared cwd inside the repo is used as-is.
+	absInside := filepath.Join(repo, "sub")
+	if got := cwdOf(t, absInside); got != resolved(t, absInside) {
+		t.Errorf(`absolute cwd %q ran at %q, want %q`, absInside, got, resolved(t, absInside))
+	}
 	// An empty declared cwd keeps its current behavior: the executor's own
 	// directory applies.
 	if got := cwdOf(t, ""); got != resolved(t, repo) {
 		t.Errorf(`cwd "" ran at %q, want the executor dir %q (unchanged behavior)`, got, resolved(t, repo))
 	}
-	// A declared cwd that escapes the repo keeps the existing boundary
-	// semantics: relative resolution against the repo root with no new
-	// rejection — preserved, not widened.
-	if got := cwdOf(t, "../escape"); got != resolved(t, escape) {
-		t.Errorf(`cwd "../escape" ran at %q, want the repo-relative escape dir %q`, got, resolved(t, escape))
+	// A declared cwd that escapes the repo is rejected fail-closed (S2):
+	// the command does not run.
+	out, err := s.Execute(context.Background(), "pwd", DeclaredCommand{Cwd: "../escape"})
+	if err == nil {
+		t.Errorf(`cwd "../escape": expected fail-closed rejection, got nil error (out=%q)`, out)
+	} else if !errors.Is(err, ErrCwdEscapesRepo) {
+		t.Errorf(`cwd "../escape": error = %v, want it to wrap ErrCwdEscapesRepo`, err)
+	}
+}
+
+// TestShellExecutorRejectsEscapingDeclaredCwd pins the S2 fail-closed
+// boundary: a declared cwd that resolves outside the repo root — relative
+// ("../…") or absolute outside the repo root — is rejected with a named
+// error naming the boundary and the offending cwd, and the command does not
+// run.
+func TestShellExecutorRejectsEscapingDeclaredCwd(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatalf("MkdirAll repo/sub: %v", err)
+	}
+	escape := filepath.Join(root, "escape")
+	if err := os.MkdirAll(escape, 0o755); err != nil {
+		t.Fatalf("MkdirAll escape: %v", err)
+	}
+	s := ShellExecutor{Dir: repo}
+
+	cases := []struct {
+		name     string
+		declared string
+	}{
+		{"relative escape", "../escape"},
+		{"relative parent", ".."},
+		{"absolute outside", escape},
+		{"absolute parent", root},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := s.Execute(context.Background(), "touch escape-ran-marker", DeclaredCommand{Cwd: tc.declared})
+			if err == nil {
+				t.Fatalf("cwd %q: expected fail-closed rejection, got nil error (out=%q)", tc.declared, out)
+			}
+			if !errors.Is(err, ErrCwdEscapesRepo) {
+				t.Errorf("cwd %q: error = %v, want it to wrap ErrCwdEscapesRepo", tc.declared, err)
+			}
+			if out != "" {
+				t.Errorf("cwd %q: output = %q, want empty (the command must not run)", tc.declared, out)
+			}
+			// No execution: the marker must not appear wherever the command
+			// could have landed (the escape dir, the repo, or their parent).
+			for _, dir := range []string{escape, root, repo} {
+				if _, statErr := os.Stat(filepath.Join(dir, "escape-ran-marker")); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("cwd %q: the command executed (marker %q: %v)", tc.declared, filepath.Join(dir, "escape-ran-marker"), statErr)
+				}
+			}
+			// The rejection names the boundary (the repo root) and the
+			// offending declared cwd.
+			for _, want := range []string{tc.declared, repo} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want it to name %q", err, want)
+				}
+			}
+		})
 	}
 }
 

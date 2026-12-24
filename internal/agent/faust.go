@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/faust"
@@ -181,6 +182,48 @@ const (
 // the ingestion bound (R4-unbounded-command-output).
 var ErrCommandOutputBound = errors.New("command output exceeded the ingestion bound")
 
+// ErrCwdEscapesRepo is the named error for a declared command cwd that
+// resolves outside the repo root (S2 fail-closed boundary): the command
+// does not run — a manifest cannot place execution outside the repository
+// it declares.
+var ErrCwdEscapesRepo = errors.New("declared cwd escapes the repo root")
+
+// resolveExistingPath resolves symlinks in p: the deepest existing ancestor
+// is resolved and the missing tail re-appended, so a declared cwd that does
+// not exist yet is still compared on the same footing as the repo root.
+func resolveExistingPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	var tail []string
+	cur := p
+	for {
+		tail = append(tail, filepath.Base(cur))
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p)
+		}
+		if r, err := filepath.EvalSymlinks(parent); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				r = filepath.Join(r, tail[i])
+			}
+			return r
+		}
+		cur = parent
+	}
+}
+
+// cwdEscapesRepo reports whether dir resolves outside repoRoot. Both sides
+// are resolved through symlinks (a symlinked repo root must not produce a
+// false escape verdict); a pair that cannot be related fails closed.
+func cwdEscapesRepo(repoRoot, dir string) bool {
+	rel, err := filepath.Rel(resolveExistingPath(repoRoot), resolveExistingPath(dir))
+	if err != nil {
+		return true
+	}
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // limitedBuffer is a bytes.Buffer that ingests at most limit bytes: it
 // bounds a child's output the way io.LimitReader bounds a read, so a
 // command that streams an unbounded reply cannot grow PIP's memory.
@@ -212,7 +255,8 @@ func (l *limitedBuffer) String() string { return l.buf.String() }
 
 // ShellExecutor executes a command line through the system shell in Dir.
 // Dir is the repo root PIP was given: it anchors both the default working
-// directory and the resolution of a declared command's relative cwd.
+// directory and the resolution of a declared command's relative cwd, and it
+// is the boundary a declared cwd may not escape (S2).
 type ShellExecutor struct {
 	Dir string
 	// timeout bounds one command when the caller's context carries no
@@ -232,13 +276,20 @@ func (s ShellExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 		// The declared cwd resolves against the repo root the executor
 		// was configured with (the repo PIP was given), not against the
 		// pip process cwd: "." runs at the repo root, "sub" at repo/sub.
-		// An absolute declared cwd keeps its existing semantics (used
-		// as-is); no boundary check is added — the existing semantics
-		// are preserved, not widened.
+		// An absolute declared cwd inside the repo keeps its existing
+		// semantics (used as-is).
 		if filepath.IsAbs(attrs.Cwd) {
 			dir = attrs.Cwd
 		} else {
 			dir = filepath.Join(s.Dir, attrs.Cwd)
+		}
+		// Fail-closed boundary (S2): a declared cwd that resolves outside
+		// the repo root — relative ("../…") or absolute outside the repo
+		// root — is rejected with a named error and the command does not
+		// run.
+		if cwdEscapesRepo(s.Dir, dir) {
+			return "", fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q",
+				ErrCwdEscapesRepo, attrs.Cwd, dir, s.Dir)
 		}
 	}
 	// Bound the invocation: the declared command's timeout_s wins when
