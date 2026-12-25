@@ -9,6 +9,9 @@
 //     determinism.
 //   - Provider: how work is planned and acted on. Providers connect through
 //     this interface; no provider-specific code lives in the loop.
+//   - memory.Adapter: how the loop reaches a memory backend (the declared
+//     memory role). The loop speaks only the Adapter interface, never a
+//     backend; an unresolved memory role (nil adapter) is an honest skip.
 package agent
 
 import (
@@ -22,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/events"
+	"github.com/Javi3Code/jai_pip/internal/memory"
 	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
@@ -82,6 +86,28 @@ type Contract struct {
 // ContractResolver resolves the working repo's contract.
 type ContractResolver interface {
 	Resolve(ctx context.Context, repoPath string) (Contract, error)
+}
+
+// MemoryMaxTokens is the documented token budget the loop requests from
+// the memory adapter for the prompt context bundle (S3): a bounded
+// retrieval so the memory section cannot crowd out the contract and the
+// task. The adapter enforces the budget (the Rhizoma transport passes it
+// to `rhiz context --max-tokens`); the value is a named constant, never an
+// invented number per call.
+const MemoryMaxTokens = 2048
+
+// MemorySink is the optional Provider capability for the loop's memory
+// retrieval (S3): a provider that consumes the retrieved memory context
+// implements it, and the loop hands the context bundle through it before
+// the first model call. A provider that does not implement it receives no
+// memory context and builds its prompts byte-identical to a run without
+// memory retrieval.
+type MemorySink interface {
+	// SetMemoryContext hands the provider the retrieved memory context
+	// bundle (the backend's public document, verbatim); the loop calls it on
+	// every run, the empty string included, so a reused provider never
+	// carries a previous run's context. An empty bundle adds no section.
+	SetMemoryContext(memoryContext string)
 }
 
 // Provider is the seam through which the loop reaches a model provider.
@@ -164,7 +190,14 @@ func durationMS(start time.Time) int64 { return time.Since(start).Milliseconds()
 // inside the store and ignored; it never fails a run. sessionID is the id
 // the record is written under (empty with an enabled store declares a fresh
 // one).
-func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, sessionID string) (Report, error) {
+//
+// mem carries the resolved memory adapter (S3): when declared, the loop
+// retrieves the memory context bundle for the prompt before the first model
+// call and hands it to a provider that consumes it (MemorySink). Retrieval
+// is best-effort — a failed retrieval is reported honestly in the event
+// stream and the loop continues; a nil adapter (memory not resolved) is an
+// honest skip.
+func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter) (Report, error) {
 	loopStart := time.Now()
 	em.Emit(events.SessionStarted, map[string]any{
 		"repo":     filepath.Clean(repo),
@@ -191,12 +224,21 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		"duration_ms": durationMS(resolveStart),
 		"name":        contract.Name,
 	})
-	// The loop has no memory retrieval seam: MEMORY_RETRIEVED reports that
-	// honestly instead of inventing a retrieval that never ran.
-	em.Emit(events.MemoryRetrieved, map[string]any{
-		"outcome":   "skipped",
-		"retrieved": 0,
-	})
+	// Memory retrieval (S3): the loop retrieves the memory context bundle
+	// for the user's request through the declared memory adapter before the
+	// first model call — best-effort: a retrieval failure is reported
+	// honestly and the loop continues; an unresolved memory role is an
+	// honest skip. The retrieved context reaches a provider that consumes
+	// it (MemorySink) before Plan; a provider without the capability
+	// builds byte-identical prompts.
+	memoryContext := retrieveMemory(ctx, em, mem, prompt)
+	// Every run sets the provider's memory context to this run's retrieval
+	// result — the empty string included — so a provider instance reused
+	// across runs (`pip serve` keeps one s.opts.Provider) never folds a
+	// previous run's context into this run's prompts.
+	if sink, ok := p.(MemorySink); ok {
+		sink.SetMemoryContext(memoryContext)
+	}
 	planStart := time.Now()
 	plan, err := p.Plan(ctx, prompt, contract)
 	if err != nil {
@@ -361,20 +403,54 @@ func stateRecord(sessionID string, rep Report, lastCompleted int, results []stri
 	}
 }
 
+// retrieveMemory performs the loop's memory retrieval (S3) and emits the
+// MEMORY_RETRIEVED outcome: skipped when the memory role is not resolved
+// (nil adapter), error with the failure detail when retrieval fails (the
+// loop continues — memory is best-effort; an adapter error is never
+// reported as an empty ok), ok with the retrieved size when it succeeds.
+// It returns the retrieved context bundle ("" when nothing was retrieved).
+func retrieveMemory(ctx context.Context, em *events.Emitter, mem memory.Adapter, query string) string {
+	if mem == nil {
+		em.Emit(events.MemoryRetrieved, map[string]any{
+			"outcome":   "skipped",
+			"retrieved": 0,
+		})
+		return ""
+	}
+	doc, err := mem.Context(ctx, query, MemoryMaxTokens)
+	if err != nil {
+		em.Emit(events.MemoryRetrieved, map[string]any{
+			"outcome":   "error",
+			"retrieved": 0,
+			"error":     err.Error(),
+		})
+		return ""
+	}
+	em.Emit(events.MemoryRetrieved, map[string]any{
+		"outcome":   "ok",
+		"retrieved": len(doc),
+	})
+	return doc
+}
+
 // Run executes the mini loop: resolve the contract, plan, act, report. The
 // act phase goes through the provider's Act seam; the gated wiring
 // (RunGated) shares this same loop with an Executor seam instead. The event
-// stream stays silent (nil emitter); RunEvents adds the stream.
+// stream stays silent (nil emitter); RunEvents adds the stream. Memory
+// retrieval is off (MEMORY_RETRIEVED reports skipped honestly): the
+// production wiring uses RunEventsPersisted / RunGatedEventsPersisted, which
+// carry the resolved memory adapter.
 func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolver) (Report, error) {
 	return RunEvents(ctx, prompt, repo, p, r, nil)
 }
 
 // RunEvents is Run with the session event stream: em carries the emitter
-// (nil keeps the stream silent). Emission is behavior-neutral (S3).
+// (nil keeps the stream silent). Emission is behavior-neutral (S3). Memory
+// retrieval is off (MEMORY_RETRIEVED reports skipped honestly).
 func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, prompt, step)
-	}, em, nil, "")
+	}, em, nil, "", nil)
 }
 
 // RunEventsPersisted is RunEvents with the durable session state store
@@ -384,10 +460,16 @@ func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractR
 // step boundaries so a cancelled or crashed run leaves a resumable record;
 // persistence is behavior-neutral — a broken sink is counted and ignored,
 // never fails a run.
-func RunEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, sessionID string) (Report, error) {
+//
+// mem carries the resolved memory adapter (S3): when declared, the loop
+// retrieves the memory context bundle for the prompt before the first model
+// call (best-effort — a failed retrieval is reported honestly and never
+// fails the run) and hands it to a provider that consumes it (MemorySink);
+// a nil adapter reports the honest skipped outcome.
+func RunEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, prompt, step)
-	}, em, st, sessionID)
+	}, em, st, sessionID, mem)
 }
 
 // StubProvider is a deterministic stand-in used until the declared connector

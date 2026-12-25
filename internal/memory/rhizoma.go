@@ -14,8 +14,9 @@ package memory
 // never a fake success. A failed backend call (a non-zero rhiz exit, an
 // empty document, a cancelled or timed-out invocation, an over-bound reply)
 // surfaces as an error naming the backend with no partial or invented
-// answer. The exit code follows PIP's existing contract: an unavailable
-// backend that surfaces through a run fails it with exit 2.
+// answer. Inside the loop the retrieval is best-effort (S3): the error is
+// reported honestly in the session event stream (MEMORY_RETRIEVED outcome
+// error) and never fails the run.
 //
 // The binary path is injectable (Bin, the internal/faust Client pattern);
 // empty resolves "rhiz" from PATH at call time — never at resolution time,

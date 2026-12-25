@@ -115,7 +115,7 @@ func TestJaiInferenceProviderPlanAct(t *testing.T) {
 // carries PIP's system prompt (agent.SystemPrompt) ahead of the contract
 // context and the task.
 func TestPlanPromptIncludesSystemPrompt(t *testing.T) {
-	got := planPrompt("add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}})
+	got := (&JaiInferenceProvider{}).planPrompt("add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}})
 	if !strings.Contains(got, agent.SystemPrompt) {
 		t.Error("planPrompt does not include agent.SystemPrompt")
 	}
@@ -127,7 +127,7 @@ func TestPlanPromptIncludesSystemPrompt(t *testing.T) {
 // TestActPromptIncludesSystemPrompt pins that the Act inference prompt
 // carries PIP's system prompt (agent.SystemPrompt) ahead of the step.
 func TestActPromptIncludesSystemPrompt(t *testing.T) {
-	got := actPrompt("add a greeting", "step one")
+	got := (&JaiInferenceProvider{}).actPrompt("add a greeting", "step one")
 	if !strings.Contains(got, agent.SystemPrompt) {
 		t.Error("actPrompt does not include agent.SystemPrompt")
 	}

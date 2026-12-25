@@ -116,6 +116,7 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/memory"
 	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
@@ -248,6 +249,11 @@ type Options struct {
 	// Provider is the resolved declared provider connector the loop speaks
 	// (the CLI resolves it through the provider registry before wiring).
 	Provider agent.Provider
+	// Memory is the resolved declared memory adapter the loop retrieves
+	// memory context through (S3; the CLI resolves it through the declared
+	// adapter set before wiring). Nil keeps memory retrieval off —
+	// MEMORY_RETRIEVED reports the honest skipped outcome.
+	Memory memory.Adapter
 	// Resolver selects the contract resolver: "faust" (production wiring,
 	// the default) or "stub" (tests/determinism).
 	Resolver string
@@ -756,11 +762,17 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 // step boundaries. Each run is one session; emission and persistence are
 // behavior-neutral — a broken sink is counted and ignored, never a run
 // failure.
+//
+// The loop retrieves the memory context bundle for the prompt through the
+// declared memory adapter (s.opts.Memory, S3) before the first model call:
+// best-effort — a failed retrieval is reported honestly in the event stream
+// (MEMORY_RETRIEVED outcome error) and never fails the run; a nil adapter
+// (memory not resolved) reports the honest skipped outcome.
 func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *session.Store) (agent.Report, error) {
 	em := events.FromEnv()
 	switch s.opts.Resolver {
 	case "stub":
-		return agent.RunEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID)
+		return agent.RunEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID, s.opts.Memory)
 	default: // "faust": production wiring
 		client := &faust.Client{Bin: s.opts.FaustBin}
 		// The inner executor is the jai_sandbox MCP boundary by DEFAULT
@@ -776,6 +788,6 @@ func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *sess
 			Inner:  inner,
 			Events: em,
 		}
-		return agent.RunGatedEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em, st, sessionID)
+		return agent.RunGatedEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, s.opts.Memory)
 	}
 }

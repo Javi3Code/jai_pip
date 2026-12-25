@@ -27,6 +27,7 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/memory"
 	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
@@ -710,10 +711,13 @@ func RunGated(ctx context.Context, prompt, repo string, p Provider, r ContractRe
 
 // RunGatedEvents is RunGated with the session event stream: em carries the
 // emitter (nil keeps the stream silent). Emission is behavior-neutral (S3).
+// Memory retrieval is off (MEMORY_RETRIEVED reports skipped honestly): the
+// production wiring uses RunGatedEventsPersisted, which carries the
+// resolved memory adapter.
 func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em, nil, "")
+	}, em, nil, "", nil)
 }
 
 // RunGatedEventsPersisted is RunGatedEvents with the durable session state
@@ -723,8 +727,14 @@ func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r Cont
 // step boundaries so a cancelled or crashed run leaves a resumable record;
 // persistence is behavior-neutral — a broken sink is counted and ignored,
 // never fails a run.
-func RunGatedEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, sessionID string) (Report, error) {
+//
+// mem carries the resolved memory adapter (S3): when declared, the loop
+// retrieves the memory context bundle for the prompt before the first model
+// call (best-effort — a failed retrieval is reported honestly and never
+// fails the run) and hands it to a provider that consumes it (MemorySink);
+// a nil adapter reports the honest skipped outcome.
+func RunGatedEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em, st, sessionID)
+	}, em, st, sessionID, mem)
 }

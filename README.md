@@ -112,12 +112,20 @@ adapter set:
 Every adapter is replaceable by declaration alone — a declared name, never
 a code change in the agent loop, which keeps speaking only its interfaces.
 A declaration naming an unknown adapter fails naming that name (exit 1, a
-usage error). The memory role carries a real transport: the declared adapter `rhizoma` consumes Rhizoma only through its
+usage error). The memory role carries a real transport and feeds the loop:
+the declared adapter `rhizoma` consumes Rhizoma only through its
 public `rhiz` CLI (`rhiz search` / `rhiz context`), never its Python
-modules; a failed memory call fails honestly naming the backend and the
+modules. Before the first model call the loop retrieves a memory context
+bundle for the prompt (`rhiz context --query <the request> --max-tokens
+2048`, the documented `agent.MemoryMaxTokens` budget) and folds it into the
+provider prompt as a clearly delimited section; `MEMORY_RETRIEVED` reports
+the real outcome — ok with the retrieved size, error with the failure
+detail, skipped only when memory is not resolved. Retrieval is
+best-effort: a failed memory call fails honestly naming the backend and the
 missing binary — never a silent fallback to another adapter, never a partial
-or invented answer — and follows the existing exit-2 contract when it
-surfaces through a run. A different memory backend plugs in by declaration
+or invented answer — is reported in the event stream and never fails the
+run (an adapter error is never reported as an empty ok). A different memory
+backend plugs in by declaration
 alone (`PIP_MEMORY_ADAPTER` over a registered adapter), with no change to
 the agent loop. The trust role carries the real transport: the declared
 adapter `jai_istari` consumes jai_istari only through its public CLI
@@ -171,7 +179,10 @@ The core is implemented on `main` (commits through the hardening units):
   fails honestly naming the backend and the missing binary, a failed call
   never returns a partial or invented answer, and a different backend
   plugs in by declaration alone (`PIP_MEMORY_ADAPTER`) with no change to
-  the agent loop.
+  the agent loop. The loop retrieves context through it before the first
+  model call and folds it into the provider prompt — best-effort:
+  `MEMORY_RETRIEVED` reports ok/error/skipped honestly and a failed
+  retrieval never fails the run.
 
 All planned work units are delivered. The current state: the
 provider-agnostic mini loop and `pip` CLI, the declared provider

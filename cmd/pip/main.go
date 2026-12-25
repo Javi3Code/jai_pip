@@ -51,8 +51,16 @@
 // to the Rhizoma transport over the public `rhiz` CLI, and a
 // different memory backend plugs in by declaration alone; a failed memory
 // call fails honestly naming the backend and the missing binary — never a
-// silent fallback, never a partial or invented answer — following the
-// exit-2 contract when it surfaces through a run. The trust role carries
+// silent fallback, never a partial or invented answer. The memory role
+// feeds the loop (S3): before the first model call the loop retrieves a
+// memory context bundle for the prompt through the declared adapter (`rhiz
+// context --query <the request> --max-tokens <agent.MemoryMaxTokens>`) and
+// folds it into the provider prompt as a clearly delimited section;
+// MEMORY_RETRIEVED reports the real outcome — ok with the retrieved size,
+// error with the failure detail, skipped only when memory is not resolved.
+// Retrieval is best-effort: a failed retrieval is reported honestly in the
+// event stream and never fails the run — an adapter error is never reported
+// as an empty ok. The trust role carries
 // its transport too: the declared adapter "jai_istari" resolves to the
 // IstariAdapter transport over jai_istari's public CLI (`python3 -m
 // istari.saruman sbom/verify`, PYTHONPATH from env PIP_ISTARI_ROOT),
@@ -107,9 +115,10 @@
 //	   already completed — nothing to resume)
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
 //	   execution), an unavailable transport (e.g. omlx-client missing for
-//	   the default jai_inference connector; a failed memory call naming
-//	   its backend follows the same contract), the loop itself failed, or
-//	   the run was cancelled (SIGINT/SIGTERM)
+//	   the default jai_inference connector), the loop itself failed, or
+//	   the run was cancelled (SIGINT/SIGTERM). A failed memory retrieval
+//	   never fails the run (best-effort, S3): it is reported honestly in
+//	   the event stream as MEMORY_RETRIEVED outcome error.
 //
 // The `config` subcommand runs the faust config expertise flow: inspect the
 // repo, propose a jai_faust.yml iteratively until it validates, and walk the
@@ -174,6 +183,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "public `rhiz` CLI (env PIP_MEMORY_ADAPTER, default rhizoma) and trust over")
 		fmt.Fprintln(stderr, "jai_istari (env PIP_TRUST_ADAPTER), replaceable by declaration alone; an")
 		fmt.Fprintln(stderr, "unknown declared adapter name is a usage error.")
+		fmt.Fprintln(stderr, "The loop retrieves memory context (best-effort) before the first model call")
+		fmt.Fprintln(stderr, "and folds it into the provider prompt; a failed retrieval is reported honestly")
+		fmt.Fprintln(stderr, "in the event stream (MEMORY_RETRIEVED) and never fails the run.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
 		fmt.Fprintln(stderr, "Isolated execution is the DEFAULT: every command line the guard allows runs")
@@ -287,7 +299,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// when it is unavailable), and other connectors bring their own
 		// execution behavior. Kept for tests that need a faust-free contract
 		// source.
-		rep, err = agent.RunEventsPersisted(ctx, *prompt, *repo, p, agent.StubResolver{}, em, st, sessionID)
+		rep, err = agent.RunEventsPersisted(ctx, *prompt, *repo, p, agent.StubResolver{}, em, st, sessionID, resolved.Memory)
 	case "faust":
 		// Production wiring: faust-backed contract resolver, and every
 		// command line the loop executes passes the guard gate first. The
@@ -310,7 +322,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Inner:  inner,
 			Events: em,
 		}
-		rep, err = agent.RunGatedEventsPersisted(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em, st, sessionID)
+		rep, err = agent.RunGatedEventsPersisted(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, resolved.Memory)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pip: %v\n", err)
@@ -427,6 +439,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		Dist:     *dist,
 		Repo:     *repo,
 		Provider: p,
+		Memory:   resolved.Memory,
 		Resolver: *resolver,
 		FaustBin: *faustBin,
 		STTURL:   *sttURL,
@@ -557,7 +570,7 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	var rep agent.Report
 	switch *resolver {
 	case "stub":
-		rep, err = agent.Resume(ctx, rec, p, agent.StubResolver{}, em, st)
+		rep, err = agent.Resume(ctx, rec, p, agent.StubResolver{}, em, st, resolved.Memory)
 	case "faust":
 		// Production wiring: the record's repo anchors the guard and the
 		// executor; every re-executed command line passes the guard gate
@@ -577,7 +590,7 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 			Inner:  inner,
 			Events: em,
 		}
-		rep, err = agent.ResumeGated(ctx, rec, agent.FaustResolver{Client: client}, guarded, em, st)
+		rep, err = agent.ResumeGated(ctx, rec, agent.FaustResolver{Client: client}, guarded, em, st, resolved.Memory)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pip resume: %v\n", err)

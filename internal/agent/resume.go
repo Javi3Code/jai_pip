@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/events"
+	"github.com/Javi3Code/jai_pip/internal/memory"
 	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
@@ -28,7 +29,15 @@ import (
 // preserved on failure exactly as in runLoop — completed progress is never
 // discarded — and the record is updated at every step boundary, so a second
 // interruption leaves a resumable record.
-func resumeLoop(ctx context.Context, rec session.Record, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store) (Report, error) {
+//
+// p is the resumed run's provider when it speaks one (nil in the gated
+// wiring, where the executor runs the command lines): it receives the
+// retrieved memory context when it implements MemorySink. mem carries the
+// resolved memory adapter (S3): the loop retrieves the memory context
+// bundle for the record's prompt before the first model call (the re-run
+// steps' Act) — best-effort, reported honestly; a nil adapter is an honest
+// skip, exactly like the fresh run.
+func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, mem memory.Adapter) (Report, error) {
 	loopStart := time.Now()
 	em.Emit(events.SessionStarted, map[string]any{
 		"repo":     rec.Repo,
@@ -57,12 +66,17 @@ func resumeLoop(ctx context.Context, rec session.Record, r ContractResolver, act
 		"duration_ms": durationMS(resolveStart),
 		"name":        contract.Name,
 	})
-	// The loop has no memory retrieval seam: MEMORY_RETRIEVED reports that
-	// honestly instead of inventing a retrieval that never ran.
-	em.Emit(events.MemoryRetrieved, map[string]any{
-		"outcome":   "skipped",
-		"retrieved": 0,
-	})
+	// Memory retrieval (S3), mirroring the fresh run: the loop retrieves
+	// the memory context bundle for the record's prompt through the
+	// declared memory adapter before the first model call — best-effort, an
+	// unresolved memory role is an honest skip — and hands it to a provider
+	// that consumes it (MemorySink) before the re-run steps.
+	memoryContext := retrieveMemory(ctx, em, mem, rec.Prompt)
+	// Every resumed run sets the provider's memory context to its own
+	// retrieval result, the empty string included — no stale context.
+	if sink, ok := p.(MemorySink); ok {
+		sink.SetMemoryContext(memoryContext)
+	}
 	// The plan is rehydrated from the record, not re-planned: a resumed run
 	// continues the plan the session declared. A record whose indices do not
 	// line up with its plan fails honestly — never a silently wrong resume.
@@ -180,11 +194,15 @@ func resumeLoop(ctx context.Context, rec session.Record, r ContractResolver, act
 // prompt. st carries the state store the record was written to (nil keeps
 // the resumed run unpersisted); the resumed run persists at step boundaries
 // under the same session id, so a second interruption leaves a resumable
-// record.
-func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResolver, em *events.Emitter, st *session.Store) (Report, error) {
-	return resumeLoop(ctx, rec, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
+// record. mem carries the resolved memory adapter (S3): the resumed run
+// retrieves the memory context bundle for the record's prompt before the
+// first model call (best-effort — a failed retrieval is reported honestly
+// and never fails the run); a nil adapter reports the honest skipped
+// outcome.
+func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, mem memory.Adapter) (Report, error) {
+	return resumeLoop(ctx, rec, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, rec.Prompt, step)
-	}, em, st)
+	}, em, st, mem)
 }
 
 // ResumeGated continues a persisted session (S4) through the Executor seam:
@@ -192,8 +210,12 @@ func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResol
 // run never caches or skips a guard verdict. The provider is not consulted:
 // the plan is rehydrated from the record and the executor runs the command
 // lines. st carries the state store (nil keeps the resumed run unpersisted).
-func ResumeGated(ctx context.Context, rec session.Record, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store) (Report, error) {
-	return resumeLoop(ctx, rec, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
+// mem carries the resolved memory adapter (S3): the memory retrieval runs
+// exactly like the fresh run's (best-effort, reported honestly); the
+// retrieved context has no prompt to feed here — the gated executor runs the
+// rehydrated command lines.
+func ResumeGated(ctx context.Context, rec session.Record, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, mem memory.Adapter) (Report, error) {
+	return resumeLoop(ctx, rec, nil, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em, st)
+	}, em, st, mem)
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -619,6 +620,10 @@ func TestRunUnknownDeclaredTrustAdapterIsUsageError(t *testing.T) {
 // unchanged.
 func TestRunDeclaredAdapterSetDoesNotChangeTheLoop(t *testing.T) {
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
+	// S3: the loop retrieves memory context through the declared Rhizoma
+	// transport — the fake `rhiz` answers the context retrieval so the run
+	// stays offline and hermetic.
+	fakeRhizContextOnPath(t, cliMemoryDoc, 0, "")
 	t.Setenv("PIP_PROVIDER", "")
 	t.Setenv("PIP_MEMORY_ADAPTER", "rhizoma")
 	t.Setenv("PIP_TRUST_ADAPTER", "jai_istari")
@@ -686,40 +691,38 @@ func TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone(t *testing.T) {
 	}
 }
 
-// TestRunNeverInvokesTheMemoryBackend pins the honesty boundary at
-// the CLI level (the verifier's durable regression pin): the memory role is
-// declared and its transport — the Rhizoma adapter over the public `rhiz`
-// CLI — resolves, but a loop run never invokes it: the loop must keep
-// speaking only the interface. The fake `rhiz` is present on PATH (it
-// records every invocation in calls.log), so a successful run must leave
-// calls.log absent.
-func TestRunNeverInvokesTheMemoryBackend(t *testing.T) {
+// TestRunInvokesTheDeclaredMemoryBackend pins S3's replacement of the old
+// "never invokes" honesty boundary: the memory role is declared and its
+// transport — the Rhizoma adapter over the public `rhiz` CLI — resolves,
+// and the loop DOES retrieve through it: a successful run invokes
+// `rhiz context` exactly once (the user's request as the query, the
+// documented max-tokens budget) and the report is unchanged. The fake
+// `rhiz` is present on PATH (it records every invocation in calls.log), so
+// the invocation surface is observable and the test stays offline.
+func TestRunInvokesTheDeclaredMemoryBackend(t *testing.T) {
 	// The declared inference transport still runs: the default connector
 	// resolves to jai-inference's omlx-client transport, so the fake
 	// omlx-client must be on PATH for the run to complete (exit 0).
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
-	dir := t.TempDir()
-	t.Setenv("FAKE_RHIZ_DIR", dir)
-	src, err := filepath.Abs(fakeRhizScriptRel)
-	if err != nil {
-		t.Fatalf("resolve fake rhiz script: %v", err)
-	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatalf("read fake rhiz script: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "rhiz"), data, 0o755); err != nil {
-		t.Fatalf("write fake rhiz: %v", err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := fakeRhizContextOnPath(t, cliMemoryDoc, 0, "")
 	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_MEMORY_ADAPTER", "rhizoma")
 	var out, errBuf bytes.Buffer
 	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
-	if _, err := os.Stat(filepath.Join(dir, "calls.log")); !os.IsNotExist(err) {
-		t.Errorf("the run invoked the memory backend — the loop must keep speaking only the interface (calls.log stat: %v)", err)
+	data, err := os.ReadFile(filepath.Join(dir, "calls.log"))
+	if err != nil {
+		t.Fatalf("the run did not invoke the memory backend (calls.log: %v) — S3 retrieval is missing", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	wantCall := "context --query p --max-tokens " + strconv.Itoa(cliWantMaxTokens)
+	if len(lines) != 1 || lines[0] != wantCall {
+		t.Errorf("the run invoked the memory backend with %d call(s), want exactly one documented retrieval %q:\n%s", len(lines), wantCall, data)
+	}
+	if !strings.Contains(out.String(), "do the thing") {
+		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
 	}
 }
 

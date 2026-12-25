@@ -17,8 +17,10 @@
 // the adapter fails honestly naming the backend and the missing binary —
 // never a silent fallback, never a fake success. A failed backend call
 // surfaces as an error naming the backend with no partial or invented
-// answer; the exit code follows PIP's existing contract (an unavailable
-// backend surfaces as a loop/run failure, exit 2).
+// answer. Inside the loop the retrieval is best-effort (S3): a failed
+// retrieval is reported honestly in the session event stream (MEMORY_
+// RETRIEVED outcome error with the failure detail) and never fails the
+// run — an adapter error is never reported as an empty ok.
 package memory
 
 import "context"
