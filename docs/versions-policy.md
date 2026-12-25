@@ -121,6 +121,17 @@ after the bump:
   change in the new Rhizoma version is readapted in the adapter, never
   leaked into the loop (the pin itself remains a deliberate request per the
   rule above).
+- **Istari CLI surface** — the trust adapter (`internal/trust`) consumes
+  jai_istari through its public CLI (`python3 -m istari.saruman sbom <dir>
+  --out <manifest>` and `verify <dir> --manifest <manifest>`, PYTHONPATH
+  from `PIP_ISTARI_ROOT`). jai_istari is a stdlib-only Python package with
+  no binary — there is no binary to re-check against: this bullet is
+  re-verified against a real source checkout of the pinned version, running
+  the module entry point itself. The `sbom` / `verify` commands and the
+  `istari.saruman.sbom/v1` manifest schema the adapter parses must still
+  match; any interface change in the new jai_istari version is readapted in
+  the adapter, never leaked into the loop (the pin itself remains a
+  deliberate request per the rule above).
 
 ## Readaptation procedure
 

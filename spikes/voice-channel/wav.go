@@ -23,26 +23,51 @@ func isWav(data []byte) bool {
 	return len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WAVE"
 }
 
+// ErrCorruptWavChunk is the named error for a wav header whose chunk walk
+// cannot complete: a header shorter than the minimal wav, a chunk size that
+// overruns the buffer (corrupt or truncated header), or a header with no
+// fmt chunk.
+var ErrCorruptWavChunk = errors.New("corrupt wav chunk header")
+
 // wavSampleRate reads the PCM sample rate from a 16-bit mono wav's fmt
 // chunk. It reports false when the header does not carry one.
 func wavSampleRate(data []byte) (int, bool) {
+	sr, err := wavSampleRateChecked(data)
+	return sr, err == nil
+}
+
+// wavSampleRateChecked is the honest walk: a corrupt header fails with
+// ErrCorruptWavChunk instead of a bare false. Every chunk size is validated
+// against the remaining buffer BEFORE the cursor advances (advisory A5):
+// the size is a uint32 read from the file, and advancing with an
+// unvalidated size overruns the buffer — on 32-bit builds a size above
+// 2^31 converts to a negative int and drives the cursor backwards, an
+// infinite loop. The validation fails closed on every overrunning size.
+func wavSampleRateChecked(data []byte) (int, error) {
 	if len(data) < 44 {
-		return 0, false
+		return 0, errf("voice-channel: wav: %w: header is %d bytes, shorter than the 44-byte minimal wav", ErrCorruptWavChunk, len(data))
 	}
 	// Walk the chunks from offset 12 until the "fmt " chunk is found.
 	off := 12
 	for off+8 <= len(data) {
 		id := string(data[off : off+4])
-		size := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+		raw := binary.LittleEndian.Uint32(data[off+4 : off+8])
+		// Validate the chunk size against the remaining buffer before
+		// advancing the cursor (A5): a size past the buffer is a corrupt
+		// header, never a cursor the walk may follow.
+		if uint64(raw) > uint64(len(data)-(off+8)) {
+			return 0, errf("voice-channel: wav: %w: chunk %q at offset %d declares size %d, past the %d-byte buffer", ErrCorruptWavChunk, id, off, raw, len(data))
+		}
+		size := int(raw)
 		if id == "fmt " && off+8+16 <= len(data) {
-			return int(binary.LittleEndian.Uint32(data[off+8+4 : off+8+8])), true
+			return int(binary.LittleEndian.Uint32(data[off+8+4 : off+8+8])), nil
 		}
 		off += 8 + size
 		if size%2 != 0 {
 			off++ // chunk padding
 		}
 	}
-	return 0, false
+	return 0, errf("voice-channel: wav: %w: no fmt chunk in the header", ErrCorruptWavChunk)
 }
 
 // writeToneWav builds a 16-bit mono PCM wav of the given duration at the
