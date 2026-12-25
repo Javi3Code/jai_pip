@@ -482,20 +482,41 @@ func fakeAfplay(t *testing.T, script string) {
 // never be masked as barge-in (ErrInterrupted) — the old code checked
 // ctx.Err() before runErr, so a cancelled run reported success over a real
 // failure. The fake afplay exits 1 immediately but leaves a background
-// grandchild holding the stderr pipe open for 300ms, so cmd.Run() blocks
-// until the grandchild exits: the test cancels the context mid-wait, AFTER
-// the player process has already exited with its genuine failure code. The
-// cancellation's kill lands on an exited process (a no-op), so the real
-// failure is the only honest outcome.
+// grandchild holding the stderr pipe open, so cmd.Run() blocks until the
+// grandchild exits. Synchronization is deterministic, not wall-clock: the
+// grandchild polls until the main shell has actually exited (kill -0 $$),
+// then writes a marker file and keeps the pipe open for a short tail. The
+// test waits for the marker BEFORE cancelling, so the cancellation provably
+// lands on an already-exited process (the kill is a no-op) and the real
+// failure is the only honest outcome — no race with shell startup under
+// parallel load (the old fixed 100 ms cancel sleep was flaky).
 func TestAfplayRealFailureWinsOverCancellation(t *testing.T) {
-	fakeAfplay(t, "(sleep 0.3) &\nexit 1\n")
+	marker := filepath.Join(t.TempDir(), "parent-exited")
+	fakeAfplay(t, fmt.Sprintf(`(
+  while kill -0 $$ 2>/dev/null; do sleep 0.01; done
+  : > '%s'
+  sleep 0.25
+) &
+exit 1
+`, marker))
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		cancel()
-	}()
 	defer cancel()
-	err := (afplayPlayer{}).Play(ctx, []byte("RIFFxxxxWAVE"))
+	done := make(chan error, 1)
+	go func() { done <- (afplayPlayer{}).Play(ctx, []byte("RIFFxxxxWAVE")) }()
+	// Bounded poll: the marker appears only once the fake's main shell has
+	// exited, so cancelling after it lands on an already-exited process.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, statErr := os.Stat(marker); statErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("marker %q never appeared within 5s: the fake's main shell never exited", marker)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	err := <-done
 	if err == nil {
 		t.Fatal("Play: error = nil, want the genuine afplay failure")
 	}
