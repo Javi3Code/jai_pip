@@ -19,6 +19,11 @@ func TestPinnedBaseVersions(t *testing.T) {
 			t.Errorf("RhizomaVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})
+	t.Run("jai_istari", func(t *testing.T) {
+		if got, want := IstariVersion, "v1.3.0"; got != want {
+			t.Errorf("IstariVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
+		}
+	})
 }
 
 // TestPinnedVersionFormat keeps the pins in `vMAJOR.MINOR.PATCH` form so a
@@ -27,6 +32,7 @@ func TestPinnedVersionFormat(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"FaustVersion", FaustVersion},
 		{"RhizomaVersion", RhizomaVersion},
+		{"IstariVersion", IstariVersion},
 	} {
 		if !vTagPattern.MatchString(tc.value) {
 			t.Errorf("%s = %q is not a vMAJOR.MINOR.PATCH tag", tc.name, tc.value)

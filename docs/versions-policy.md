@@ -4,7 +4,7 @@ This document is tracked in the repo and is the single source of truth for
 the version pins — the README "Built on" section and `internal/version`
 point here. The durable mirrors are the **Built on** section of `README.md` and
 the code-level pins — the constants in `internal/version` (`FaustVersion`,
-`RhizomaVersion`), pinned by `internal/version/version_test.go`.
+`RhizomaVersion`, `IstariVersion`), pinned by `internal/version/version_test.go`.
 
 ## Current pins
 
@@ -12,6 +12,7 @@ the code-level pins — the constants in `internal/version` (`FaustVersion`,
 | --- | --- | --- |
 | jai_faust | `v1.9.0` | separate binary; PIP reads the contract only through its public interfaces |
 | Rhizoma | `v0.8.0` | pinned base; the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search` / `rhiz context`) |
+| jai_istari | `v1.3.0` | pinned base; the trust adapter (`internal/trust`) consumes it through the public CLI (`python3 -m istari.saruman sbom` / `verify`) |
 
 Verified (2026-12-23): jai_faust tag
 `v1.7.1` (annotated tag → HEAD `b83205b`), Rhizoma tag `v0.7.0` (HEAD
@@ -59,6 +60,22 @@ defensive-copy fixes in manifest composition/agent-spec resolution (public
 signatures, JSON output and fingerprint semantics unchanged) and one stale CLI
 test token; no CLI surface, guard, exit-code or schema change; no
 readaptation points; the pins stand.
+
+Verified (2026-12-25): jai_istari tag
+`v1.3.0` — pin added (jai_faust stays `v1.9.0`, Rhizoma stays `v0.8.0`).
+What moved: the `IstariVersion` pin is added to `internal/version` with its
+drift-test expectation and the README "Built on" row, in the same change.
+Why: the trust adapter (`internal/trust`) consumes jai_istari through its
+public CLI (`python3 -m istari.saruman sbom <dir> --out <manifest>` /
+`verify <dir> --manifest <manifest>`, PYTHONPATH from `PIP_ISTARI_ROOT`),
+never its Python modules; the pin records the version that consumption
+surface was verified against. Verification: the consumption surface was
+verified against v1.3.0's documented CLI — the `sbom` / `verify` commands and
+the `istari.saruman.sbom/v1` manifest schema the adapter parses. No binary
+re-check was performed and none is possible: jai_istari is a stdlib-only
+Python package with no binary — its CLI is the module entry point
+(`python3 -m istari.saruman`). The pin is a deliberate request per the rule
+above; the re-check surface for this pin is the CLI contract itself.
 
 ## The rule: the pin is a deliberate request, never silent
 

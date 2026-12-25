@@ -55,13 +55,15 @@ PIP is built on pinned base versions:
 | --- | --- | --- |
 | jai_faust | `v1.9.0` | a separate binary; PIP reads its contract only through the public interfaces |
 | Rhizoma | `v0.8.0` | a separate CLI (`rhiz`); the default memory adapter consumes only its public CLI surface (`rhiz search`, `rhiz context`), never its Python modules — the pin is the version that surface was verified against |
+| jai_istari | `v1.3.0` | a stdlib-only Python package with no binary; the default trust adapter consumes only its public CLI surface (`python3 -m istari.saruman sbom` / `verify`), never its Python modules — the pin is the version that surface was verified against |
 
-The pins live in code as the `FaustVersion` and `RhizomaVersion` constants in
-`internal/version`, guarded by a test that fails on drift. A pin is a
-deliberate request: it is updated only by a future wave that re-checks the
-consumption surfaces (faust/v1 envelope, exit codes 0-5,
+The pins live in code as the `FaustVersion`, `RhizomaVersion` and
+`IstariVersion` constants in `internal/version`, guarded by a test that fails
+on drift. A pin is a deliberate request: it is updated only by a future wave
+that re-checks the consumption surfaces (faust/v1 envelope, exit codes 0-5,
 `guard --stage pre-tool` verdict shape, ACP/connector surface, Rhizoma
-adapter) — never silently. The upgrade/readaptation policy is documented in
+adapter, jai_istari CLI surface) — never silently. The upgrade/readaptation
+policy is documented in
 [`docs/versions-policy.md`](docs/versions-policy.md) — tracked in the repo,
 the single source of truth for the pins.
 
