@@ -4,15 +4,18 @@ This document is tracked in the repo and is the single source of truth for
 the version pins — the README "Built on" section and `internal/version`
 point here. The durable mirrors are the **Built on** section of `README.md` and
 the code-level pins — the constants in `internal/version` (`FaustVersion`,
-`RhizomaVersion`, `IstariVersion`), pinned by `internal/version/version_test.go`.
+`RhizomaVersion`, `IstariVersion`, `SandboxVersion`, `InferenceVersion`),
+pinned by `internal/version/version_test.go`.
 
 ## Current pins
 
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
-| jai_faust | `v1.9.0` | separate binary; PIP reads the contract only through its public interfaces |
-| Rhizoma | `v0.8.0` | pinned base; the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search` / `rhiz context`) |
-| jai_istari | `v1.3.0` | pinned base; the trust adapter (`internal/trust`) consumes it through the public CLI (`python3 -m istari.saruman sbom` / `verify`) |
+| jai_faust | `v2.1.2` | separate binary; PIP reads the contract only through its public interfaces (`faust/v1` envelopes for `show`/`session`/`plan`/`validate`/`grant --propose`, exit codes 0-5, `guard --stage pre-tool --json` verdicts) |
+| Rhizoma (jai_rizhoma) | `v0.9.0` | the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search --query`, `rhiz context --query --max-tokens`), never its Python modules |
+| jai_istari | `v1.3.0` (unchanged: the latest tag equals the pin and the `saruman sbom\|verify` CLI is unchanged since it) | the trust adapter (`internal/trust`) consumes it through the public CLI (`python3 -m istari.saruman sbom` / `verify`), never its Python modules |
+| jai_sandbox | commit `6dc57e0` (0.1.0, pre-tag, no remote) | the sandbox adapter (`internal/sandboxmcp`) consumes the MCP server the repo builds (`cmd/jai-sandbox-mcp`) over stdio: protocol `2025-06-18`, `sandbox_exec` |
+| jai-inference (`omlx-client`) | `v0.4.0` | the provider adapter (`internal/provider`) consumes its public `omlx-client` CLI (`chat --envelope`); the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port |
 
 Verified (2026-12-23): jai_faust tag
 `v1.7.1` (annotated tag → HEAD `b83205b`), Rhizoma tag `v0.7.0` (HEAD
@@ -77,12 +80,90 @@ Python package with no binary — its CLI is the module entry point
 (`python3 -m istari.saruman`). The pin is a deliberate request per the rule
 above; the re-check surface for this pin is the CLI contract itself.
 
+Verified (2026-12-25): jai_faust `v2.1.2` (tag → `a96bcfda`), Rhizoma
+`v0.9.0` (tag → `b50a565`), jai-inference `v0.4.0` (tag → `84712bd`),
+jai_sandbox commit `6dc57e0` (pre-tag, no tags in the repo), jai_istari
+stays `v1.3.0`. This is the dependency-sync wave (odd/tasks/pip-eval-wave.md,
+S1): every dependency PIP consumes is pinned to its current local release
+and the consumed contracts were re-verified against the pinned local code.
+
+- jai_faust v2.1.2: the re-check checklist was executed against the real
+  binary built from the tag tree (`git archive v2.1.2` into a temp dir,
+  `go build ./cmd/jai_faust`) and run against the jai_pip repo with
+  `FAUST_STATE_DIR` redirected to the temp dir: `show --json`,
+  `session --json`, `plan --json`, `show --task "build" --json` and
+  `validate --manifest jai_faust.yml --json` each exit 0 with exactly one
+  faust/v1 envelope carrying every member PIP parses (`schema`, `command`,
+  `ok`, `data`, `warnings`, `error`, `meta`, `next`); `guard --stage
+  pre-tool --json` serves the unchanged verdict shape (`stage`/
+  `decision`/`violations`/`limits`/`provenance`; violations carry
+  `code`/`pattern`/`input`/`boundary`/`rule`/`reason`) — allow (exit 0,
+  `ok=true`) and deny (`rm -rf`, exit 5, `ok=false`, error
+  `guard_violations`); exit codes hold live: 0 (reads), 1 (usage), 2
+  (`validate` on an invalid manifest, with the `error.violations` wire
+  shape), 3 (`show` in a repo without a manifest; `grant --propose` of an
+  undeclared id), 5 (guard deny); exit 4 (`external_failure`) is verified
+  at the source level (SPEC §4.4 registry; producers in
+  `internal/cli/acp_cmd.go` and `internal/cli/audit_show.go`) — no safe
+  live trigger without spawning an external tool. The v2.1.2 delta on the
+  consumed surfaces is additive only: guard verdicts gained `data.next`
+  (omitempty remediation text) and `data.would_deny` (omitempty
+  observe-mode annotation) — PIP's `GuardVerdict` ignores unknown members
+  and fails closed on an observe-mode annotated verdict, so no
+  readaptation was needed. `grant --propose <declared-id>` exits 0 and
+  writes the proposal under `FAUST_STATE_DIR` (propose-only preserved);
+  grantable capability ids are the manifest's declared capabilities
+  (e.g. `agents/pip`, `checks/declared`), matching the config flow's
+  declaration source. No drift; the pin moves.
+- Rhizoma v0.9.0: verified against the tag tree (`src/rhizoma_cli.py` at
+  v0.9.0): the `search` and `context` subcommands exist with exactly the
+  flags PIP's adapter invokes (`search --query`, `context --query
+  --max-tokens <n>` with `--max-tokens` a required integer), every command
+  prints one stable JSON document on stdout, and the exit codes are 0
+  (success) / 1 (runtime or validation error) / 2 (usage). A live read-only
+  run of the locally installed `rhiz` (the repo's own launcher) confirmed
+  the served shapes: `rhiz search --query ...` → one JSON results document
+  (exit 0); `rhiz context --query ... --max-tokens ...` → the bundle
+  document `{text, items, dropped, tokens_used, max_tokens}` (exit 0).
+  PIP's adapter returns the document verbatim and checks only exit code +
+  non-empty stdout, so no field-level contract exists to drift; no
+  readaptation was needed. Note: jai_rizhoma HEAD (`feat/rhizoma-2`) is a
+  Rust CLI rewrite ahead of the tag — the pin is the v0.9.0 tag tree, not
+  HEAD; moving to the rewrite is a future deliberate request with its own
+  re-check.
+- jai-inference v0.4.0: verified against the tag tree
+  (`providers/omlx/src/`): the `chat` subcommand accepts `--envelope`
+  (`src/chat.rs`: the flag parses and the run prints one JSON object
+  `{model, text, usage}` — implying `--no-stream`), exactly what
+  `internal/provider/jai_inference.go` invokes and parses; `serve`'s
+  default port is 8082 (`src/serve/server.rs` usage line, `src/config.rs`
+  `serve_defaults_to_8082` test), the loopback forwarder STT/TTS/chat
+  target. No drift; no adapter change. (HEAD `feat/audit-hardening-wave`
+  is ahead of the tag; the pin is the v0.4.0 tag tree.)
+- jai_sandbox `6dc57e0`: verified against the commit tree: the MCP server
+  is `cmd/jai-sandbox-mcp` (built binary `jai-sandbox-mcp`), the protocol
+  version is `2025-06-18` (`internal/mcp/mcp.go` `ProtocolVersion`), and
+  `sandbox_exec` takes `{command: [string] (required), allow: [string],
+  timeoutMs?, image?, secrets?, snapshot?}` and returns the success result
+  `{exitCode, signal, stdout, stderr}` or the deny result
+  `{isError: true, denied}` — exactly the shapes `internal/sandboxmcp`
+  sends and maps fail-closed. Recorded for the next wave (S2): the server
+  binary name is `jai-sandbox-mcp` (hyphenated), while `internal/sandboxmcp`
+  resolves PATH as `jai_sandbox_mcp_server` (underscored) — a binary-name
+  alignment item, deliberately not changed here.
+- jai_istari stays `v1.3.0`: the latest tag equals the pin, and the
+  `saruman sbom|verify` CLI is unchanged since v1.3.0 (HEAD `a9145dd` on
+  `main` is ahead with blue-wizard/radagast work; the only
+  `istari/saruman` diff is a `capabilities.md` doc edit). No
+  readaptation; the pin stands.
+
 ## The rule: the pin is a deliberate request, never silent
 
 A base-version pin changes only when a **future wave explicitly requests the
 bump**. No wave, refactor, or dependency update may move a pin silently:
 
-1. The request names the new jai_faust and/or Rhizoma version and why.
+1. The request names the new version of the pinned base(s) (jai_faust,
+   Rhizoma, jai_istari, jai_sandbox, jai-inference) and why.
 2. The wave updates, in the same change: the constant in `internal/version`,
    the pin test's expected values (so the test fails first on drift), and the
    **Built on** section of `README.md`.
@@ -132,11 +213,35 @@ after the bump:
   match; any interface change in the new jai_istari version is readapted in
   the adapter, never leaked into the loop (the pin itself remains a
   deliberate request per the rule above).
+- **jai-inference CLI surface** — the provider adapter
+  (`internal/provider`) consumes jai-inference through its public
+  `omlx-client` CLI: `chat --envelope <prompt>` emitting one
+  `{model, text, usage}` JSON object (implying `--no-stream`), exit 0 on
+  success and 1 on any error, and the loopback forwarder default
+  `127.0.0.1:8082` being `omlx-client serve`'s default port (the STT/TTS
+  upstreams in `internal/serve`). Any change to the flag set, the envelope
+  shape or the default port is readapted in the adapter, never leaked into
+  the loop.
+- **jai_sandbox MCP surface** — the sandbox adapter
+  (`internal/sandboxmcp`) consumes the MCP server jai_sandbox builds
+  (`cmd/jai-sandbox-mcp`) over newline-delimited JSON-RPC 2.0 on stdio:
+  the `initialize` handshake negotiating protocol `2025-06-18`, the
+  `sandbox_exec` argument shape (`command` required, `allow`, optional
+  `timeoutMs`) and the fail-closed result mapping (success
+  `{exitCode, signal, stdout, stderr}`; deny `{isError: true, denied}`;
+  everything else an error, never a success). Any change to the protocol
+  version, the argument shape or the result mapping is readapted in the
+  adapter, never leaked into the loop. jai_sandbox is pre-tag (no tags,
+  no remote): its pin is a commit sha, and the re-check is against that
+  commit's tree.
 
 ## Readaptation procedure
 
 1. Build the new jai_faust from source (it is a Go module, `cmd/jai_faust`;
-   it is not expected on PATH) and the target Rhizoma version.
+   it is not expected on PATH) and the target Rhizoma version; for the
+   other pins, check out the pinned ref of the sibling repo (tag or commit)
+   and build/inspect its consumption surface from that tree — never from a
+   branch HEAD that moved past the pin.
 2. Bump the pins per the rule above (test first: watch the pin test fail on
    the old values, then update).
 3. Walk the re-check checklist; fix every readaptation point in the harness,
@@ -148,6 +253,6 @@ after the bump:
 
 ## Out of scope
 
-- Forking, patching, or vendoring jai_faust or Rhizoma into PIP: PIP is a
-  consumer only.
+- Forking, patching, or vendoring jai_faust, Rhizoma, jai_istari,
+  jai_sandbox or jai-inference into PIP: PIP is a consumer only.
 - Bumping pins as a side effect of unrelated work.
