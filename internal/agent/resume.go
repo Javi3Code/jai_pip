@@ -37,7 +37,15 @@ import (
 // bundle for the record's prompt before the first model call (the re-run
 // steps' Act) — best-effort, reported honestly; a nil adapter is an honest
 // skip, exactly like the fresh run.
-func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, mem memory.Adapter) (Report, error) {
+//
+// tv carries the trust verification declaration (S4): when the trust
+// adapter is resolved and a manifest is declared, the resumed run verifies
+// the working repo through the adapter before re-running any step —
+// fail-closed, exactly like the fresh run: a mismatch or any adapter
+// failure stops the resume before the first re-run step (the record is
+// left untouched for a later resume); an unresolved trust role or no
+// declared manifest is an honest skip.
+func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	loopStart := time.Now()
 	em.Emit(events.SessionStarted, map[string]any{
 		"repo":     rec.Repo,
@@ -66,6 +74,20 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 		"duration_ms": durationMS(resolveStart),
 		"name":        contract.Name,
 	})
+	// Trust verification (S4), mirroring the fresh run: the resumed run
+	// verifies the working repo against the declared manifest before
+	// re-running any step — fail-closed: a mismatch or any adapter failure
+	// stops the resume before the first re-run step and surfaces the named
+	// error (the record is left untouched for a later resume); an
+	// unresolved trust role or no declared manifest is an honest skip.
+	if err := verifyTrust(ctx, em, tv, rec.Repo); err != nil {
+		em.Emit(events.SessionCompleted, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(loopStart),
+			"error":       err.Error(),
+		})
+		return Report{}, err
+	}
 	// Memory retrieval (S3), mirroring the fresh run: the loop retrieves
 	// the memory context bundle for the record's prompt through the
 	// declared memory adapter before the first model call — best-effort, an
@@ -198,11 +220,14 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 // retrieves the memory context bundle for the record's prompt before the
 // first model call (best-effort — a failed retrieval is reported honestly
 // and never fails the run); a nil adapter reports the honest skipped
-// outcome.
-func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, mem memory.Adapter) (Report, error) {
+// outcome. tv carries the trust verification declaration (S4): the trust
+// gate runs exactly like the fresh run's (fail-closed before the first
+// re-run step; honest skip when the trust role is unresolved or no
+// manifest is declared).
+func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	return resumeLoop(ctx, rec, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, rec.Prompt, step)
-	}, em, st, mem)
+	}, em, st, mem, tv)
 }
 
 // ResumeGated continues a persisted session (S4) through the Executor seam:
@@ -213,9 +238,12 @@ func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResol
 // mem carries the resolved memory adapter (S3): the memory retrieval runs
 // exactly like the fresh run's (best-effort, reported honestly); the
 // retrieved context has no prompt to feed here — the gated executor runs the
-// rehydrated command lines.
-func ResumeGated(ctx context.Context, rec session.Record, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, mem memory.Adapter) (Report, error) {
+// rehydrated command lines. tv carries the trust verification declaration
+// (S4): the trust gate runs exactly like the fresh run's (fail-closed
+// before the first re-run step; honest skip when the trust role is
+// unresolved or no manifest is declared).
+func ResumeGated(ctx context.Context, rec session.Record, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	return resumeLoop(ctx, rec, nil, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em, st, mem)
+	}, em, st, mem, tv)
 }

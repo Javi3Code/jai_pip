@@ -16,7 +16,14 @@
 // counted and ignored: emission never fails a run — and env
 // PIP_SESSION_DIR=<dir> writes the durable session state record (the S3
 // store) under the run's session id, the client's cancel handle, so `pip
-// resume <session>` can continue a serve run. The persistence integration
+// resume <session>` can continue a serve run. With the trust role resolved
+// and env PIP_TRUST_MANIFEST=<manifest> naming a manifest file, every
+// prompt run verifies the working repo against the manifest before
+// executing any command — fail-closed: a mismatch (trust.TrustMismatchError)
+// or any adapter failure stops the run before the first command and
+// surfaces the named error through the frozen honest error path; unset
+// means no manifest was declared — an honest skip (TRUST_VERIFIED outcome
+// skipped), never a silent verification claim. The persistence integration
 // is additive: the frozen response shapes stay exact, default off writes no
 // state, and a broken state sink is counted and ignored — persistence never
 // fails a run.
@@ -118,6 +125,7 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/faust"
 	"github.com/Javi3Code/jai_pip/internal/memory"
 	"github.com/Javi3Code/jai_pip/internal/session"
+	"github.com/Javi3Code/jai_pip/internal/trust"
 )
 
 // Named cancellation outcomes of the run registry and the /api/cancel
@@ -254,6 +262,15 @@ type Options struct {
 	// adapter set before wiring). Nil keeps memory retrieval off —
 	// MEMORY_RETRIEVED reports the honest skipped outcome.
 	Memory memory.Adapter
+	// Trust is the resolved declared trust/provenance adapter the loop
+	// verifies the working repo against (S4; the CLI resolves it through
+	// the declared adapter set before wiring). With env PIP_TRUST_MANIFEST
+	// naming a manifest file, every served prompt run verifies the repo
+	// against the manifest before executing any command — fail-closed: a
+	// mismatch or any adapter failure fails the run through the frozen
+	// honest error path. Nil keeps trust verification off — TRUST_VERIFIED
+	// reports the honest skipped outcome.
+	Trust trust.Adapter
 	// Resolver selects the contract resolver: "faust" (production wiring,
 	// the default) or "stub" (tests/determinism).
 	Resolver string
@@ -768,11 +785,24 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 // best-effort — a failed retrieval is reported honestly in the event stream
 // (MEMORY_RETRIEVED outcome error) and never fails the run; a nil adapter
 // (memory not resolved) reports the honest skipped outcome.
+//
+// The loop verifies the working repo through the declared trust adapter
+// (s.opts.Trust, S4) before executing any command when env
+// PIP_TRUST_MANIFEST names a manifest file: fail-closed — a mismatch
+// (trust.TrustMismatchError) or any adapter failure stops the run before
+// the first command and surfaces the named error through the frozen honest
+// error path; an unresolved trust role or no declared manifest is an
+// honest skip (TRUST_VERIFIED outcome skipped).
 func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *session.Store) (agent.Report, error) {
 	em := events.FromEnv()
+	// The trust verification declaration (S4): the resolved trust adapter
+	// plus the manifest declared by env PIP_TRUST_MANIFEST (trust.
+	// ManifestEnvVar) — read at run time like the other environment
+	// declarations. Unset means no manifest: an honest skip.
+	tv := agent.TrustVerify{Adapter: s.opts.Trust, Manifest: os.Getenv(trust.ManifestEnvVar)}
 	switch s.opts.Resolver {
 	case "stub":
-		return agent.RunEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID, s.opts.Memory)
+		return agent.RunEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID, s.opts.Memory, tv)
 	default: // "faust": production wiring
 		client := &faust.Client{Bin: s.opts.FaustBin}
 		// The inner executor is the jai_sandbox MCP boundary by DEFAULT
@@ -788,6 +818,6 @@ func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *sess
 			Inner:  inner,
 			Events: em,
 		}
-		return agent.RunGatedEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, s.opts.Memory)
+		return agent.RunGatedEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, s.opts.Memory, tv)
 	}
 }

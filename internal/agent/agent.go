@@ -12,6 +12,10 @@
 //   - memory.Adapter: how the loop reaches a memory backend (the declared
 //     memory role). The loop speaks only the Adapter interface, never a
 //     backend; an unresolved memory role (nil adapter) is an honest skip.
+//   - trust.Adapter: how the loop reaches a trust/provenance backend (the
+//     declared trust role). The loop speaks only the Adapter interface,
+//     never a backend; an unresolved trust role (nil adapter) or an
+//     undeclared manifest is an honest skip.
 package agent
 
 import (
@@ -27,6 +31,7 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/memory"
 	"github.com/Javi3Code/jai_pip/internal/session"
+	"github.com/Javi3Code/jai_pip/internal/trust"
 )
 
 // ErrCancelled is the named cancellation outcome of a run: the run was
@@ -108,6 +113,30 @@ type MemorySink interface {
 	// every run, the empty string included, so a reused provider never
 	// carries a previous run's context. An empty bundle adds no section.
 	SetMemoryContext(memoryContext string)
+}
+
+// TrustVerify carries the loop's trust verification declaration (S4): the
+// resolved trust/provenance adapter and the manifest file the run verifies
+// the working repo against. The wiring layer builds it from the declared
+// adapter set (the resolved Trust adapter) and the declaration env
+// PIP_TRUST_MANIFEST (trust.ManifestEnvVar); the loop speaks only this
+// declaration, never a backend.
+//
+// Honesty: a nil Adapter (trust role not resolved) or an empty Manifest
+// (no manifest declared) is an honest skip — TRUST_VERIFIED reports
+// outcome skipped and the run continues, never a silent verification
+// claim. A resolved adapter with a declared manifest is a fail-closed
+// gate: Verify runs before any command executes, and a mismatch
+// (trust.TrustMismatchError) or any adapter failure stops the run before
+// the first command, surfacing the named error.
+type TrustVerify struct {
+	// Adapter is the resolved trust/provenance adapter; nil means the
+	// trust role is not resolved.
+	Adapter trust.Adapter
+	// Manifest is the manifest file the run verifies the working repo
+	// against (declaration env PIP_TRUST_MANIFEST); empty means no
+	// manifest was declared.
+	Manifest string
 }
 
 // Provider is the seam through which the loop reaches a model provider.
@@ -197,7 +226,14 @@ func durationMS(start time.Time) int64 { return time.Since(start).Milliseconds()
 // is best-effort — a failed retrieval is reported honestly in the event
 // stream and the loop continues; a nil adapter (memory not resolved) is an
 // honest skip.
-func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter) (Report, error) {
+//
+// tv carries the trust verification declaration (S4): when the trust
+// adapter is resolved and a manifest is declared, the loop verifies the
+// working repo through the adapter before executing any command —
+// fail-closed: a mismatch or any adapter failure stops the run before the
+// first command and surfaces the named error; an unresolved trust role or
+// no declared manifest is an honest skip.
+func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	loopStart := time.Now()
 	em.Emit(events.SessionStarted, map[string]any{
 		"repo":     filepath.Clean(repo),
@@ -224,6 +260,23 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		"duration_ms": durationMS(resolveStart),
 		"name":        contract.Name,
 	})
+	// Trust verification (S4): with the trust adapter resolved and a
+	// manifest declared (env PIP_TRUST_MANIFEST), the loop verifies the
+	// working repo through the declared adapter BEFORE any command executes
+	// — fail-closed: a mismatch (trust.TrustMismatchError) or any adapter
+	// failure stops the run before the first command and surfaces the named
+	// error. An unresolved trust role or no declared manifest is an honest
+	// skip (TRUST_VERIFIED outcome skipped), never a silent verification
+	// claim. The verification runs before memory retrieval and planning: it
+	// is the run's gate, not a best-effort step.
+	if err := verifyTrust(ctx, em, tv, repo); err != nil {
+		em.Emit(events.SessionCompleted, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(loopStart),
+			"error":       err.Error(),
+		})
+		return Report{}, err
+	}
 	// Memory retrieval (S3): the loop retrieves the memory context bundle
 	// for the user's request through the declared memory adapter before the
 	// first model call — best-effort: a retrieval failure is reported
@@ -433,24 +486,57 @@ func retrieveMemory(ctx context.Context, em *events.Emitter, mem memory.Adapter,
 	return doc
 }
 
+// verifyTrust performs the loop's trust verification (S4) and emits the
+// TRUST_VERIFIED outcome: skipped when the trust role is not resolved
+// (nil adapter) or no manifest is declared (an honest skip — never a
+// silent verification claim), error with the failure detail when the
+// adapter fails (fail-closed: the returned error stops the run before the
+// first command), ok when the verification passes. The backend's public
+// result document is not consumed by the loop — the verdict is the gate.
+func verifyTrust(ctx context.Context, em *events.Emitter, tv TrustVerify, dir string) error {
+	if tv.Adapter == nil || strings.TrimSpace(tv.Manifest) == "" {
+		em.Emit(events.TrustVerified, map[string]any{
+			"outcome": "skipped",
+		})
+		return nil
+	}
+	trustStart := time.Now()
+	_, err := tv.Adapter.Verify(ctx, dir, tv.Manifest)
+	if err != nil {
+		em.Emit(events.TrustVerified, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(trustStart),
+			"error":       err.Error(),
+		})
+		return fmt.Errorf("trust verify %q: %w", tv.Manifest, namedCancellation(ctx, err))
+	}
+	em.Emit(events.TrustVerified, map[string]any{
+		"outcome":     "ok",
+		"duration_ms": durationMS(trustStart),
+	})
+	return nil
+}
+
 // Run executes the mini loop: resolve the contract, plan, act, report. The
 // act phase goes through the provider's Act seam; the gated wiring
 // (RunGated) shares this same loop with an Executor seam instead. The event
 // stream stays silent (nil emitter); RunEvents adds the stream. Memory
-// retrieval is off (MEMORY_RETRIEVED reports skipped honestly): the
-// production wiring uses RunEventsPersisted / RunGatedEventsPersisted, which
-// carry the resolved memory adapter.
+// retrieval is off (MEMORY_RETRIEVED reports skipped honestly) and trust
+// verification is off (TRUST_VERIFIED reports skipped honestly): the
+// production wiring uses RunEventsPersisted / RunGatedEventsPersisted,
+// which carry the resolved memory adapter and trust declaration.
 func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolver) (Report, error) {
 	return RunEvents(ctx, prompt, repo, p, r, nil)
 }
 
 // RunEvents is Run with the session event stream: em carries the emitter
 // (nil keeps the stream silent). Emission is behavior-neutral (S3). Memory
-// retrieval is off (MEMORY_RETRIEVED reports skipped honestly).
+// retrieval is off (MEMORY_RETRIEVED reports skipped honestly); trust
+// verification is off (TRUST_VERIFIED reports skipped honestly).
 func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, prompt, step)
-	}, em, nil, "", nil)
+	}, em, nil, "", nil, TrustVerify{})
 }
 
 // RunEventsPersisted is RunEvents with the durable session state store
@@ -466,10 +552,17 @@ func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractR
 // call (best-effort — a failed retrieval is reported honestly and never
 // fails the run) and hands it to a provider that consumes it (MemorySink);
 // a nil adapter reports the honest skipped outcome.
-func RunEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter) (Report, error) {
+//
+// tv carries the trust verification declaration (S4): when the trust
+// adapter is resolved and a manifest is declared, the loop verifies the
+// working repo through the adapter before executing any command —
+// fail-closed: a mismatch or any adapter failure stops the run before the
+// first command and surfaces the named error; an unresolved trust role or
+// no declared manifest reports the honest skipped outcome.
+func RunEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, prompt, step)
-	}, em, st, sessionID, mem)
+	}, em, st, sessionID, mem, tv)
 }
 
 // StubProvider is a deterministic stand-in used until the declared connector

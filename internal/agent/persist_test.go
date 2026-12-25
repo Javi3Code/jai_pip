@@ -54,7 +54,7 @@ func TestRunPersistedWritesRecordAtStepBoundaries(t *testing.T) {
 	dir := t.TempDir()
 	st := session.NewStore(dir)
 	p := &snapshotProvider{st: st, sid: "pip-persist"}
-	rep, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, p, StubResolver{}, nil, st, "pip-persist", nil)
+	rep, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, p, StubResolver{}, nil, st, "pip-persist", nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("RunEventsPersisted: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestRunPersistedWritesRecordAtStepBoundaries(t *testing.T) {
 func TestRunPersistedFailedRunLeavesResumableRecord(t *testing.T) {
 	dir := t.TempDir()
 	st := session.NewStore(dir)
-	rep, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, failingProvider{failOn: "step two"}, StubResolver{}, nil, st, "pip-failed", nil)
+	rep, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, failingProvider{failOn: "step two"}, StubResolver{}, nil, st, "pip-failed", nil, TrustVerify{})
 	if err == nil {
 		t.Fatal("failing run: expected error, got nil")
 	}
@@ -165,7 +165,7 @@ func TestResumeSkipsCompletedStepsAndReRunsTheRest(t *testing.T) {
 	p := &recordingActProvider{}
 	var buf bytes.Buffer
 	em := events.New("resume-session", &buf)
-	rep, err := Resume(context.Background(), rec, p, StubResolver{}, em, st, nil)
+	rep, err := Resume(context.Background(), rec, p, StubResolver{}, em, st, nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestResumeGatedReGatesEveryReExecutedCommand(t *testing.T) {
 	guard := &allowGuard{decision: "allow"}
 	inner := &eventRecordingExecutor{}
 	ex := GatedExecutor{Guard: guard, Inner: inner}
-	rep, err := ResumeGated(context.Background(), rec, StubResolver{}, ex, nil, st, nil)
+	rep, err := ResumeGated(context.Background(), rec, StubResolver{}, ex, nil, st, nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("ResumeGated: %v", err)
 	}
@@ -258,7 +258,7 @@ func TestResumeNeverReportsOldResultAsNew(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 	p := &recordingActProvider{}
-	rep, err := Resume(context.Background(), rec, p, StubResolver{}, nil, st, nil)
+	rep, err := Resume(context.Background(), rec, p, StubResolver{}, nil, st, nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestResumeCompletedRecordRunsNoSteps(t *testing.T) {
 		Status:        session.StatusCompleted,
 	}
 	p := &recordingActProvider{}
-	rep, err := Resume(context.Background(), rec, p, StubResolver{}, nil, nil, nil)
+	rep, err := Resume(context.Background(), rec, p, StubResolver{}, nil, nil, nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestResumeInconsistentRecordFailsHonestly(t *testing.T) {
 	for name, rec := range cases {
 		t.Run(name, func(t *testing.T) {
 			p := &recordingActProvider{}
-			if _, err := Resume(context.Background(), rec, p, StubResolver{}, nil, nil, nil); err == nil {
+			if _, err := Resume(context.Background(), rec, p, StubResolver{}, nil, nil, nil, TrustVerify{}); err == nil {
 				t.Fatal("inconsistent record: expected error, got nil")
 			}
 			if len(p.acts) != 0 {
@@ -346,7 +346,7 @@ func TestBrokenStateSinkIsBehaviorNeutral(t *testing.T) {
 		t.Fatalf("write blocker: %v", err)
 	}
 	st := session.NewStore(filepath.Join(blocker, "state"))
-	rep, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, StubProvider{}, StubResolver{}, nil, st, "pip-broken", nil)
+	rep, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, StubProvider{}, StubResolver{}, nil, st, "pip-broken", nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("RunEventsPersisted with a broken sink: %v", err)
 	}
@@ -370,7 +370,7 @@ func TestDefaultOffIsByteIdentical(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunEvents: %v", err)
 	}
-	off, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, StubProvider{}, StubResolver{}, nil, nil, "", nil)
+	off, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, StubProvider{}, StubResolver{}, nil, nil, "", nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("RunEventsPersisted with a nil store: %v", err)
 	}
@@ -383,7 +383,7 @@ func TestDefaultOffIsByteIdentical(t *testing.T) {
 		t.Fatalf("RunGatedEvents: %v", err)
 	}
 	gatedOff, err := RunGatedEventsPersisted(context.Background(), "p", fixtureRepo, StubProvider{}, StubResolver{},
-		GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: &eventRecordingExecutor{}}, nil, nil, "", nil)
+		GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: &eventRecordingExecutor{}}, nil, nil, "", nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("RunGatedEventsPersisted with a nil store: %v", err)
 	}
@@ -398,7 +398,7 @@ func TestDefaultOffIsByteIdentical(t *testing.T) {
 func TestRunPersistedDeclaresFreshSessionIDWhenEmpty(t *testing.T) {
 	dir := t.TempDir()
 	st := session.NewStore(dir)
-	if _, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, StubProvider{}, StubResolver{}, nil, st, "", nil); err != nil {
+	if _, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, StubProvider{}, StubResolver{}, nil, st, "", nil, TrustVerify{}); err != nil {
 		t.Fatalf("RunEventsPersisted: %v", err)
 	}
 	entries, err := os.ReadDir(dir)
@@ -430,7 +430,7 @@ func TestResumeCancelledRunLeavesNoStaleRecord(t *testing.T) {
 	st := session.NewStore(dir)
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &cancelDuringStepProvider{cancel: cancel} // cancels inside step one
-	_, err := RunEventsPersisted(ctx, "p", fixtureRepo, p, StubResolver{}, nil, st, "pip-cancelled", nil)
+	_, err := RunEventsPersisted(ctx, "p", fixtureRepo, p, StubResolver{}, nil, st, "pip-cancelled", nil, TrustVerify{})
 	if !errors.Is(err, ErrCancelled) {
 		t.Fatalf("cancelled run: err = %v, want it to wrap ErrCancelled", err)
 	}

@@ -136,7 +136,7 @@ func TestRunRetrievesMemoryContextBeforeFirstModelCall(t *testing.T) {
 	p := &memoryCapturingProvider{}
 	var buf bytes.Buffer
 	em := events.New("mem-ok", &buf)
-	rep, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, em, nil, "", mem)
+	rep, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, em, nil, "", mem, TrustVerify{})
 	if err != nil {
 		t.Fatalf("RunEventsPersisted: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestRunGatedRetrievesMemoryContext(t *testing.T) {
 	guard := &allowGuard{decision: "allow"}
 	inner := &eventRecordingExecutor{}
 	ex := GatedExecutor{Guard: guard, Inner: inner, Events: em}
-	rep, err := RunGatedEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, ex, em, nil, "", mem)
+	rep, err := RunGatedEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, ex, em, nil, "", mem, TrustVerify{})
 	if err != nil {
 		t.Fatalf("RunGatedEventsPersisted: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestRunMemoryAdapterErrorIsReportedAndLoopContinues(t *testing.T) {
 	p := &memoryCapturingProvider{}
 	var buf bytes.Buffer
 	em := events.New("mem-err", &buf)
-	rep, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, em, nil, "", mem)
+	rep, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, em, nil, "", mem, TrustVerify{})
 	if err != nil {
 		t.Fatalf("memory is best-effort: a retrieval failure must not fail the run: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestRunMemoryNotResolvedSkipsRetrieval(t *testing.T) {
 	p := &memoryCapturingProvider{}
 	var buf bytes.Buffer
 	em := events.New("mem-skip", &buf)
-	rep, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, em, nil, "", nil)
+	rep, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, em, nil, "", nil, TrustVerify{})
 	if err != nil {
 		t.Fatalf("RunEventsPersisted: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestRunSharedProviderNeverCarriesAPreviousRunMemoryContext(t *testing.T) {
 	p := &memoryCapturingProvider{}
 	// Run 1 on the shared instance: retrieval succeeds.
 	var buf1 bytes.Buffer
-	if _, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, events.New("stale-run-1", &buf1), nil, "", &fakeMemoryAdapter{doc: doc}); err != nil {
+	if _, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, events.New("stale-run-1", &buf1), nil, "", &fakeMemoryAdapter{doc: doc}, TrustVerify{}); err != nil {
 		t.Fatalf("run 1: %v", err)
 	}
 	if p.memoryContext != doc || !strings.Contains(p.rendered[0], doc) {
@@ -300,7 +300,7 @@ func TestRunSharedProviderNeverCarriesAPreviousRunMemoryContext(t *testing.T) {
 	} {
 		before := len(p.rendered)
 		var buf bytes.Buffer
-		if _, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, events.New("stale-run-2", &buf), nil, "", tc.mem); err != nil {
+		if _, err := RunEventsPersisted(context.Background(), "add a greeting", fixtureRepo, p, StubResolver{}, events.New("stale-run-2", &buf), nil, "", tc.mem, TrustVerify{}); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if p.memoryContext != "" {
@@ -319,7 +319,7 @@ func TestRunSharedProviderNeverCarriesAPreviousRunMemoryContext(t *testing.T) {
 	// The resumed loop on the same instance: its retrieval produced nothing.
 	rec := session.Record{SessionID: "pip-stale-resume", Repo: fixtureRepo, Prompt: "add a greeting", Provider: "capturing", Plan: []string{"step one"}, LastCompleted: -1, Status: session.StatusCancelled}
 	var buf3 bytes.Buffer
-	if _, err := Resume(context.Background(), rec, p, StubResolver{}, events.New("stale-resume", &buf3), nil, nil); err != nil {
+	if _, err := Resume(context.Background(), rec, p, StubResolver{}, events.New("stale-resume", &buf3), nil, nil, TrustVerify{}); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
 	if p.memoryContext != "" {
@@ -348,7 +348,7 @@ func TestResumeRetrievesMemoryContext(t *testing.T) {
 	p := &memoryCapturingProvider{}
 	var buf bytes.Buffer
 	em := events.New("resume-mem", &buf)
-	rep, err := Resume(context.Background(), rec, p, StubResolver{}, em, nil, mem)
+	rep, err := Resume(context.Background(), rec, p, StubResolver{}, em, nil, mem, TrustVerify{})
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -374,7 +374,7 @@ func TestResumeRetrievesMemoryContext(t *testing.T) {
 	p2 := &memoryCapturingProvider{}
 	var buf2 bytes.Buffer
 	em2 := events.New("resume-mem-skip", &buf2)
-	if _, err := Resume(context.Background(), rec, p2, StubResolver{}, em2, nil, nil); err != nil {
+	if _, err := Resume(context.Background(), rec, p2, StubResolver{}, em2, nil, nil, TrustVerify{}); err != nil {
 		t.Fatalf("Resume with unresolved memory: %v", err)
 	}
 	if p2.memoryContext != "" {

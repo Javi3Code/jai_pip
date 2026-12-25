@@ -5,6 +5,8 @@
 // Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 //	pip config -repo <path> [-faust-bin <path>]
+//	pip trust record --out <manifest> [-repo <path>]
+//	pip trust verify --manifest <manifest> [-repo <path>]
 //	pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 // The `serve` subcommand bridges the browser prompt shell
@@ -68,6 +70,17 @@
 // unavailable CLI fails honestly naming the backend and the missing binary.
 // A declaration naming an unknown adapter is a usage error naming that name.
 //
+// The trust role feeds the loop too (S4): with the trust adapter resolved
+// and env PIP_TRUST_MANIFEST naming a manifest file, a run calls the
+// adapter's Verify(ctx, workspaceDir, manifestPath) before executing any
+// command — a mismatch (*TrustMismatchError) or any adapter failure stops
+// the run before the first command and surfaces the named error; without
+// the declaration the run emits TRUST_VERIFIED outcome skipped and
+// continues (never a silent verification claim). The `trust` subcommand
+// exposes the resolved adapter's Record/Verify (`pip trust record --out
+// <manifest>`, `pip trust verify --manifest <manifest>`), surfacing its
+// errors unchanged — PIP never fabricates or grants a manifest.
+//
 // The production wiring (-resolver faust, the default) resolves the repo's
 // contract through the jai_faust binary and executes every command line
 // through the guard gate: each command passes `jai_faust guard --stage
@@ -115,10 +128,12 @@
 //	   already completed — nothing to resume)
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
 //	   execution), an unavailable transport (e.g. omlx-client missing for
-//	   the default jai_inference connector), the loop itself failed, or
-//	   the run was cancelled (SIGINT/SIGTERM). A failed memory retrieval
-//	   never fails the run (best-effort, S3): it is reported honestly in
-//	   the event stream as MEMORY_RETRIEVED outcome error.
+//	   the default jai_inference connector), a trust verification failure
+//	   (a mismatch or any adapter failure stops the run before the first
+//	   command), the loop itself failed, or the run was cancelled
+//	   (SIGINT/SIGTERM). A failed memory retrieval never fails the run
+//	   (best-effort, S3): it is reported honestly in the event stream as
+//	   MEMORY_RETRIEVED outcome error.
 //
 // The `config` subcommand runs the faust config expertise flow: inspect the
 // repo, propose a jai_faust.yml iteratively until it validates, and walk the
@@ -145,6 +160,7 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/provider"
 	"github.com/Javi3Code/jai_pip/internal/serve"
 	"github.com/Javi3Code/jai_pip/internal/session"
+	"github.com/Javi3Code/jai_pip/internal/trust"
 )
 
 func main() {
@@ -161,6 +177,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "resume" {
 		return runResume(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "trust" {
+		return runTrust(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("pip", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	prompt := fs.String("prompt", "", "prompt for the loop")
@@ -172,6 +191,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip resume [flags] <session-id>")
+		fmt.Fprintln(stderr, "       pip trust record --out <manifest> [-repo <path>]")
+		fmt.Fprintln(stderr, "       pip trust verify --manifest <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
@@ -186,6 +207,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "The loop retrieves memory context (best-effort) before the first model call")
 		fmt.Fprintln(stderr, "and folds it into the provider prompt; a failed retrieval is reported honestly")
 		fmt.Fprintln(stderr, "in the event stream (MEMORY_RETRIEVED) and never fails the run.")
+		fmt.Fprintln(stderr, "With the trust adapter resolved and env PIP_TRUST_MANIFEST naming a manifest")
+		fmt.Fprintln(stderr, "file, a run verifies the working repo through the adapter before executing any")
+		fmt.Fprintln(stderr, "command — a mismatch (exit 5) or any adapter failure stops the run (exit 2) and")
+		fmt.Fprintln(stderr, "surfaces the named error; unset means no manifest was declared: an honest")
+		fmt.Fprintln(stderr, "skipped TRUST_VERIFIED, never a silent verification claim.")
+		fmt.Fprintln(stderr, "`pip trust record --out <manifest>` builds the provenance manifest and")
+		fmt.Fprintln(stderr, "`pip trust verify --manifest <manifest>` checks a directory against it through")
+		fmt.Fprintln(stderr, "the resolved adapter; adapter errors surface unchanged — PIP never fabricates")
+		fmt.Fprintln(stderr, "or grants a manifest.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
 		fmt.Fprintln(stderr, "Isolated execution is the DEFAULT: every command line the guard allows runs")
@@ -222,7 +252,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "  0  ok")
 		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter,")
 		fmt.Fprintln(stderr, "     or an invalid PIP_EXEC_SANDBOX value)")
-		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny, an unavailable transport, or a cancelled run)")
+		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny, an unavailable transport, a trust")
+		fmt.Fprintln(stderr, "     verification failure, or a cancelled run)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -266,6 +297,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	p := resolved.Provider
 
+	// The trust verification declaration (S4): the resolved trust adapter
+	// plus the manifest declared by env PIP_TRUST_MANIFEST — read at run
+	// time, like the other environment declarations. With the declaration
+	// on, the loop verifies the working repo against the manifest before
+	// executing any command (fail-closed); unset means no manifest was
+	// declared — an honest skip, never a silent verification claim.
+	tv := agent.TrustVerify{Adapter: resolved.Trust, Manifest: os.Getenv(trust.ManifestEnvVar)}
+
 	// The run context carries the process signal handling: SIGINT/SIGTERM
 	// cancel the run — the loop stops at the next step boundary or kills the
 	// current step's child process through ctx, and the run exits through
@@ -299,7 +338,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// when it is unavailable), and other connectors bring their own
 		// execution behavior. Kept for tests that need a faust-free contract
 		// source.
-		rep, err = agent.RunEventsPersisted(ctx, *prompt, *repo, p, agent.StubResolver{}, em, st, sessionID, resolved.Memory)
+		rep, err = agent.RunEventsPersisted(ctx, *prompt, *repo, p, agent.StubResolver{}, em, st, sessionID, resolved.Memory, tv)
 	case "faust":
 		// Production wiring: faust-backed contract resolver, and every
 		// command line the loop executes passes the guard gate first. The
@@ -322,7 +361,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Inner:  inner,
 			Events: em,
 		}
-		rep, err = agent.RunGatedEventsPersisted(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, resolved.Memory)
+		rep, err = agent.RunGatedEventsPersisted(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, resolved.Memory, tv)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pip: %v\n", err)
@@ -367,6 +406,12 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "explicitly with PIP_EXEC_SANDBOX=0 (or 'off'); an invalid PIP_EXEC_SANDBOX")
 		fmt.Fprintln(stderr, "value fails every prompt run with the named configuration error — never a")
 		fmt.Fprintln(stderr, "silent fallback.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "With the trust adapter resolved and env PIP_TRUST_MANIFEST naming a manifest,")
+		fmt.Fprintln(stderr, "each prompt run verifies the working repo against it before executing any")
+		fmt.Fprintln(stderr, "command — a mismatch or any adapter failure fails the run with the named")
+		fmt.Fprintln(stderr, "error (502, exitCode 2); unset means no manifest was declared: an honest")
+		fmt.Fprintln(stderr, "skipped TRUST_VERIFIED, never a silent verification claim.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "POST /api/stt bridges the STT gadget: a multipart wav capture")
 		fmt.Fprintln(stderr, "(field \"file\") is forwarded to the STT upstream (-stt-url, default")
@@ -440,6 +485,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		Repo:     *repo,
 		Provider: p,
 		Memory:   resolved.Memory,
+		Trust:    resolved.Trust,
 		Resolver: *resolver,
 		FaustBin: *faustBin,
 		STTURL:   *sttURL,
@@ -536,6 +582,13 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	}
 	p := resolved.Provider
 
+	// The trust verification declaration (S4), exactly as in `pip
+	// -prompt`: the resolved trust adapter plus the manifest declared by
+	// env PIP_TRUST_MANIFEST. A resumed run verifies the working repo
+	// against the manifest before re-running any step (fail-closed); unset
+	// means no manifest was declared — an honest skip.
+	tv := agent.TrustVerify{Adapter: resolved.Trust, Manifest: os.Getenv(trust.ManifestEnvVar)}
+
 	// The durable session state store (S3): resume reads the record the run
 	// wrote — the declaration is required, and every reference failure is
 	// an honest named error (exit 1), never an invented session.
@@ -570,7 +623,7 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	var rep agent.Report
 	switch *resolver {
 	case "stub":
-		rep, err = agent.Resume(ctx, rec, p, agent.StubResolver{}, em, st, resolved.Memory)
+		rep, err = agent.Resume(ctx, rec, p, agent.StubResolver{}, em, st, resolved.Memory, tv)
 	case "faust":
 		// Production wiring: the record's repo anchors the guard and the
 		// executor; every re-executed command line passes the guard gate
@@ -590,13 +643,189 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 			Inner:  inner,
 			Events: em,
 		}
-		rep, err = agent.ResumeGated(ctx, rec, agent.FaustResolver{Client: client}, guarded, em, st, resolved.Memory)
+		rep, err = agent.ResumeGated(ctx, rec, agent.FaustResolver{Client: client}, guarded, em, st, resolved.Memory, tv)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pip resume: %v\n", err)
 		return 2
 	}
 	fmt.Fprint(stdout, rep.Render())
+	return 0
+}
+
+// runTrust runs the `pip trust` subcommand family: the trust/provenance
+// surface of the declared adapter set (S4). `pip trust record --out
+// <manifest>` builds the provenance record through the resolved adapter's
+// Record; `pip trust verify --manifest <manifest>` checks a directory
+// against a manifest through the resolved adapter's Verify. Both surface
+// the adapter's errors unchanged — PIP never fabricates or grants a
+// manifest (the manifest artifact is written by the trust backend), and a
+// verify mismatch is a trust failure (exit 2), never a pass.
+//
+// Exit codes:
+//
+//	0  ok — the backend's document was printed to stdout
+//	1  usage error — missing subcommand/flag, or an unregistered declared
+//	   adapter (named, never a silent default substitution)
+//	2  trust failure — the adapter or backend failed, including a verify
+//	   mismatch (the named error surfaces unchanged)
+func runTrust(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "pip trust: a subcommand is required: record or verify")
+		trustUsage(stderr)
+		return 1
+	}
+	switch args[0] {
+	case "record":
+		return runTrustRecord(args[1:], stdout, stderr)
+	case "verify":
+		return runTrustVerify(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "pip trust: unknown subcommand %q (want record or verify)\n", args[0])
+		trustUsage(stderr)
+		return 1
+	}
+}
+
+// trustUsage prints the `pip trust` usage text.
+func trustUsage(stderr io.Writer) {
+	fmt.Fprintln(stderr, "Usage: pip trust record --out <manifest> [-repo <path>]")
+	fmt.Fprintln(stderr, "       pip trust verify --manifest <manifest> [-repo <path>]")
+	fmt.Fprintln(stderr, "")
+	fmt.Fprintln(stderr, "Exposes the declared trust adapter (env PIP_TRUST_ADAPTER, default jai_istari)")
+	fmt.Fprintln(stderr, "through its public CLI surface: record builds the provenance manifest, verify")
+	fmt.Fprintln(stderr, "checks a directory against it. Adapter errors surface unchanged — a verify")
+	fmt.Fprintln(stderr, "mismatch is a trust failure (exit 2), never a pass. PIP never fabricates or")
+	fmt.Fprintln(stderr, "grants a manifest.")
+	fmt.Fprintln(stderr, "")
+	fmt.Fprintln(stderr, "Exit codes:")
+	fmt.Fprintln(stderr, "  0  ok")
+	fmt.Fprintln(stderr, "  1  usage error")
+	fmt.Fprintln(stderr, "  2  trust failure (the adapter or backend failed, including a mismatch)")
+}
+
+// resolveTrustAdapter resolves the declared adapter set and returns the
+// trust role's adapter — the same declaration surface the loop uses (env
+// PIP_TRUST_ADAPTER over the jai_org default). An unregistered declared
+// adapter is a usage error naming it: never a silent default substitution.
+func resolveTrustAdapter(stderr io.Writer) (trust.Adapter, error) {
+	set := provider.DeclaredAdapterSet(false, provider.DefaultName)
+	resolved, err := provider.Default().ResolveSet(set)
+	if err != nil {
+		fmt.Fprintf(stderr, "pip trust: %v\n", err)
+		return nil, err
+	}
+	return resolved.Trust, nil
+}
+
+// runTrustRecord runs `pip trust record --out <manifest> [-repo <path>]`:
+// the resolved adapter's Record over the declared directory. The trust
+// backend writes the manifest artifact; PIP prints the backend's document
+// and never fabricates or grants one. Adapter errors surface unchanged
+// (exit 2).
+func runTrustRecord(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pip trust record", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	out := fs.String("out", "", "manifest path the trust backend writes (required)")
+	repo := fs.String("repo", ".", "directory to record provenance of (default: the current directory)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: pip trust record --out <manifest> [-repo <path>]")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Builds the provenance record through the declared trust adapter's Record")
+		fmt.Fprintln(stderr, "(the jai_istari backend runs `python3 -m istari.saruman sbom <dir> --out")
+		fmt.Fprintln(stderr, "<manifest>`, PYTHONPATH from env PIP_ISTARI_ROOT) and prints the backend's")
+		fmt.Fprintln(stderr, "manifest document. The backend writes the manifest artifact; PIP never")
+		fmt.Fprintln(stderr, "fabricates or grants one. Adapter errors surface unchanged (exit 2).")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Exit codes:")
+		fmt.Fprintln(stderr, "  0  ok")
+		fmt.Fprintln(stderr, "  1  usage error")
+		fmt.Fprintln(stderr, "  2  trust failure (the adapter or backend failed)")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "pip trust record: no positional arguments are accepted")
+		fs.Usage()
+		return 1
+	}
+	if *out == "" {
+		fmt.Fprintln(stderr, "pip trust record: -out <manifest> is required")
+		fs.Usage()
+		return 1
+	}
+	adapter, err := resolveTrustAdapter(stderr)
+	if err != nil {
+		return 1
+	}
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	doc, err := adapter.Record(ctx, *repo, *out)
+	if err != nil {
+		// The adapter's error surfaces unchanged — it names the backend and
+		// the failure; never a silent fallback, never a fabricated manifest.
+		fmt.Fprintf(stderr, "pip trust record: %v\n", err)
+		return 2
+	}
+	fmt.Fprint(stdout, doc)
+	return 0
+}
+
+// runTrustVerify runs `pip trust verify --manifest <manifest> [-repo
+// <path>]`: the resolved adapter's Verify over the declared directory.
+// Exit 0 is a pass and the backend's public document comes back on stdout;
+// a mismatch (exit 5) is a trust failure (exit 2) surfacing the named
+// error — never a pass, never a fabricated manifest.
+func runTrustVerify(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pip trust verify", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	manifest := fs.String("manifest", "", "manifest file to verify against (required)")
+	repo := fs.String("repo", ".", "directory to verify (default: the current directory)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: pip trust verify --manifest <manifest> [-repo <path>]")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Verifies a directory against a manifest through the declared trust adapter's")
+		fmt.Fprintln(stderr, "Verify (the jai_istari backend runs `python3 -m istari.saruman verify <dir>")
+		fmt.Fprintln(stderr, "--manifest <manifest>`, PYTHONPATH from env PIP_ISTARI_ROOT) and prints the")
+		fmt.Fprintln(stderr, "backend's public result document. Fail-closed: a mismatch (exit 5) is a")
+		fmt.Fprintln(stderr, "trust failure (exit 2) surfacing the named error — never a pass. Adapter")
+		fmt.Fprintln(stderr, "errors surface unchanged.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Exit codes:")
+		fmt.Fprintln(stderr, "  0  ok")
+		fmt.Fprintln(stderr, "  1  usage error")
+		fmt.Fprintln(stderr, "  2  trust failure (the adapter or backend failed, including a mismatch)")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "pip trust verify: no positional arguments are accepted")
+		fs.Usage()
+		return 1
+	}
+	if *manifest == "" {
+		fmt.Fprintln(stderr, "pip trust verify: -manifest <manifest> is required")
+		fs.Usage()
+		return 1
+	}
+	adapter, err := resolveTrustAdapter(stderr)
+	if err != nil {
+		return 1
+	}
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	doc, err := adapter.Verify(ctx, *repo, *manifest)
+	if err != nil {
+		// The adapter's error surfaces unchanged — a mismatch is the named
+		// *trust.TrustMismatchError, never a pass; never a silent fallback.
+		fmt.Fprintf(stderr, "pip trust verify: %v\n", err)
+		return 2
+	}
+	fmt.Fprint(stdout, doc)
 	return 0
 }
 

@@ -31,6 +31,18 @@ package trust
 
 import "context"
 
+// ManifestEnvVar is the declaration env naming the manifest file a run
+// verifies the working repo against (S4): with the trust adapter resolved
+// and PIP_TRUST_MANIFEST naming a manifest file, the loop calls the
+// adapter's Verify before executing any command — fail-closed: a mismatch
+// (*TrustMismatchError) or any adapter failure stops the run before the
+// first command and surfaces the named error. Unset means no manifest was
+// declared: an honest skip (TRUST_VERIFIED outcome skipped), never a
+// silent verification claim. The manifest itself is produced by the trust
+// backend's record (`pip trust record --out <manifest>`) — PIP never
+// fabricates or grants one.
+const ManifestEnvVar = "PIP_TRUST_MANIFEST"
+
 // Adapter is the trust-role seam: how PIP reaches a trust/provenance
 // backend. The declared adapter set resolves the trust role's declared name
 // to an Adapter; the loop and the CLI speak only this interface, never a

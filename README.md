@@ -134,8 +134,36 @@ adapter `jai_istari` consumes jai_istari only through its public CLI
 mismatch (exit 5) is a trust failure, never a pass, and a missing
 `PIP_ISTARI_ROOT`, a missing `python3` or a malformed artifact fails
 honestly naming the backend — never a silent fallback, never a fake
-success. The inference adapter keeps its existing behavior: an unavailable
-`omlx-client` fails the run with exit 2.
+success. The trust role feeds the loop too (S4): with the trust adapter
+resolved and env `PIP_TRUST_MANIFEST` naming a manifest file, a run calls
+the adapter's `Verify(ctx, workspaceDir, manifestPath)` over the working
+repo **before executing any command** — fail-closed: a verify mismatch
+(`trust.TrustMismatchError`) or any adapter failure stops the run before
+the first command and surfaces the named error. `TRUST_VERIFIED` reports
+the real outcome — `ok`, `error` with the failure detail, or `skipped`
+only when the trust role is not resolved or no manifest is declared, never
+a silent verification claim. The inference adapter keeps its existing
+behavior: an unavailable `omlx-client` fails the run with exit 2.
+
+### Trust commands
+
+`pip trust` exposes the resolved declared trust adapter through its public
+CLI surface:
+
+```sh
+pip trust record --out <manifest> [-repo <path>]      # build the provenance manifest
+pip trust verify --manifest <manifest> [-repo <path>] # verify a directory against a manifest
+```
+
+`record` runs the backend's sbom surface (`python3 -m istari.saruman sbom
+<dir> --out <manifest>`, PYTHONPATH from `PIP_ISTARI_ROOT`) — the backend
+writes the manifest artifact — and prints the backend's manifest document;
+`verify` runs the backend's verify surface and prints its public result
+document. `-repo` defaults to the current directory. Adapter errors
+surface unchanged: a verify mismatch is a trust failure (exit 2), never a
+pass. **PIP never fabricates or grants a manifest.** Exit codes: `0` ok,
+`1` usage error (including an unregistered declared adapter), `2` trust
+failure (the named adapter error).
 
 ## Implementation status
 
@@ -172,7 +200,12 @@ The core is implemented on `main` (commits through the hardening units):
   adapter is replaceable by declaration alone with no change to the agent
   loop, an unknown declared adapter name fails naming that name, and the
   memory and trust transports are wired (the trust transport over
-  jai_istari's public CLI, commit `6bed72a`).
+  jai_istari's public CLI, commit `6bed72a`). The trust role feeds the
+  loop (S4): with `PIP_TRUST_MANIFEST` naming a manifest, a run verifies
+  the working repo before executing any command — fail-closed, with
+  `TRUST_VERIFIED` reporting ok/error/skipped honestly — and
+  `pip trust record` / `pip trust verify` expose the adapter's
+  Record/Verify (never fabricating a manifest).
 - **Memory adapter**: memory access through the declared memory adapter — Rhizoma as the
   default backend, consumed only through its public `rhiz` CLI (`rhiz
   search` / `rhiz context`), never its Python modules; a missing `rhiz`
@@ -191,7 +224,10 @@ isolated packaging, the web mascot surfaces (3D mascot, the eye → mouth
 prompt shell, STT gadget, TTS mode), the declared adapter set (inference,
 memory, trust), the memory adapter over Rhizoma's public `rhiz` CLI, and
 the trust adapter over jai_istari's public CLI (`python3 -m
-istari.saruman`). The advisory follow-ups from the core review are closed. Nothing is
+istari.saruman`) — with the trust chain now running in the loop
+(`TRUST_VERIFIED`, `PIP_TRUST_MANIFEST`, fail-closed before any command)
+and exposed in the CLI (`pip trust record` / `pip trust verify`). The
+advisory follow-ups from the core review are closed. Nothing is
 published or installed; delivery remains the user's decision.
 
 ### Build and run
@@ -212,13 +248,16 @@ set](#declared-adapter-set); the memory and trust roles are declared by env
 `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`. Isolated execution is the
 default (see [Trust boundary](#trust-boundary)): the owner opts out
 explicitly with `PIP_EXEC_SANDBOX=0` (or `off`); an invalid value is a
-configuration error. Exit codes: `0` ok, `1` usage error (including an
+configuration error. With the trust role resolved and `PIP_TRUST_MANIFEST`
+naming a manifest, a run verifies the working repo before executing any
+command (fail-closed; see [Declared adapter
+set](#declared-adapter-set)). Exit codes: `0` ok, `1` usage error (including an
 unknown or explicitly empty declared connector or adapter, or an invalid
 `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard deny, an
-unavailable `omlx-client` transport, or an unresolvable jai_sandbox MCP
-server binary with the sandbox on). The faust wiring resolves the contract
-through `jai_faust` and gates every command line through `guard --stage
-pre-tool`.
+unavailable `omlx-client` transport, a trust verification failure, or an
+unresolvable jai_sandbox MCP server binary with the sandbox on). The faust
+wiring resolves the contract through `jai_faust` and gates every command
+line through `guard --stage pre-tool`.
 
 ## Packaging
 
@@ -244,20 +283,27 @@ Flags and environment (the complete configuration surface): `-prompt`,
 `-repo`, `-resolver faust|stub`, `-provider` (env `PIP_PROVIDER`),
 `-faust-bin` (env `PIP_FAUST_BIN`, then PATH), the declared adapter
 set's role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER` (see
-[Declared adapter set](#declared-adapter-set)), and the isolated-execution
+[Declared adapter set](#declared-adapter-set)), the trust manifest
+declaration `PIP_TRUST_MANIFEST` (the manifest the loop verifies the
+working repo against before executing any command; unset means no
+manifest — an honest skipped `TRUST_VERIFIED`) and the trust transport's
+istari repo root `PIP_ISTARI_ROOT` (see [Trust
+commands](#trust-commands)), and the isolated-execution
 switch `PIP_EXEC_SANDBOX` (unset or `1`: the jai_sandbox MCP boundary — the
 default; `0` or `off`: explicit opt-out to the local shell; any other value:
 the named configuration error) with the sandbox binary resolution env vars
 `PIP_SANDBOX_MCP_BIN` / `JAI_SANDBOX_MCP_BIN` (see [Trust
 boundary](#trust-boundary)). Exit codes: `0` ok, `1` usage error (including
 an invalid `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard
-deny, an unavailable transport, or an unresolvable jai_sandbox MCP server
-binary with the sandbox on).
+deny, an unavailable transport, a trust verification failure, or an
+unresolvable jai_sandbox MCP server binary with the sandbox on).
 
 **Isolation statement.** The artifact installs nothing into the host and
 keeps no hidden host state. The only configuration surface is `-provider` /
 `PIP_PROVIDER`, `-faust-bin` / `PIP_FAUST_BIN`, the declared adapter set's
-role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, the
+role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, the trust
+manifest declaration `PIP_TRUST_MANIFEST` and the trust transport's istari
+repo root `PIP_ISTARI_ROOT`, the
 isolated-execution switch `PIP_EXEC_SANDBOX` and the sandbox binary
 resolution env vars `PIP_SANDBOX_MCP_BIN` / `JAI_SANDBOX_MCP_BIN`, and
 jai_faust's own `FAUST_STATE_DIR` (consumed by jai_faust itself, never by

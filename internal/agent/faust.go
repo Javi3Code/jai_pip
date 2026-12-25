@@ -711,13 +711,14 @@ func RunGated(ctx context.Context, prompt, repo string, p Provider, r ContractRe
 
 // RunGatedEvents is RunGated with the session event stream: em carries the
 // emitter (nil keeps the stream silent). Emission is behavior-neutral (S3).
-// Memory retrieval is off (MEMORY_RETRIEVED reports skipped honestly): the
+// Memory retrieval is off (MEMORY_RETRIEVED reports skipped honestly) and
+// trust verification is off (TRUST_VERIFIED reports skipped honestly): the
 // production wiring uses RunGatedEventsPersisted, which carries the
-// resolved memory adapter.
+// resolved memory adapter and trust declaration.
 func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em, nil, "", nil)
+	}, em, nil, "", nil, TrustVerify{})
 }
 
 // RunGatedEventsPersisted is RunGatedEvents with the durable session state
@@ -733,8 +734,15 @@ func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r Cont
 // call (best-effort — a failed retrieval is reported honestly and never
 // fails the run) and hands it to a provider that consumes it (MemorySink);
 // a nil adapter reports the honest skipped outcome.
-func RunGatedEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter) (Report, error) {
+//
+// tv carries the trust verification declaration (S4): when the trust
+// adapter is resolved and a manifest is declared, the loop verifies the
+// working repo through the adapter before executing any command —
+// fail-closed: a mismatch or any adapter failure stops the run before the
+// first command and surfaces the named error; an unresolved trust role or
+// no declared manifest reports the honest skipped outcome.
+func RunGatedEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em, st, sessionID, mem)
+	}, em, st, sessionID, mem, tv)
 }

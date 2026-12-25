@@ -36,6 +36,7 @@ import (
 const (
 	SessionStarted   = "SESSION_STARTED"
 	ContextResolved  = "CONTEXT_RESOLVED"
+	TrustVerified    = "TRUST_VERIFIED"
 	MemoryRetrieved  = "MEMORY_RETRIEVED"
 	PlanCreated      = "PLAN_CREATED"
 	ToolProposed     = "TOOL_PROPOSED"
