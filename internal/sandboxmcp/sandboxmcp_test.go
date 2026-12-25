@@ -10,8 +10,9 @@ package sandboxmcp
 //     re-executed in server mode (TestMain intercepts the mode env var), so
 //     the deny / JSON-RPC-error / malformed-stdout / transport-loss /
 //     timeout / bad-handshake mappings are covered hermetically.
-//   - The real-boundary test (one isolated exec through the actual Blood
-//     MCP server over msb) SKIPS CLEANLY when $JAI_SANDBOX_MCP_BIN or msb
+//   - The real-boundary test (one isolated exec through the actual jai_sandbox
+//     MCP server (Go, cmd/jai-sandbox-mcp) over msb) SKIPS CLEANLY when
+//     $JAI_SANDBOX_MCP_BIN or msb
 //     is absent, exactly like the jai_sandbox integration gate.
 
 import (
@@ -434,8 +435,9 @@ func asBinaryError(err error, target **BinaryError) bool {
 }
 
 // TestRealBoundarySandboxExec is the Fase 3 exit proof: ONE isolated exec
-// through the real jai_sandbox MCP boundary (the Blood MCP server over
-// msb). It SKIPS CLEANLY when the shared-convention binary or msb is
+// through the real jai_sandbox MCP boundary (the jai_sandbox MCP server
+// (Go, cmd/jai-sandbox-mcp) over msb). It SKIPS CLEANLY when the
+// shared-convention binary or msb is
 // absent — exactly like the jai_sandbox JAI_SANDBOX_INTEGRATION gate.
 func TestRealBoundarySandboxExec(t *testing.T) {
 	bin := os.Getenv(SharedBinEnvVar)

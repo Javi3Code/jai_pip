@@ -1,6 +1,6 @@
 // Package sandboxmcp is PIP's client for the jai_sandbox MCP boundary: one
-// isolated exec over the Blood MCP server's stdio surface, in Go stdlib
-// only.
+// isolated exec over the jai_sandbox MCP server's (Go, cmd/jai-sandbox-mcp)
+// stdio surface, in Go stdlib only.
 //
 // PIP consumes jai_sandbox strictly as a separate binary over the shared
 // JAI_SANDBOX_MCP_BIN convention (jai_sandbox README, "MCP boundary —
