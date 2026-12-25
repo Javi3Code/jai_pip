@@ -8,9 +8,10 @@ package agent
 // binary, msb, or the network. The guard side uses the shared fake jai_faust
 // harness (internal/faust/fausttest).
 //
-// Coverage (S4): allow → sandbox exec, deny → blocked before sandbox,
+// Coverage (S2): allow → sandbox exec, deny → blocked before sandbox,
 // transport error / missing binary / timeout → named error (never a silent
-// fallback to the local shell), default off → local path.
+// fallback to the local shell), the sandbox on by default with the explicit
+// opt-out (PIP_EXEC_SANDBOX=0/off) back to the local path.
 
 import (
 	"bufio"
@@ -126,29 +127,88 @@ func markerCmdline(t *testing.T) (string, string) {
 	return "touch " + marker, marker
 }
 
-// ---- S1: the declaration switch selects the sandbox path -----------------
+// ---- S2: the opt-out switch — the sandbox is the default ------------------
 
-// TestSandboxExecDeclarationSwitch pins the declaration switch: env
-// PIP_EXEC_SANDBOX=1 selects the sandbox executor for the gated wiring;
-// unset (or any other value) keeps the local shell executor.
-func TestSandboxExecDeclarationSwitch(t *testing.T) {
-	t.Setenv(SandboxExecEnvVar, "")
-	if got := GatedInnerExecutor(t.TempDir()); got != nil {
-		if _, ok := got.(ShellExecutor); !ok {
-			t.Fatalf("switch unset: inner executor = %T, want ShellExecutor", got)
+// TestSandboxExecOptOutSwitch pins the new contract: env PIP_EXEC_SANDBOX is
+// an explicit OPT-OUT, not an opt-in. Unset (or "1") enables the sandbox
+// executor for the gated wiring by default; "0" or "off" disables it
+// explicitly; any other value is a named configuration error surfaced to
+// the caller — never a silent fallback to the shell executor.
+func TestSandboxExecOptOutSwitch(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   string
+		want    Executor // expected inner executor; nil when wantErr
+		wantErr bool
+	}{
+		{"unset", "", SandboxExecutor{}, false},
+		{"explicit 1", "1", SandboxExecutor{}, false},
+		{"explicit 0", "0", ShellExecutor{}, false},
+		{"off", "off", ShellExecutor{}, false},
+		{"bogus value", "yes", nil, true},
+		{"two", "2", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(SandboxExecEnvVar, tc.value)
+			got, err := GatedInnerExecutor(t.TempDir())
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("value %q: expected the named configuration error, got nil (inner = %T)", tc.value, got)
+				}
+				if !errors.Is(err, ErrSandboxExecConfig) {
+					t.Errorf("value %q: error does not wrap ErrSandboxExecConfig: %v", tc.value, err)
+				}
+				if !strings.Contains(err.Error(), SandboxExecEnvVar) {
+					t.Errorf("value %q: error does not name %s: %v", tc.value, SandboxExecEnvVar, err)
+				}
+				if !strings.Contains(err.Error(), tc.value) {
+					t.Errorf("value %q: error does not name the rejected value: %v", tc.value, err)
+				}
+				if got != nil {
+					t.Errorf("value %q: rejected configuration returned an executor (%T): no silent fallback", tc.value, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("value %q: unexpected error: %v", tc.value, err)
+			}
+			switch tc.want.(type) {
+			case SandboxExecutor:
+				if _, ok := got.(SandboxExecutor); !ok {
+					t.Fatalf("value %q: inner executor = %T, want SandboxExecutor (sandbox is the default)", tc.value, got)
+				}
+			case ShellExecutor:
+				if _, ok := got.(ShellExecutor); !ok {
+					t.Fatalf("value %q: inner executor = %T, want ShellExecutor (explicit opt-out)", tc.value, got)
+				}
+			}
+		})
+	}
+}
+
+// TestSandboxExecEnabledReportsTheContract pins the helper itself:
+// SandboxExecEnabled mirrors the switch contract exactly — unset or "1"
+// enabled, "0" or "off" disabled, anything else the named configuration
+// error.
+func TestSandboxExecEnabledReportsTheContract(t *testing.T) {
+	for _, value := range []string{"", "1"} {
+		t.Setenv(SandboxExecEnvVar, value)
+		got, err := SandboxExecEnabled()
+		if err != nil || !got {
+			t.Errorf("value %q: SandboxExecEnabled() = %v, %v; want true, nil", value, got, err)
 		}
 	}
-	t.Setenv(SandboxExecEnvVar, "1")
-	if got := GatedInnerExecutor(t.TempDir()); got != nil {
-		if _, ok := got.(SandboxExecutor); !ok {
-			t.Fatalf("switch on: inner executor = %T, want SandboxExecutor", got)
+	for _, value := range []string{"0", "off"} {
+		t.Setenv(SandboxExecEnvVar, value)
+		got, err := SandboxExecEnabled()
+		if err != nil || got {
+			t.Errorf("value %q: SandboxExecEnabled() = %v, %v; want false, nil", value, got, err)
 		}
 	}
-	t.Setenv(SandboxExecEnvVar, "yes")
-	if got := GatedInnerExecutor(t.TempDir()); got != nil {
-		if _, ok := got.(ShellExecutor); !ok {
-			t.Fatalf("switch non-1 value: inner executor = %T, want ShellExecutor", got)
-		}
+	t.Setenv(SandboxExecEnvVar, "maybe")
+	if _, err := SandboxExecEnabled(); !errors.Is(err, ErrSandboxExecConfig) {
+		t.Errorf("value %q: SandboxExecEnabled() error does not wrap ErrSandboxExecConfig: %v", "maybe", err)
 	}
 }
 
@@ -430,12 +490,15 @@ func TestSandboxExecutorRejectsDeclaredAttrs(t *testing.T) {
 
 // TestProductionSandboxWiringPinsSessionTimeout pins the timeout guarantee
 // of the PRODUCTION construction — the exact wiring cmd/pip uses
-// (GatedInnerExecutor with PIP_EXEC_SANDBOX=1, which builds a
+// (GatedInnerExecutor with the sandbox on by default, which builds a
 // sandboxmcp.Client): the session must be bounded by the documented
 // DefaultTimeout, not left to an unpinned zero value.
 func TestProductionSandboxWiringPinsSessionTimeout(t *testing.T) {
-	t.Setenv(SandboxExecEnvVar, "1")
-	inner := GatedInnerExecutor(t.TempDir())
+	t.Setenv(SandboxExecEnvVar, "") // unset: the sandbox is the default
+	inner, err := GatedInnerExecutor(t.TempDir())
+	if err != nil {
+		t.Fatalf("GatedInnerExecutor: %v", err)
+	}
 	sx, ok := inner.(SandboxExecutor)
 	if !ok {
 		t.Fatalf("sandbox-on inner executor = %T, want SandboxExecutor", inner)
@@ -456,17 +519,20 @@ func TestProductionSandboxWiringPinsSessionTimeout(t *testing.T) {
 // *sandboxmcp.BinaryError naming the resolution surface, wrapped in
 // ErrSandboxExec — and the command never runs through the local shell.
 func TestProductionSandboxWiringMissingBinFailsClosed(t *testing.T) {
-	t.Setenv(SandboxExecEnvVar, "1")
+	t.Setenv(SandboxExecEnvVar, "") // unset: the sandbox is the default
 	t.Setenv(sandboxmcp.BinEnvVar, "")
 	t.Setenv(sandboxmcp.SharedBinEnvVar, "")
-	t.Setenv("PATH", t.TempDir()) // no jai_sandbox_mcp_server on PATH
+	t.Setenv("PATH", t.TempDir()) // no sandbox server binary on PATH
 	cmdline, marker := markerCmdline(t)
 
-	inner := GatedInnerExecutor(t.TempDir())
+	inner, err := GatedInnerExecutor(t.TempDir())
+	if err != nil {
+		t.Fatalf("GatedInnerExecutor: %v", err)
+	}
 	if _, ok := inner.(SandboxExecutor); !ok {
 		t.Fatalf("sandbox-on inner executor = %T, want SandboxExecutor", inner)
 	}
-	_, err := inner.Execute(context.Background(), cmdline, DeclaredCommand{})
+	_, err = inner.Execute(context.Background(), cmdline, DeclaredCommand{})
 	if err == nil {
 		t.Fatal("missing binary returned no error")
 	}
@@ -495,7 +561,7 @@ func TestProductionSandboxWiringMissingBinFailsClosed(t *testing.T) {
 // per the documented convention — executes the command through the
 // boundary and the sandbox output flows back.
 func TestProductionSandboxWiringRunsThroughConfiguredBin(t *testing.T) {
-	t.Setenv(SandboxExecEnvVar, "1")
+	t.Setenv(SandboxExecEnvVar, "") // unset: the sandbox is the default
 	t.Setenv(sandboxmcp.BinEnvVar, "")
 	t.Setenv(fakeSandboxServerEnv, "success")
 	exe, err := os.Executable()
@@ -504,7 +570,10 @@ func TestProductionSandboxWiringRunsThroughConfiguredBin(t *testing.T) {
 	}
 	t.Setenv(sandboxmcp.SharedBinEnvVar, exe)
 
-	inner := GatedInnerExecutor(t.TempDir())
+	inner, err := GatedInnerExecutor(t.TempDir())
+	if err != nil {
+		t.Fatalf("GatedInnerExecutor: %v", err)
+	}
 	out, err := inner.Execute(context.Background(), "echo hi", DeclaredCommand{})
 	if err != nil {
 		t.Fatalf("production-path Execute: %v", err)
@@ -514,23 +583,107 @@ func TestProductionSandboxWiringRunsThroughConfiguredBin(t *testing.T) {
 	}
 }
 
-// TestSandboxDefaultOffIsLocalPath pins the default: with the declaration
-// off, the gated wiring's inner executor is the local shell executor — the
-// behavior before isolated execution existed. (The full suite passing
-// unmodified is the byte-identical-behavior proof; this pins the selection.)
-func TestSandboxDefaultOffIsLocalPath(t *testing.T) {
-	t.Setenv(SandboxExecEnvVar, "")
-	inner := GatedInnerExecutor(t.TempDir())
-	sh, ok := inner.(ShellExecutor)
-	if !ok {
-		t.Fatalf("default inner executor = %T, want ShellExecutor", inner)
+// TestSandboxExplicitOptOutIsLocalPath pins the explicit opt-out: with
+// PIP_EXEC_SANDBOX=0 or "off", the gated wiring's inner executor is the
+// local shell executor — and it still executes commands. The default (the
+// sandbox on) is pinned by TestProductionSandboxWiring*.
+func TestSandboxExplicitOptOutIsLocalPath(t *testing.T) {
+	for _, value := range []string{"0", "off"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv(SandboxExecEnvVar, value)
+			inner, err := GatedInnerExecutor(t.TempDir())
+			if err != nil {
+				t.Fatalf("GatedInnerExecutor: %v", err)
+			}
+			sh, ok := inner.(ShellExecutor)
+			if !ok {
+				t.Fatalf("opt-out %q inner executor = %T, want ShellExecutor", value, inner)
+			}
+			// The local path still executes: a trivial command runs and reports.
+			out, err := sh.Execute(context.Background(), "echo local", DeclaredCommand{})
+			if err != nil {
+				t.Fatalf("local Execute: %v", err)
+			}
+			if strings.TrimSpace(out) != "local" {
+				t.Errorf("local output = %q, want %q", out, "local")
+			}
+		})
 	}
-	// The local path still executes: a trivial command runs and reports.
-	out, err := sh.Execute(context.Background(), "echo local", DeclaredCommand{})
+}
+
+// ---- S2: the guard verdict still precedes the sandbox through the
+// ---- production construction (default on)
+
+// TestProductionWiringGuardDenyNeverReachesSandbox pins the PDP ordering
+// through the EXACT production construction (GatedInnerExecutor with the
+// sandbox on by default, the binary resolved from env): a faust guard deny
+// blocks the command before the sandbox executor is reached — the fake MCP
+// server is never contacted (no captured tools/call params), and the named
+// guard error surfaces.
+func TestProductionWiringGuardDenyNeverReachesSandbox(t *testing.T) {
+	f, c := fausttest.New(t)
+	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
+	capture := filepath.Join(t.TempDir(), "params.json")
+	t.Setenv(fakeSandboxCaptureEnv, capture)
+	t.Setenv(fakeSandboxServerEnv, "success")
+	exe, err := os.Executable()
 	if err != nil {
-		t.Fatalf("local Execute: %v", err)
+		t.Fatalf("resolve test binary: %v", err)
 	}
-	if strings.TrimSpace(out) != "local" {
-		t.Errorf("local output = %q, want %q", out, "local")
+	t.Setenv(sandboxmcp.BinEnvVar, exe)
+	t.Setenv(SandboxExecEnvVar, "") // unset: the sandbox is the default
+
+	inner, err := GatedInnerExecutor(t.TempDir())
+	if err != nil {
+		t.Fatalf("GatedInnerExecutor: %v", err)
+	}
+	gx := GatedExecutor{
+		Guard: FaustGuard{Client: c, Dir: t.TempDir()},
+		Inner: inner,
+	}
+	_, err = gx.Execute(context.Background(), "echo hi", DeclaredCommand{})
+	if err == nil {
+		t.Fatal("Execute on guard deny: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "guard denied") {
+		t.Errorf("error does not name the guard deny: %v", err)
+	}
+	if _, statErr := os.Stat(capture); statErr == nil {
+		t.Error("the sandbox executor was reached despite the guard deny (capture file written)")
+	}
+}
+
+// TestProductionWiringGuardAllowReachesSandbox pins the companion ordering
+// through the production construction: a guard allow then reaches the
+// sandbox executor — the command crosses the wire and its output flows back.
+func TestProductionWiringGuardAllowReachesSandbox(t *testing.T) {
+	_, c := fausttest.New(t) // default guard: allow
+	capture := filepath.Join(t.TempDir(), "params.json")
+	t.Setenv(fakeSandboxCaptureEnv, capture)
+	t.Setenv(fakeSandboxServerEnv, "success")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test binary: %v", err)
+	}
+	t.Setenv(sandboxmcp.BinEnvVar, exe)
+	t.Setenv(SandboxExecEnvVar, "") // unset: the sandbox is the default
+
+	inner, err := GatedInnerExecutor(t.TempDir())
+	if err != nil {
+		t.Fatalf("GatedInnerExecutor: %v", err)
+	}
+	gx := GatedExecutor{
+		Guard: FaustGuard{Client: c, Dir: t.TempDir()},
+		Inner: inner,
+	}
+	out, err := gx.Execute(context.Background(), "echo hi", DeclaredCommand{})
+	if err != nil {
+		t.Fatalf("Execute on allow: %v", err)
+	}
+	if out != "hi\n" {
+		t.Errorf("output = %q, want %q", out, "hi\n")
+	}
+	if _, statErr := os.Stat(capture); statErr != nil {
+		t.Errorf("the guard allow did not reach the sandbox executor (no captured tools/call params): %v", statErr)
 	}
 }

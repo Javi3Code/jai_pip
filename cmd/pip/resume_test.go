@@ -107,7 +107,7 @@ func TestRunPersistsSessionWhenDeclared(t *testing.T) {
 
 	repo := t.TempDir()
 	stateDir := t.TempDir()
-	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS="},
+	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS=", "PIP_EXEC_SANDBOX=0"},
 		"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands")
 	if exit != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", exit, stderr)
@@ -160,7 +160,7 @@ func TestResumeSkipsCompletedStepsAndRegatesReExecuted(t *testing.T) {
 		{"c-step-three", "echo three"},
 	}), 0), 0)
 
-	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS="},
+	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS=", "PIP_EXEC_SANDBOX=0"},
 		"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands")
 	if exit != 2 {
 		t.Fatalf("phase 1 exit code = %d, want 2 (the failing step; stderr: %s)", exit, stderr)
@@ -183,7 +183,7 @@ func TestResumeSkipsCompletedStepsAndRegatesReExecuted(t *testing.T) {
 	if err := os.WriteFile(allowB, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write marker: %v", err)
 	}
-	exit, stdout, stderr = runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS="},
+	exit, stdout, stderr = runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS=", "PIP_EXEC_SANDBOX=0"},
 		"resume", "-faust-bin", f.Bin(), "-provider", "commands", sid)
 	if exit != 0 {
 		t.Fatalf("resume exit code = %d, want 0 (stderr: %s)", exit, stderr)
@@ -247,7 +247,7 @@ func TestResumeCompletedSessionIsHonestNoOp(t *testing.T) {
 
 	repo := t.TempDir()
 	stateDir := t.TempDir()
-	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS="},
+	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS=", "PIP_EXEC_SANDBOX=0"},
 		"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands")
 	if exit != 0 {
 		t.Fatalf("setup run exit code = %d, want 0 (stderr: %s)", exit, stderr)
@@ -312,7 +312,7 @@ func TestRunDefaultOffWritesNoSessionState(t *testing.T) {
 	}), 0), 0)
 
 	repo := t.TempDir()
-	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=", "PIP_EVENTS="},
+	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=", "PIP_EVENTS=", "PIP_EXEC_SANDBOX=0"},
 		"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands")
 	if exit != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", exit, stderr)
@@ -339,7 +339,7 @@ func TestResumeRecordJSONShape(t *testing.T) {
 
 	repo := t.TempDir()
 	stateDir := t.TempDir()
-	if exit, _, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS="},
+	if exit, _, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS=", "PIP_EXEC_SANDBOX=0"},
 		"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands"); exit != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", exit, stderr)
 	}

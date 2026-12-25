@@ -39,13 +39,40 @@ its own harness and provider — that is PIP.
 
 ## Trust boundary
 
-The faust guard is a **decision gate, not a sandbox**: `guard --stage
-pre-tool` serves one deterministic verdict per command line and a deny blocks
-execution, but an allow verdict does not cage what runs — PIP is the PEP,
-faust is the PDP. PIP must therefore only be pointed at **trusted
-repositories**: repos whose contract and declared commands you trust, since
-an allow verdict means the command runs with PIP's own privileges. Pointing
-PIP at an untrusted repo is an owner decision the gate cannot undo.
+The execution path is split across three components, and each role is
+strictly its own:
+
+- **faust decides (PDP).** `guard --stage pre-tool` serves one deterministic
+  verdict per command line and a deny blocks execution. The guard is a
+  decision gate, **not a sandbox**: it judges what may run; it does not cage
+  what runs.
+- **jai_sandbox executes the isolated command.** Isolated execution is the
+  **default**: every command line the guard allows runs as one isolated exec
+  through the jai_sandbox MCP boundary (`cmd/jai-sandbox-mcp` over stdio,
+  `sandbox_exec`, protocol `2025-06-18`) — never through the local shell.
+  The server binary resolves Bin → `PIP_SANDBOX_MCP_BIN` →
+  `JAI_SANDBOX_MCP_BIN` → PATH `jai_sandbox_mcp_server` → PATH
+  `jai-sandbox-mcp`. With the sandbox on and no resolvable binary, PIP fails
+  with a named error before any command runs — it never executes a command
+  unsandboxed as a fallback.
+- **PIP orchestrates (PEP).** The mini loop resolves the contract, passes
+  every command line through the guard gate first, dispatches the allowed
+  command to the sandbox executor, and reports the outcome honestly. PIP
+  enforces the decision; it never substitutes for the guard and never
+  bypasses the sandbox.
+
+The owner opts out of the default sandbox **explicitly**: `PIP_EXEC_SANDBOX=0`
+(or `off`) runs the guarded command through the local shell after the guard;
+unset or `1` keeps the sandbox on. Any other value is a named configuration
+error (usage error, exit 1) — PIP never guesses and never falls back
+silently.
+
+Even with the sandbox on, PIP must therefore only be pointed at **trusted
+repositories**: repos whose contract and declared commands you trust — the
+sandbox isolates execution, but the guard's allow verdict remains the owner's
+trust statement about what may run, and the declared commands are what the
+sandbox executes. Pointing PIP at an untrusted repo is an owner decision the
+gate cannot undo.
 
 ## Built on
 
@@ -171,11 +198,16 @@ fallback. For a transport-free smoke run, declare `-provider stub` (or
 `echo`) with `-resolver stub`. The full declared adapter set (inference,
 memory, trust) is documented under [Declared adapter
 set](#declared-adapter-set); the memory and trust roles are declared by env
-`PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`. Exit codes: `0` ok, `1` usage
-error (including an unknown or explicitly empty declared connector or
-adapter), `2` loop failure (including a guard deny or an unavailable
-`omlx-client` transport). The faust wiring resolves the contract through
-`jai_faust` and gates every command line through `guard --stage pre-tool`.
+`PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`. Isolated execution is the
+default (see [Trust boundary](#trust-boundary)): the owner opts out
+explicitly with `PIP_EXEC_SANDBOX=0` (or `off`); an invalid value is a
+configuration error. Exit codes: `0` ok, `1` usage error (including an
+unknown or explicitly empty declared connector or adapter, or an invalid
+`PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard deny, an
+unavailable `omlx-client` transport, or an unresolvable jai_sandbox MCP
+server binary with the sandbox on). The faust wiring resolves the contract
+through `jai_faust` and gates every command line through `guard --stage
+pre-tool`.
 
 ## Packaging
 
@@ -199,16 +231,26 @@ Run it from any directory, against any repo:
 
 Flags and environment (the complete configuration surface): `-prompt`,
 `-repo`, `-resolver faust|stub`, `-provider` (env `PIP_PROVIDER`),
-`-faust-bin` (env `PIP_FAUST_BIN`, then PATH), and the declared adapter
+`-faust-bin` (env `PIP_FAUST_BIN`, then PATH), the declared adapter
 set's role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER` (see
-[Declared adapter set](#declared-adapter-set)). Exit codes: `0` ok, `1` usage
-error, `2` loop failure (including a guard deny or an unavailable transport).
+[Declared adapter set](#declared-adapter-set)), and the isolated-execution
+switch `PIP_EXEC_SANDBOX` (unset or `1`: the jai_sandbox MCP boundary — the
+default; `0` or `off`: explicit opt-out to the local shell; any other value:
+the named configuration error) with the sandbox binary resolution env vars
+`PIP_SANDBOX_MCP_BIN` / `JAI_SANDBOX_MCP_BIN` (see [Trust
+boundary](#trust-boundary)). Exit codes: `0` ok, `1` usage error (including
+an invalid `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard
+deny, an unavailable transport, or an unresolvable jai_sandbox MCP server
+binary with the sandbox on).
 
 **Isolation statement.** The artifact installs nothing into the host and
 keeps no hidden host state. The only configuration surface is `-provider` /
 `PIP_PROVIDER`, `-faust-bin` / `PIP_FAUST_BIN`, the declared adapter set's
-role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, and jai_faust's
-own `FAUST_STATE_DIR` (consumed by jai_faust itself, never by PIP). The only
+role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, the
+isolated-execution switch `PIP_EXEC_SANDBOX` and the sandbox binary
+resolution env vars `PIP_SANDBOX_MCP_BIN` / `JAI_SANDBOX_MCP_BIN`, and
+jai_faust's own `FAUST_STATE_DIR` (consumed by jai_faust itself, never by
+PIP). The only
 writes are the proposed `jai_faust.yml` manifest in the target repo (the
 `config` subcommand, only when absent) and grant proposals made through
 `jai_faust grant --propose` (propose-only; PIP never grants). A hermetic

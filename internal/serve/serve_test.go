@@ -110,6 +110,7 @@ func TestPromptHappyPathStubWiring(t *testing.T) {
 // `show`, the plan step is the declared command, and every command line
 // passes the guard gate (`guard --stage pre-tool` is recorded).
 func TestPromptHappyPathFaustWiringWithFakeFaust(t *testing.T) {
+	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the fixture command runs through the local shell
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"fixture-repo","purpose":"fixture","commands":{"greet":{"cmd":"echo hello-from-fixture","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
 	h, err := New(Options{

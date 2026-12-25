@@ -5,18 +5,21 @@
 // as `pip -prompt`: the declared connector plus the faust resolver with the
 // guard gate (or the deterministic stub wiring for tests).
 //
-// The two environment declarations the CLI honors apply here too: env
-// PIP_EXEC_SANDBOX=1 selects the jai_sandbox MCP boundary as the gated
-// wiring's inner executor (the guard verdict still precedes every command;
-// any sandbox failure fails closed, never a local-shell fallback), env
-// PIP_EVENT_LOG=<file> / PIP_EVENTS=1 emit the structured session event
-// stream — silent by default, and a broken sink is counted and ignored:
-// emission never fails a run — and env PIP_SESSION_DIR=<dir> writes the
-// durable session state record (the S3 store) under the run's session id,
-// the client's cancel handle, so `pip resume <session>` can continue a
-// serve run. The persistence integration is additive: the frozen response
-// shapes stay exact, default off writes no state, and a broken state sink
-// is counted and ignored — persistence never fails a run.
+// The environment declarations the CLI honors apply here too: isolated
+// execution is the DEFAULT — the gated wiring's inner executor is the
+// jai_sandbox MCP boundary unless the owner opts out explicitly with env
+// PIP_EXEC_SANDBOX=0 (or "off"); any other PIP_EXEC_SANDBOX value fails the
+// run with the named configuration error, never a silent local-shell
+// fallback (the guard verdict still precedes every command; any sandbox
+// failure fails closed), env PIP_EVENT_LOG=<file> / PIP_EVENTS=1 emit the
+// structured session event stream — silent by default, and a broken sink is
+// counted and ignored: emission never fails a run — and env
+// PIP_SESSION_DIR=<dir> writes the durable session state record (the S3
+// store) under the run's session id, the client's cancel handle, so `pip
+// resume <session>` can continue a serve run. The persistence integration
+// is additive: the frozen response shapes stay exact, default off writes no
+// state, and a broken state sink is counted and ignored — persistence never
+// fails a run.
 //
 // The API contract (frozen — do not diverge):
 //
@@ -740,10 +743,12 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 // command line through the guard gate, the stub wiring keeps the
 // deterministic stub resolver for tests.
 //
-// The inner executor of the gated wiring is selected by the
-// isolated-execution declaration (env PIP_EXEC_SANDBOX=1): the jai_sandbox
-// MCP boundary when declared on, the local shell executor by default — the
-// guard verdict precedes both. The session event stream is built from the
+// The inner executor of the gated wiring is the jai_sandbox MCP boundary by
+// DEFAULT (isolated execution is on unless the owner opts out explicitly
+// with PIP_EXEC_SANDBOX=0/off): the guard verdict precedes every command.
+// An invalid PIP_EXEC_SANDBOX value is the named configuration error,
+// surfaced honestly to the caller here — never a silent fallback to the
+// local shell. The session event stream is built from the
 // environment declarations (events.FromEnv): silent by default, a file sink
 // with PIP_EVENT_LOG=<file>, a stderr sink with PIP_EVENTS=1. The durable
 // session state store (session.FromEnv) is opt-in by env PIP_SESSION_DIR:
@@ -758,9 +763,17 @@ func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *sess
 		return agent.RunEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID)
 	default: // "faust": production wiring
 		client := &faust.Client{Bin: s.opts.FaustBin}
+		// The inner executor is the jai_sandbox MCP boundary by DEFAULT
+		// (explicit opt-out: PIP_EXEC_SANDBOX=0/off); an invalid value is
+		// the named configuration error — served honestly, never a silent
+		// local-shell fallback.
+		inner, err := agent.GatedInnerExecutor(s.opts.Repo)
+		if err != nil {
+			return agent.Report{}, err
+		}
 		guarded := agent.GatedExecutor{
 			Guard:  agent.FaustGuard{Client: client, Dir: s.opts.Repo},
-			Inner:  agent.GatedInnerExecutor(s.opts.Repo),
+			Inner:  inner,
 			Events: em,
 		}
 		return agent.RunGatedEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em, st, sessionID)

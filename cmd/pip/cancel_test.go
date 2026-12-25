@@ -60,7 +60,7 @@ func TestRunSignalCancelStopsLoopWithNamedError(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
 
 	cmd := exec.Command(bin, "-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands")
-	cmd.Env = append(os.Environ(), "PIP_EVENT_LOG="+logPath, "PIP_EVENTS=")
+	cmd.Env = append(os.Environ(), "PIP_EVENT_LOG="+logPath, "PIP_EVENTS=", "PIP_EXEC_SANDBOX=0")
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

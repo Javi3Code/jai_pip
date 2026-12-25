@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
 	"github.com/Javi3Code/jai_pip/internal/memory"
 )
@@ -109,6 +110,7 @@ func set(t *testing.T, dir, cmd, stdout string, exit int) {
 }
 
 func TestRunFaustResolverEndToEnd(t *testing.T) {
+	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the fixture command runs through the local shell
 	bin := fakeFaust(t)
 	var out, errBuf bytes.Buffer
 	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", bin, "-provider", "commands"}, &out, &errBuf)
@@ -120,6 +122,30 @@ func TestRunFaustResolverEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "provider: commands") {
 		t.Errorf("stdout does not name the command provider:\n%s", out.String())
+	}
+}
+
+// TestRunInvalidSandboxExecConfigIsUsageError pins the CLI contract of the
+// opt-out switch: an invalid PIP_EXEC_SANDBOX value (anything other than
+// unset, "1", "0", "off") is a named configuration error surfaced as a
+// usage error (exit 1) — never a silent fallback to the local shell, and
+// the loop never runs (the fixture command's output never appears).
+func TestRunInvalidSandboxExecConfigIsUsageError(t *testing.T) {
+	bin := fakeFaust(t)
+	t.Setenv(agent.SandboxExecEnvVar, "maybe")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", bin, "-provider", "commands"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (usage/config error; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), agent.SandboxExecEnvVar) {
+		t.Errorf("stderr does not name %s:\n%s", agent.SandboxExecEnvVar, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "maybe") {
+		t.Errorf("stderr does not name the rejected value:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on a configuration error: %q", out.String())
 	}
 }
 
@@ -199,6 +225,7 @@ func TestRunDefaultConnectorOmlxClientUnavailableUnderFaust(t *testing.T) {
 }
 
 func TestRunFaustBinEnvVar(t *testing.T) {
+	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the fixture command runs through the local shell
 	bin := fakeFaust(t)
 	t.Setenv("PIP_FAUST_BIN", bin)
 	var out, errBuf bytes.Buffer
@@ -448,6 +475,7 @@ func TestRunEmptyProviderFlagIsUsageError(t *testing.T) {
 // passes the guard gate (`guard --stage pre-tool` runs) and executes
 // through the gated executor.
 func TestRunDefaultConnectorSuccessUnderFaustWiring(t *testing.T) {
+	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the plan steps run through the local shell
 	bin := fakeFaust(t)
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"echo hello-from-omlx","usage":{"completion_tokens":9}}`, 0, "")
 	t.Setenv("PIP_PROVIDER", "")
@@ -793,6 +821,9 @@ func TestRunServeRejectsPositionalArgs(t *testing.T) {
 // named boundary error (naming the repo root and the offending cwd), and the
 // command never executes (no marker anywhere the command could have landed).
 func TestRunDeclaredCwdEscapingRepoFailsClosed(t *testing.T) {
+	// The shell executor owns the declared-cwd boundary semantics this
+	// test pins: explicit opt-out of the default sandbox.
+	t.Setenv(agent.SandboxExecEnvVar, "0")
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
 	if err := os.MkdirAll(repo, 0o755); err != nil {

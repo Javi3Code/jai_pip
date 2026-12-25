@@ -244,7 +244,8 @@ func TestPackagedBinaryRunsHermetic(t *testing.T) {
 	beforeRepo := snapshotTree(t, repo)
 	beforeFake := snapshotTree(t, fakeDir)
 
-	exit, stdout, stderr := runPackaged(t, bin, cwd, home, tmp, fakeDir, nil,
+	exit, stdout, stderr := runPackaged(t, bin, cwd, home, tmp, fakeDir,
+		[]string{"PIP_EXEC_SANDBOX=0"}, // explicit opt-out: the fixture command runs through the local shell
 		"-prompt", "p", "-repo", repo, "-resolver", "faust", "-provider", "commands", "-faust-bin", fakeBin)
 
 	if exit != 0 {
@@ -308,10 +309,13 @@ func TestPackagedBinaryScrubbedEnvReadsNoHiddenState(t *testing.T) {
 	tmp := t.TempDir()
 
 	// Hostile documented env: the flags must win, and nothing else may be
-	// consulted (the run succeeds with a minimal environment).
+	// consulted (the run succeeds with a minimal environment). PIP_EXEC_SANDBOX=0
+	// is the documented explicit opt-out of the default sandbox — part of the
+	// configuration surface, never hidden host state.
 	hostile := []string{
 		"PIP_PROVIDER=bogus-connector",
 		"PIP_FAUST_BIN=/nonexistent/jai_faust",
+		"PIP_EXEC_SANDBOX=0",
 	}
 	beforeRepo := snapshotTree(t, repo)
 	exit, stdout, stderr := runPackaged(t, bin, cwd, home, tmp, fakeDir, hostile,

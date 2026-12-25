@@ -1,11 +1,13 @@
 package agent
 
-// Isolated execution: the declaration switch and the sandbox executor that
+// Isolated execution: the opt-out switch and the sandbox executor that
 // runs every guarded command line through the jai_sandbox MCP boundary
-// (internal/sandboxmcp) instead of the local shell. The faust guard remains
-// the PDP and runs first (GatedExecutor); the sandbox adds isolation at the
-// PEP. Fail-closed everywhere: any sandbox failure is a named error, never a
-// silent fallback to the local shell.
+// (internal/sandboxmcp) instead of the local shell. Isolated execution is
+// the DEFAULT: every command the gated loop executes runs sandboxed unless
+// the owner explicitly opts out. The faust guard remains the PDP and runs
+// first (GatedExecutor); the sandbox adds isolation at the PEP. Fail-closed
+// everywhere: any sandbox failure is a named error, never a silent fallback
+// to the local shell.
 
 import (
 	"context"
@@ -16,16 +18,36 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/sandboxmcp"
 )
 
-// SandboxExecEnvVar is the declaration switch for isolated execution: when
-// set to "1", every command line the gated loop executes runs through the
-// jai_sandbox MCP boundary instead of the local shell. Unset (or any other
-// value) keeps the default local shell executor — byte-identical behavior.
+// SandboxExecEnvVar is the explicit opt-out switch for isolated execution:
+// the sandbox is the DEFAULT. Unset (or "1") enables the jai_sandbox MCP
+// boundary for every command line the gated loop executes; "0" or "off"
+// disables it explicitly (the local shell executor); any other value is a
+// named configuration error (ErrSandboxExecConfig) surfaced to the caller —
+// never a silent fallback to the local shell.
 const SandboxExecEnvVar = "PIP_EXEC_SANDBOX"
 
-// SandboxExecDeclared reports whether isolated execution is declared on:
-// env PIP_EXEC_SANDBOX=1.
-func SandboxExecDeclared() bool {
-	return os.Getenv(SandboxExecEnvVar) == "1"
+// ErrSandboxExecConfig is the named configuration error for an invalid
+// PIP_EXEC_SANDBOX value: the switch accepts unset or "1" (sandbox on, the
+// default), "0" or "off" (explicitly off), and nothing else. An invalid
+// value fails the wiring honestly — PIP never guesses the owner's intent
+// and never silently falls back to the local shell.
+var ErrSandboxExecConfig = errors.New("invalid PIP_EXEC_SANDBOX configuration")
+
+// SandboxExecEnabled reports whether isolated execution is enabled by the
+// PIP_EXEC_SANDBOX opt-out switch: unset or "1" → true (the sandbox runs by
+// default), "0" or "off" → false (explicitly disabled), any other value →
+// false plus the named ErrSandboxExecConfig error (the value is named in
+// the error; the caller must surface it, never fall back silently).
+func SandboxExecEnabled() (bool, error) {
+	switch v := os.Getenv(SandboxExecEnvVar); v {
+	case "", "1":
+		return true, nil
+	case "0", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%w: %s=%q is not a valid value (accepted: unset or %q to enable the sandbox — the default — or %q / %q to disable it explicitly); refusing to guess, and never a silent fallback to the local shell",
+			ErrSandboxExecConfig, SandboxExecEnvVar, v, "1", "0", "off")
+	}
 }
 
 // The named fail-closed errors of the sandbox exec path.
@@ -50,9 +72,9 @@ var (
 
 // SandboxExecutor executes a command line through the jai_sandbox MCP
 // boundary: one isolated exec per command, fail-closed. It is the inner
-// executor of the gated production wiring when isolated execution is
-// declared on (PIP_EXEC_SANDBOX=1); the faust guard verdict still precedes
-// every command (GatedExecutor), unchanged.
+// executor of the gated production wiring by DEFAULT (isolated execution is
+// on unless PIP_EXEC_SANDBOX=0/off opts out); the faust guard verdict still
+// precedes every command (GatedExecutor), unchanged.
 type SandboxExecutor struct {
 	// Client is the jai_sandbox MCP boundary client. A nil client fails
 	// closed with a named error — never a fallback to the local shell.
@@ -125,26 +147,33 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 }
 
 // GatedInnerExecutor returns the inner executor of the gated production
-// wiring: the local shell executor by default (byte-identical to the
-// behavior before isolated execution existed), and the sandbox executor
-// when isolated execution is declared on (env PIP_EXEC_SANDBOX=1). The
-// faust guard gate wraps whichever executor is returned — the guard
-// verdict always precedes execution.
+// wiring: the sandbox executor by DEFAULT (isolated execution is on unless
+// the owner opts out), and the local shell executor only on the explicit
+// opt-out (env PIP_EXEC_SANDBOX=0 or "off"). An invalid PIP_EXEC_SANDBOX
+// value is the named configuration error (ErrSandboxExecConfig) — surfaced
+// to the caller here, at wiring time, before any command runs; PIP never
+// guesses and never silently falls back to the local shell. The faust guard
+// gate wraps whichever executor is returned — the guard verdict always
+// precedes execution.
 //
 // The sandbox construction is explicit and pinned (advisory A7): the
 // session bound is set explicitly to the documented DefaultTimeout, so
 // the timeout guarantee never rests on an unpinned zero value. Bin is
 // deliberately left empty: the client resolves it at call time per the
-// documented convention (PIP_SANDBOX_MCP_BIN → JAI_SANDBOX_MCP_BIN →
-// PATH), and an unresolvable binary is an honest fail-closed
-// *sandboxmcp.BinaryError naming the resolution surface — never a silent
-// fallback to the local shell. Both guarantees are pinned by the
-// TestProductionSandboxWiring* tests in sandbox_test.go, which exercise
-// this exact construction (the wiring cmd/pip uses), not injected
-// fully-configured clients.
-func GatedInnerExecutor(dir string) Executor {
-	if SandboxExecDeclared() {
-		return SandboxExecutor{Client: &sandboxmcp.Client{Timeout: sandboxmcp.DefaultTimeout}}
+// documented convention (Bin → PIP_SANDBOX_MCP_BIN → JAI_SANDBOX_MCP_BIN →
+// PATH jai_sandbox_mcp_server → PATH jai-sandbox-mcp), and an unresolvable
+// binary is an honest fail-closed *sandboxmcp.BinaryError naming the
+// resolution surface — never a silent fallback to the local shell. Both
+// guarantees are pinned by the TestProductionSandboxWiring* tests in
+// sandbox_test.go, which exercise this exact construction (the wiring
+// cmd/pip uses), not injected fully-configured clients.
+func GatedInnerExecutor(dir string) (Executor, error) {
+	enabled, err := SandboxExecEnabled()
+	if err != nil {
+		return nil, err
 	}
-	return ShellExecutor{Dir: dir}
+	if enabled {
+		return SandboxExecutor{Client: &sandboxmcp.Client{Timeout: sandboxmcp.DefaultTimeout}}, nil
+	}
+	return ShellExecutor{Dir: dir}, nil
 }
