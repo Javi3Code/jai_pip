@@ -406,8 +406,10 @@ func TestExecEmptyCommandRejected(t *testing.T) {
 
 // TestBinaryResolution pins the flag→env→PATH resolution: the explicit Bin
 // wins, then PIP_SANDBOX_MCP_BIN, then the shared JAI_SANDBOX_MCP_BIN
-// convention, then PATH; with none available the failure is honest and
-// names the resolution surface.
+// convention, then PATH — first the legacy name jai_sandbox_mcp_server, then
+// the shipped name jai-sandbox-mcp (the binary the jai_sandbox repo builds
+// from cmd/jai-sandbox-mcp); with none available the failure is honest and
+// names the whole resolution surface.
 func TestBinaryResolution(t *testing.T) {
 	t.Setenv(BinEnvVar, "/declared/pip-bin")
 	t.Setenv(SharedBinEnvVar, "/declared/shared-bin")
@@ -436,7 +438,35 @@ func TestBinaryResolution(t *testing.T) {
 		t.Errorf("PATH fallback = %q (err %v), want %q", got, err, bin)
 	}
 
-	// Nothing available: honest failure naming the resolution surface.
+	// The shipped name: the jai_sandbox repo builds cmd/jai-sandbox-mcp
+	// (hyphenated). With only that name on PATH it resolves too.
+	hdir := t.TempDir()
+	hbin := filepath.Join(hdir, "jai-sandbox-mcp")
+	if err := os.WriteFile(hbin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake hyphenated PATH binary: %v", err)
+	}
+	t.Setenv("PATH", hdir)
+	if got, err := (&Client{}).binary(); err != nil || got != hbin {
+		t.Errorf("shipped-name PATH fallback = %q (err %v), want %q", got, err, hbin)
+	}
+
+	// Precedence: when both PATH names exist, the first name in the
+	// documented order (jai_sandbox_mcp_server) wins.
+	both := t.TempDir()
+	first := filepath.Join(both, "jai_sandbox_mcp_server")
+	second := filepath.Join(both, "jai-sandbox-mcp")
+	for _, p := range []string{first, second} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("write PATH binaries: %v", err)
+		}
+	}
+	t.Setenv("PATH", both)
+	if got, err := (&Client{}).binary(); err != nil || got != first {
+		t.Errorf("both PATH names present = %q (err %v), want the first documented name %q", got, err, first)
+	}
+
+	// Nothing available: honest failure naming the resolution surface —
+	// both env vars AND both PATH names.
 	t.Setenv("PATH", t.TempDir())
 	_, err := (&Client{}).binary()
 	if err == nil {
@@ -446,7 +476,7 @@ func TestBinaryResolution(t *testing.T) {
 	if !asBinaryError(err, &binErr) {
 		t.Fatalf("error is not a *BinaryError: %T %v", err, err)
 	}
-	for _, want := range []string{SharedBinEnvVar, BinEnvVar} {
+	for _, want := range []string{SharedBinEnvVar, BinEnvVar, "jai_sandbox_mcp_server", "jai-sandbox-mcp"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing-binary error does not name %s: %v", want, err)
 		}

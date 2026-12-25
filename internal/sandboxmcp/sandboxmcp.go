@@ -13,9 +13,11 @@
 //
 // Binary resolution mirrors pip's flag→env→PATH convention: the explicit
 // Bin (a flag, when wired) wins, then env PIP_SANDBOX_MCP_BIN, then the
-// shared convention env JAI_SANDBOX_MCP_BIN, then PATH. A missing binary
-// is an honest *BinaryError naming the resolution surface — never a silent
-// fallback, never a fake success.
+// shared convention env JAI_SANDBOX_MCP_BIN, then PATH — first the legacy
+// name jai_sandbox_mcp_server, then the shipped name jai-sandbox-mcp (the
+// binary the jai_sandbox repo builds from cmd/jai-sandbox-mcp). A missing
+// binary is an honest *BinaryError naming the resolution surface — never a
+// silent fallback, never a fake success.
 //
 // Fail-closed mapping (the convention's client rule: only a complete,
 // well-formed response line may be trusted):
@@ -59,10 +61,13 @@ const (
 	SharedBinEnvVar = "JAI_SANDBOX_MCP_BIN"
 	// BinEnvVar is pip's override of the shared convention.
 	BinEnvVar = "PIP_SANDBOX_MCP_BIN"
-	// pathBinaryName is the PATH fallback name. The shared convention is
-	// the env var; PATH is a convenience fallback only — the client never
-	// builds or vendors the server.
-	pathBinaryName = "jai_sandbox_mcp_server"
+	// pathBinaryName and pathBinaryNameAlt are the PATH fallback names,
+	// tried in this order. pathBinaryNameAlt is the shipped name: the
+	// jai_sandbox repo builds cmd/jai-sandbox-mcp (hyphenated); the
+	// underscore name is the legacy fallback. PATH is a convenience
+	// fallback only — the client never builds or vendors the server.
+	pathBinaryName    = "jai_sandbox_mcp_server"
+	pathBinaryNameAlt = "jai-sandbox-mcp"
 )
 
 // DefaultTimeout is the session timeout when Client.Timeout is unset: a
@@ -134,7 +139,7 @@ func (e *BinaryError) Error() string {
 	if e.Err != nil {
 		return fmt.Sprintf("sandboxmcp: cannot run jai_sandbox MCP server binary %q: %v", e.Path, e.Err)
 	}
-	return fmt.Sprintf("sandboxmcp: jai_sandbox MCP server binary not found: set %s (the shared convention) or %s, or put %q on PATH", SharedBinEnvVar, BinEnvVar, pathBinaryName)
+	return fmt.Sprintf("sandboxmcp: jai_sandbox MCP server binary not found: set %s (the shared convention) or %s, or put %q or %q on PATH", SharedBinEnvVar, BinEnvVar, pathBinaryName, pathBinaryNameAlt)
 }
 
 func (e *BinaryError) Unwrap() error { return e.Err }
@@ -154,7 +159,8 @@ func (e *RPCError) Error() string {
 // Client invokes the jai_sandbox MCP server over its stdio surface. Bin is
 // the server binary path (a flag, when wired); when empty it is resolved
 // from env PIP_SANDBOX_MCP_BIN, then the shared convention env
-// JAI_SANDBOX_MCP_BIN, then PATH at call time. Timeout bounds one session
+// JAI_SANDBOX_MCP_BIN, then PATH (jai_sandbox_mcp_server, then the shipped
+// name jai-sandbox-mcp) at call time. Timeout bounds one session
 // (initialize + tools/call); zero or negative selects DefaultTimeout.
 type Client struct {
 	Bin     string
@@ -162,8 +168,8 @@ type Client struct {
 }
 
 // binary resolves the server binary: Bin → PIP_SANDBOX_MCP_BIN →
-// JAI_SANDBOX_MCP_BIN → PATH. A missing binary is an honest *BinaryError
-// naming the resolution surface.
+// JAI_SANDBOX_MCP_BIN → PATH jai_sandbox_mcp_server → PATH jai-sandbox-mcp.
+// A missing binary is an honest *BinaryError naming the resolution surface.
 func (c *Client) binary() (string, error) {
 	if c.Bin != "" {
 		return c.Bin, nil
@@ -174,8 +180,10 @@ func (c *Client) binary() (string, error) {
 	if v := os.Getenv(SharedBinEnvVar); v != "" {
 		return v, nil
 	}
-	if path, err := exec.LookPath(pathBinaryName); err == nil {
-		return path, nil
+	for _, name := range []string{pathBinaryName, pathBinaryNameAlt} {
+		if path, err := exec.LookPath(name); err == nil {
+			return path, nil
+		}
 	}
 	return "", &BinaryError{}
 }
