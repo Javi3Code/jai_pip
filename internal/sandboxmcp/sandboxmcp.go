@@ -239,6 +239,9 @@ type clientInfo struct {
 // everything else (JSON-RPC error, timeout, transport loss, unexpected
 // EOF, malformed stdout, foreign handshake, abnormal server exit, missing
 // binary) is an error outcome — never a success.
+//
+// Every failure path reaps the child process and closes the pipes: a
+// failed session never leaves a zombie or a leaked stdout/stderr pipe.
 func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Outcome, error) {
 	fail := func(err error) (Outcome, error) {
 		return Outcome{Kind: KindError, Err: err}, err
@@ -271,6 +274,14 @@ func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Out
 	if err := cmd.Start(); err != nil {
 		return fail(&BinaryError{Path: bin, Err: err})
 	}
+	// reap closes the pipes and reaps the child process. EVERY failure
+	// path after Start must reap: returning without cmd.Wait() leaves the
+	// killed child a zombie and leaks its stdout/stderr copy goroutines
+	// (review advisory A2). The success path reaps exactly once, at step 3.
+	reap := func() {
+		stdin.Close()
+		_ = cmd.Wait()
+	}
 
 	args := execArguments{Command: command, Allow: []string{}}
 	if timeoutMs > 0 {
@@ -302,13 +313,11 @@ func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Out
 	for _, req := range requests {
 		line, err := json.Marshal(req)
 		if err != nil {
-			stdin.Close()
-			_ = cmd.Wait()
+			reap()
 			return fail(fmt.Errorf("sandboxmcp: encoding request %s: %w", req.Method, err))
 		}
 		if _, err := stdin.Write(append(line, '\n')); err != nil {
-			stdin.Close()
-			_ = cmd.Wait()
+			reap()
 			return fail(&transportError{Bin: bin, Err: fmt.Errorf("writing request %s: %w", req.Method, err), Stderr: stderrBuf.String()})
 		}
 	}
@@ -321,45 +330,56 @@ func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Out
 	// carry our id, and negotiate the convention's protocol version.
 	initLine, err := nextLine(sc)
 	if err != nil {
+		reap()
 		return fail(&transportError{Bin: bin, Err: err, Stderr: stderrBuf.String()})
 	}
 	initResp, err := parseResponse(initLine)
 	if err != nil {
+		reap()
 		return fail(err)
 	}
 	if initResp.Error != nil {
+		reap()
 		return fail(fmt.Errorf("sandboxmcp: initialize failed: %w", initResp.Error))
 	}
 	if !idMatches(initResp.ID, 1) {
+		reap()
 		return fail(fmt.Errorf("sandboxmcp: initialize response id = %s, want 1: fail closed", initResp.ID))
 	}
 	var initResult struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
 	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		reap()
 		return fail(fmt.Errorf("sandboxmcp: initialize result is malformed: %w", err))
 	}
 	if initResult.ProtocolVersion != ProtocolVersion {
+		reap()
 		return fail(fmt.Errorf("sandboxmcp: initialize negotiated protocolVersion %q, want %q: fail closed", initResult.ProtocolVersion, ProtocolVersion))
 	}
 
 	// 2. The tools/call response: well-formed, our id, mapped fail closed.
 	callLine, err := nextLine(sc)
 	if err != nil {
+		reap()
 		return fail(&transportError{Bin: bin, Err: err, Stderr: stderrBuf.String()})
 	}
 	callResp, err := parseResponse(callLine)
 	if err != nil {
+		reap()
 		return fail(err)
 	}
 	if callResp.Error != nil {
+		reap()
 		return fail(fmt.Errorf("sandboxmcp: sandbox_exec: %w", callResp.Error))
 	}
 	if !idMatches(callResp.ID, 2) {
+		reap()
 		return fail(fmt.Errorf("sandboxmcp: tools/call response id = %s, want 2: fail closed", callResp.ID))
 	}
 	outcome, err := mapToolResult(callResp.Result)
 	if err != nil {
+		reap()
 		return fail(err)
 	}
 

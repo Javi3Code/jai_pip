@@ -19,12 +19,15 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -36,6 +39,10 @@ const fakeServerEnv = "SANDBOXMCPT_TEST_SERVER"
 // captureEnv names the file the fake server writes the raw tools/call
 // params to, so tests can assert the exact wire envelope.
 const captureEnv = "SANDBOXMCPT_TEST_CAPTURE"
+
+// serverPidEnv names the file the fake server writes its own pid to, so a
+// test can assert the client reaped it (no zombie) after a failed session.
+const serverPidEnv = "SANDBOXMCPT_TEST_SERVER_PID"
 
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(fakeServerEnv); mode != "" {
@@ -50,6 +57,12 @@ func TestMain(m *testing.M) {
 // handshake is answered per mode too (bad-init answers a foreign
 // protocolVersion).
 func fakeServer(mode string) int {
+	if path := os.Getenv(serverPidEnv); path != "" {
+		if f, err := os.Create(path); err == nil {
+			fmt.Fprintf(f, "%d", os.Getpid())
+			f.Close()
+		}
+	}
 	respond := func(line string) { fmt.Fprintln(os.Stdout, line) }
 	respondInitialize := func(id string) {
 		version := "2025-06-18"
@@ -109,6 +122,20 @@ func fakeServer(mode string) int {
 			case "exit-nonzero":
 				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"exitCode":0,"signal":null,"stdout":"","stderr":""}}`)
 				os.Exit(3)
+			// A3: the untested mapToolResult fail-closed branches, one mode
+			// per branch, plus the non-zero-exitCode-is-data success mapping.
+			case "missing-member":
+				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"exitCode":0,"signal":null,"stdout":"hi\n"}}`)
+			case "iserror-false":
+				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"isError":false,"denied":"looks like a deny but is not"}}`)
+			case "deny-no-reason":
+				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"isError":true}}`)
+			case "null-result":
+				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":null}`)
+			case "no-result":
+				respond(`{"jsonrpc":"2.0","id":` + id + `}`)
+			case "exitcode-data":
+				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"exitCode":3,"signal":null,"stdout":"three\n","stderr":""}}`)
 			default:
 				fmt.Fprintf(os.Stderr, "fake server: unknown mode %q\n", mode)
 				os.Exit(2)
@@ -432,6 +459,134 @@ func asBinaryError(err error, target **BinaryError) bool {
 		return true
 	}
 	return false
+}
+
+// TestExecFailureReapsChild pins advisory A2 (reliability R3-002): every
+// failing session reaps its child — no zombie left behind — and leaks no
+// pipes (the client's fd table does not grow across repeated failed
+// sessions). The fake server records its pid; after the failed session,
+// Wait4 must report ECHILD (the client reaped it), never a zombie status.
+func TestExecFailureReapsChild(t *testing.T) {
+	modes := []string{"malformed", "id-mismatch", "eof", "rpc-error", "exit-nonzero", "bad-init"}
+	fdsBefore := openFDCount(t)
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "server.pid")
+			t.Setenv(serverPidEnv, pidFile)
+			c := fakeClient(t, mode)
+			if _, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0); err == nil {
+				t.Fatalf("mode %q: expected a failing session", mode)
+			}
+			pid := waitServerPid(t, pidFile)
+			assertChildReaped(t, pid)
+		})
+	}
+	if after := openFDCount(t); after-fdsBefore > 2 {
+		t.Errorf("fd count grew from %d to %d across %d failed sessions: pipe leak", fdsBefore, after, len(modes))
+	}
+}
+
+// waitServerPid reads the fake server's pid, polling until it appears.
+func waitServerPid(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			if pid, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && pid > 0 {
+				return pid
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fake server never wrote its pid to %s: %v", path, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// assertChildReaped fails when the child is still a zombie (the client
+// leaked it) and passes once Wait4 reports ECHILD — the client reaped it.
+func assertChildReaped(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+		if err != nil {
+			if errors.Is(err, syscall.ECHILD) {
+				return // reaped by the client: no zombie, no leak
+			}
+			t.Fatalf("Wait4(%d): %v", pid, err)
+		}
+		if got != 0 {
+			t.Fatalf("failed session left an unreaped child (pid %d): zombie leak", pid)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("child %d not reaped within 10s", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// openFDCount counts the test process's open file descriptors (the pipe
+// leak check). It skips cleanly where /dev/fd is unavailable.
+func openFDCount(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Skipf("fd leak check needs /dev/fd: %v", err)
+	}
+	return len(entries)
+}
+
+// TestExecMapToolResultFailClosed pins advisory A3 (reliability R3-003):
+// every fail-closed branch of the tools/call result mapping fails closed
+// with its named error — never a success, never a result.
+func TestExecMapToolResultFailClosed(t *testing.T) {
+	cases := []struct {
+		mode    string
+		wantErr string
+	}{
+		{"missing-member", `success result missing "stderr"`},
+		{"iserror-false", "isError=false: unexpected shape"},
+		{"deny-no-reason", "deny result carries no denied reason"},
+		{"null-result", "result is missing"},
+		{"no-result", "result is missing"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			c := fakeClient(t, tc.mode)
+			outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
+			if err == nil {
+				t.Fatalf("mode %q: fail-closed branch returned no error (kind %v, result %+v)", tc.mode, outcome.Kind, outcome.Result)
+			}
+			if outcome.Kind != KindError {
+				t.Errorf("outcome kind = %v, want error", outcome.Kind)
+			}
+			if outcome.Result != nil {
+				t.Errorf("error outcome carries a result: %+v", outcome.Result)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error does not name %q: %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+// TestExecNonZeroExitCodeIsData pins the success mapping's data rule: a
+// non-zero exit code inside a complete success result is data — still a
+// success outcome, never an error.
+func TestExecNonZeroExitCodeIsData(t *testing.T) {
+	c := fakeClient(t, "exitcode-data")
+	outcome, err := c.Exec(context.Background(), []string{"sh", "-c", "exit 3"}, 0)
+	if err != nil {
+		t.Fatalf("Exec: unexpected error: %v", err)
+	}
+	if outcome.Kind != KindSuccess {
+		t.Fatalf("outcome kind = %v, want success (a non-zero exit code is data)", outcome.Kind)
+	}
+	if outcome.Result.ExitCode == nil || *outcome.Result.ExitCode != 3 {
+		t.Errorf("exitCode = %v, want 3", outcome.Result.ExitCode)
+	}
 }
 
 // TestRealBoundarySandboxExec is the Fase 3 exit proof: ONE isolated exec
