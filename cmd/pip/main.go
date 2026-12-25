@@ -76,6 +76,13 @@
 // -resolver stub keeps the deterministic stub
 // wiring for tests. The provider connector is orthogonal to the resolver.
 //
+// The run context carries the process signal handling: SIGINT/SIGTERM
+// cancel a running loop — the loop stops at the next step boundary or kills
+// the current step's child process through ctx, and the run exits through
+// the exit-2 failure path with the named cancellation error (agent.
+// ErrCancelled); completed steps are preserved per the loop's existing
+// semantics, and a cancelled run never reports success.
+//
 // Exit codes:
 //
 //	0  ok — the loop completed and the report was printed
@@ -84,7 +91,8 @@
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
 //	   execution), an unavailable transport (e.g. omlx-client missing for
 //	   the default jai_inference connector; a failed memory call naming
-//	   its backend follows the same contract), or the loop itself failed
+//	   its backend follows the same contract), the loop itself failed, or
+//	   the run was cancelled (SIGINT/SIGTERM)
 //
 // The `config` subcommand runs the faust config expertise flow: inspect the
 // repo, propose a jai_faust.yml iteratively until it validates, and walk the
@@ -100,6 +108,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/config"
@@ -152,6 +162,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "append the structured JSON event stream to a file, or PIP_EVENTS=1 to also")
 		fmt.Fprintln(stderr, "emit it to stderr. A broken sink is counted and ignored — emission never")
 		fmt.Fprintln(stderr, "changes loop decisions or fails a run.")
+		fmt.Fprintln(stderr, "SIGINT/SIGTERM cancel a running loop: it stops at the next step boundary (or")
+		fmt.Fprintln(stderr, "kills the current command through ctx) and exits 2 with the named cancellation")
+		fmt.Fprintln(stderr, "error — completed steps are preserved, never a silent success.")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
 		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
 		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
@@ -166,7 +179,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
 		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter)")
-		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny or an unavailable transport)")
+		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny, an unavailable transport, or a cancelled run)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -210,7 +223,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	p := resolved.Provider
 
-	ctx := context.Background()
+	// The run context carries the process signal handling: SIGINT/SIGTERM
+	// cancel the run — the loop stops at the next step boundary or kills the
+	// current step's child process through ctx, and the run exits through
+	// the exit-2 failure path with the named cancellation error (agent.
+	// ErrCancelled), never a silent success.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 	// The session event stream is silent by default; PIP_EVENT_LOG=<file>
 	// appends it to a file and PIP_EVENTS=1 also emits it to stderr. A
 	// broken sink is counted and ignored — emission never fails a run.

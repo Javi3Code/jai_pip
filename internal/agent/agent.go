@@ -13,6 +13,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,6 +23,27 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/events"
 )
+
+// ErrCancelled is the named cancellation outcome of a run: the run was
+// cancelled — SIGINT/SIGTERM through signal.NotifyContext in the CLI, or
+// POST /api/cancel in serve — and stopped: at the next step boundary when
+// the cancellation arrives between steps, or by killing the current step's
+// child process through ctx while it runs. A cancelled run always surfaces
+// through the failure paths (exit 2 in the CLI, the honest error path in
+// serve) with this named error; it never reports success. Completed steps
+// are preserved per the loop's existing semantics.
+var ErrCancelled = errors.New("run cancelled")
+
+// namedCancellation maps a run error to the named cancellation error when
+// the run's context was cancelled: a cancelled run surfaces one honest
+// named outcome (ErrCancelled) through the existing failure paths instead
+// of a generic context error. Any other error passes through unchanged.
+func namedCancellation(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return ErrCancelled
+	}
+	return err
+}
 
 // DeclaredCommand is one command declared in the working repo's contract
 // (faust show data.commands.<name>): the command line plus the attributes
@@ -134,6 +156,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	resolveStart := time.Now()
 	contract, err := r.Resolve(ctx, repo)
 	if err != nil {
+		err = namedCancellation(ctx, err)
 		em.Emit(events.ContextResolved, map[string]any{
 			"outcome":     "error",
 			"duration_ms": durationMS(resolveStart),
@@ -160,6 +183,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	planStart := time.Now()
 	plan, err := p.Plan(ctx, prompt, contract)
 	if err != nil {
+		err = namedCancellation(ctx, err)
 		em.Emit(events.PlanCreated, map[string]any{
 			"outcome":     "error",
 			"duration_ms": durationMS(planStart),
@@ -203,6 +227,19 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	}
 	actStart := time.Now()
 	for i, step := range plan {
+		// Cancellation at a step boundary: stop before starting the next
+		// step. The completed steps are preserved (the report carries the
+		// observations of the steps that ran) and the run fails with the
+		// named cancellation error — never a silent success.
+		if ctx.Err() != nil {
+			em.Emit(events.SessionCompleted, map[string]any{
+				"outcome":     "error",
+				"steps":       len(plan),
+				"duration_ms": durationMS(loopStart),
+				"error":       ErrCancelled.Error(),
+			})
+			return rep, fmt.Errorf("act %q: %w", step, ErrCancelled)
+		}
 		em.Emit(events.ToolProposed, map[string]any{
 			"index": i,
 			"step":  step,
@@ -210,6 +247,9 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		stepStart := time.Now()
 		out, err := act(ctx, step, declaredByCmd[step])
 		if err != nil {
+			// A cancelled run kills the current step through ctx: surface the
+			// named cancellation error instead of the generic context error.
+			err = namedCancellation(ctx, err)
 			em.Emit(events.ToolExecuted, map[string]any{
 				"index":       i,
 				"step":        step,

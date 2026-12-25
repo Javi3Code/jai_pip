@@ -63,6 +63,30 @@
 //	upstream non-2xx, unreachable, timeout, empty body, or a body beyond the
 //	cap → exitCode 2, HTTP 502. Never a silent fallback, never fake audio.
 //
+// The cancellation surface adds one more route (additive — the frozen
+// response shapes above stay exact):
+//
+//	POST /api/cancel, Content-Type application/json, body {"session": "<id>"}
+//	  success: {"ok": true, "exitCode": 0}  (HTTP 200)
+//	  failure: {"ok": false, "error": "<message>", "exitCode": <n>}
+//
+//	malformed JSON, missing/empty session → exitCode 1, HTTP 400
+//	unknown session → exitCode 1, HTTP 404 (named error, never a fake success)
+//	finished session → exitCode 1, HTTP 409 (named error, never a fake success)
+//	running session → the run's context is cancelled: the loop stops at the
+//	  next step boundary or kills the current step's child process through
+//	  ctx, and the run answers through /api/prompt's existing honest error
+//	  path (502, exitCode 2, the named cancellation detail) — never a fake
+//	  success.
+//
+// A /api/prompt run registers itself under its session id in a per-request
+// run registry: the client's optional "session" field in the request body
+// ({"prompt": "...", "session": "..."}) is the run's cancel handle; when
+// absent the server declares a fresh session id and the response shapes
+// stay byte-identical. A second concurrent run declaring a session id that
+// already has a running run is refused honestly (400, exitCode 1) — the
+// registry never silently loses a run's cancel handle.
+//
 // Only these routes are exposed; everything else is 404.
 package serve
 
@@ -78,12 +102,97 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
 )
+
+// Named cancellation outcomes of the run registry and the /api/cancel
+// route: honest, named errors — never a fake success.
+var (
+	// ErrUnknownSession names the cancel of a session id the registry has
+	// never seen.
+	ErrUnknownSession = errors.New("unknown session")
+	// ErrSessionFinished names the cancel of a session whose run already
+	// finished: there is nothing left to cancel.
+	ErrSessionFinished = errors.New("session already finished")
+	// ErrSessionBusy names the refusal of a second concurrent run declaring
+	// a session id that already has a running run: the registry never
+	// silently loses a run's cancel handle.
+	ErrSessionBusy = errors.New("session already running")
+)
+
+// runStatus is the lifecycle status of a registered run.
+type runStatus int
+
+const (
+	runRunning runStatus = iota
+	runFinished
+)
+
+// runEntry is one registered run: the cancellable context the loop runs
+// under and its lifecycle status.
+type runEntry struct {
+	cancel context.CancelFunc
+	status runStatus
+}
+
+// runRegistry tracks the runs in flight, keyed by session id: the
+// cancellation surface of the serve bridge. Registration is per request;
+// a run marks itself finished when it answers, and /api/cancel cancels the
+// running run under a session id — unknown and finished sessions answer
+// honestly with named errors, never a fake success.
+type runRegistry struct {
+	mu   sync.Mutex
+	runs map[string]*runEntry
+}
+
+func newRunRegistry() *runRegistry {
+	return &runRegistry{runs: make(map[string]*runEntry)}
+}
+
+// register adds a running run under session. It refuses with ErrSessionBusy
+// when the session already has a running run; a finished entry is replaced
+// (a session id may be reused once its run has answered).
+func (r *runRegistry) register(session string, cancel context.CancelFunc) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.runs[session]; ok && e.status == runRunning {
+		return fmt.Errorf("prompt request: %w %q", ErrSessionBusy, session)
+	}
+	r.runs[session] = &runEntry{cancel: cancel, status: runRunning}
+	return nil
+}
+
+// finish marks the session's run finished: the entry stays (a finished
+// session answers honestly to a later cancel) but is no longer cancellable.
+func (r *runRegistry) finish(session string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.runs[session]; ok {
+		e.status = runFinished
+	}
+}
+
+// cancel cancels the running run under session. An unknown session fails
+// with ErrUnknownSession and a finished session with ErrSessionFinished —
+// honest named errors, never a fake success.
+func (r *runRegistry) cancel(session string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.runs[session]
+	if !ok {
+		return fmt.Errorf("cancel: %w %q", ErrUnknownSession, session)
+	}
+	if e.status != runRunning {
+		return fmt.Errorf("cancel: %w %q", ErrSessionFinished, session)
+	}
+	e.cancel()
+	return nil
+}
 
 // DefaultAddr is the default listen address: loopback only.
 const DefaultAddr = "127.0.0.1:8798"
@@ -151,6 +260,7 @@ type Options struct {
 type Server struct {
 	opts  Options
 	files http.Handler
+	runs  *runRegistry
 }
 
 // New builds the serve handler. It validates the wiring at construction
@@ -185,13 +295,14 @@ func New(opts Options) (http.Handler, error) {
 	if opts.TTSTimeout <= 0 {
 		opts.TTSTimeout = DefaultTTSTimeout
 	}
-	return &Server{opts: opts, files: http.FileServer(http.Dir(opts.Dist))}, nil
+	return &Server{opts: opts, files: http.FileServer(http.Dir(opts.Dist)), runs: newRunRegistry()}, nil
 }
 
 // ServeHTTP routes the exposed surfaces: POST /api/prompt runs the mini
-// loop once, POST /api/stt bridges a wav capture to the STT upstream,
-// POST /api/tts bridges response text to the TTS upstream, and GET / and
-// static assets serve the dist directory. Everything else is 404.
+// loop once, POST /api/cancel cancels a running run by session id,
+// POST /api/stt bridges a wav capture to the STT upstream, POST /api/tts
+// bridges response text to the TTS upstream, and GET / and static assets
+// serve the dist directory. Everything else is 404.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/prompt":
@@ -200,6 +311,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handlePrompt(w, r)
+	case r.URL.Path == "/api/cancel":
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleCancel(w, r)
 	case r.URL.Path == "/api/stt":
 		if r.Method != http.MethodPost {
 			http.NotFound(w, r)
@@ -239,9 +356,14 @@ func (s *Server) writeMissingBuild(w http.ResponseWriter) {
 	fmt.Fprintf(w, "pip serve: web assets are not built: %s not found — build the web app first (web/dist)\n", missing)
 }
 
-// promptRequest is the frozen request body: {"prompt": "<text>"}.
+// promptRequest is the request body: {"prompt": "<text>"} plus the
+// optional "session" field — the client's declaration of the run's session
+// id, its cancel handle for POST /api/cancel. When absent the server
+// declares a fresh session id; the frozen response shapes stay exact either
+// way.
 type promptRequest struct {
-	Prompt string `json:"prompt"`
+	Prompt  string `json:"prompt"`
+	Session string `json:"session"`
 }
 
 // promptResponse is the frozen response shape: success
@@ -499,7 +621,29 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	rep, err := s.runLoop(r.Context(), req.Prompt)
+	// The run's session id: the client's declaration when present (its
+	// cancel handle for POST /api/cancel), a fresh one otherwise. The run
+	// registers under it so /api/cancel can cancel it; a second concurrent
+	// run declaring a busy session is refused honestly before the loop runs.
+	session := req.Session
+	if session == "" {
+		session = events.NewSessionID()
+	}
+	runCtx, cancelRun := context.WithCancel(r.Context())
+	if err := s.runs.register(session, cancelRun); err != nil {
+		cancelRun()
+		writeJSON(w, http.StatusBadRequest, promptResponse{
+			Error:    err.Error(),
+			ExitCode: 1,
+		})
+		return
+	}
+	defer func() {
+		s.runs.finish(session)
+		cancelRun()
+	}()
+
+	rep, err := s.runLoop(runCtx, req.Prompt)
 	if err != nil {
 		// Loop failure: serve the mini loop's honest error — it names the
 		// failing component (faust, the guard, the transport, the repo) —
@@ -518,6 +662,62 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		Response: rep.Render(),
 		ExitCode: 0,
 	})
+}
+
+// cancelRequest is the /api/cancel request body: {"session": "<id>"}.
+type cancelRequest struct {
+	Session string `json:"session"`
+}
+
+// cancelResponse is the /api/cancel response envelope: success
+// {"ok": true, "exitCode": 0}, failure {"ok": false, "error": "<message>",
+// "exitCode": <n>} — the same honest envelope family as the frozen routes,
+// with no "response" or "text" keys.
+type cancelResponse struct {
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	ExitCode int    `json:"exitCode"`
+}
+
+func writeCancel(w http.ResponseWriter, status int, body cancelResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// handleCancel cancels the running run under the posted session id: the
+// run's context is cancelled, the loop stops at the next step boundary or
+// kills the current step's child process through ctx, and the run answers
+// through /api/prompt's existing honest error path (502, exitCode 2, the
+// named cancellation detail). Unknown and finished sessions answer
+// honestly with named errors — never a fake success.
+func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
+	var req cancelRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeCancel(w, http.StatusBadRequest, cancelResponse{
+			Error:    "cancel request: malformed JSON body: " + err.Error(),
+			ExitCode: 1,
+		})
+		return
+	}
+	if req.Session == "" {
+		writeCancel(w, http.StatusBadRequest, cancelResponse{
+			Error:    "cancel request: session is empty",
+			ExitCode: 1,
+		})
+		return
+	}
+	if err := s.runs.cancel(req.Session); err != nil {
+		// Honest named outcome: unknown (404) or finished (409) — never a
+		// fake success.
+		status := http.StatusNotFound
+		if errors.Is(err, ErrSessionFinished) {
+			status = http.StatusConflict
+		}
+		writeCancel(w, status, cancelResponse{Error: err.Error(), ExitCode: 1})
+		return
+	}
+	writeCancel(w, http.StatusOK, cancelResponse{OK: true, ExitCode: 0})
 }
 
 // runLoop runs the mini loop once with the prompt, through the same code
