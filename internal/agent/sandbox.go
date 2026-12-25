@@ -130,9 +130,21 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 // when isolated execution is declared on (env PIP_EXEC_SANDBOX=1). The
 // faust guard gate wraps whichever executor is returned — the guard
 // verdict always precedes execution.
+//
+// The sandbox construction is explicit and pinned (advisory A7): the
+// session bound is set explicitly to the documented DefaultTimeout, so
+// the timeout guarantee never rests on an unpinned zero value. Bin is
+// deliberately left empty: the client resolves it at call time per the
+// documented convention (PIP_SANDBOX_MCP_BIN → JAI_SANDBOX_MCP_BIN →
+// PATH), and an unresolvable binary is an honest fail-closed
+// *sandboxmcp.BinaryError naming the resolution surface — never a silent
+// fallback to the local shell. Both guarantees are pinned by the
+// TestProductionSandboxWiring* tests in sandbox_test.go, which exercise
+// this exact construction (the wiring cmd/pip uses), not injected
+// fully-configured clients.
 func GatedInnerExecutor(dir string) Executor {
 	if SandboxExecDeclared() {
-		return SandboxExecutor{Client: &sandboxmcp.Client{}}
+		return SandboxExecutor{Client: &sandboxmcp.Client{Timeout: sandboxmcp.DefaultTimeout}}
 	}
 	return ShellExecutor{Dir: dir}
 }

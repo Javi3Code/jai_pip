@@ -426,6 +426,94 @@ func TestSandboxExecutorRejectsDeclaredAttrs(t *testing.T) {
 
 // ---- S3: default off — the local path is untouched -----------------------
 
+// ---- production construction (advisory A7): the exact wiring the CLI uses
+
+// TestProductionSandboxWiringPinsSessionTimeout pins the timeout guarantee
+// of the PRODUCTION construction — the exact wiring cmd/pip uses
+// (GatedInnerExecutor with PIP_EXEC_SANDBOX=1, which builds a
+// sandboxmcp.Client): the session must be bounded by the documented
+// DefaultTimeout, not left to an unpinned zero value.
+func TestProductionSandboxWiringPinsSessionTimeout(t *testing.T) {
+	t.Setenv(SandboxExecEnvVar, "1")
+	inner := GatedInnerExecutor(t.TempDir())
+	sx, ok := inner.(SandboxExecutor)
+	if !ok {
+		t.Fatalf("sandbox-on inner executor = %T, want SandboxExecutor", inner)
+	}
+	if sx.Client == nil {
+		t.Fatal("production sandbox client is nil")
+	}
+	if sx.Client.Timeout != sandboxmcp.DefaultTimeout {
+		t.Errorf("production client Timeout = %v, want the documented DefaultTimeout %v (the session bound must be explicit, not an unpinned zero value)", sx.Client.Timeout, sandboxmcp.DefaultTimeout)
+	}
+}
+
+// TestProductionSandboxWiringMissingBinFailsClosed pins the fail-closed
+// guarantee of the PRODUCTION construction through its public interface:
+// with the declaration on and no binary resolvable on any resolution
+// surface (PIP_SANDBOX_MCP_BIN and JAI_SANDBOX_MCP_BIN unset, PATH clean),
+// the sandbox-on path fails with the named honest error — a
+// *sandboxmcp.BinaryError naming the resolution surface, wrapped in
+// ErrSandboxExec — and the command never runs through the local shell.
+func TestProductionSandboxWiringMissingBinFailsClosed(t *testing.T) {
+	t.Setenv(SandboxExecEnvVar, "1")
+	t.Setenv(sandboxmcp.BinEnvVar, "")
+	t.Setenv(sandboxmcp.SharedBinEnvVar, "")
+	t.Setenv("PATH", t.TempDir()) // no jai_sandbox_mcp_server on PATH
+	cmdline, marker := markerCmdline(t)
+
+	inner := GatedInnerExecutor(t.TempDir())
+	if _, ok := inner.(SandboxExecutor); !ok {
+		t.Fatalf("sandbox-on inner executor = %T, want SandboxExecutor", inner)
+	}
+	_, err := inner.Execute(context.Background(), cmdline, DeclaredCommand{})
+	if err == nil {
+		t.Fatal("missing binary returned no error")
+	}
+	if !errors.Is(err, ErrSandboxExec) {
+		t.Errorf("error does not wrap ErrSandboxExec: %v", err)
+	}
+	var binErr *sandboxmcp.BinaryError
+	if !errors.As(err, &binErr) {
+		t.Errorf("error does not name the binary condition (*sandboxmcp.BinaryError): %T %v", err, err)
+	}
+	for _, want := range []string{sandboxmcp.SharedBinEnvVar, sandboxmcp.BinEnvVar} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing-binary error does not name %s: %v", want, err)
+		}
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Error("silent fallback: the command ran through the local shell despite the missing binary")
+	}
+}
+
+// TestProductionSandboxWiringRunsThroughConfiguredBin pins the production
+// execution path end to end: with the declaration on and the shared
+// convention env JAI_SANDBOX_MCP_BIN pointing at the fake MCP server
+// (this test binary re-executed in server mode), the exact production
+// construction — GatedInnerExecutor, zero-value Bin resolved at call time
+// per the documented convention — executes the command through the
+// boundary and the sandbox output flows back.
+func TestProductionSandboxWiringRunsThroughConfiguredBin(t *testing.T) {
+	t.Setenv(SandboxExecEnvVar, "1")
+	t.Setenv(sandboxmcp.BinEnvVar, "")
+	t.Setenv(fakeSandboxServerEnv, "success")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test binary: %v", err)
+	}
+	t.Setenv(sandboxmcp.SharedBinEnvVar, exe)
+
+	inner := GatedInnerExecutor(t.TempDir())
+	out, err := inner.Execute(context.Background(), "echo hi", DeclaredCommand{})
+	if err != nil {
+		t.Fatalf("production-path Execute: %v", err)
+	}
+	if out != "hi\n" {
+		t.Errorf("output = %q, want %q", out, "hi\n")
+	}
+}
+
 // TestSandboxDefaultOffIsLocalPath pins the default: with the declaration
 // off, the gated wiring's inner executor is the local shell executor — the
 // behavior before isolated execution existed. (The full suite passing
