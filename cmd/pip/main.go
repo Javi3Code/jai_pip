@@ -52,10 +52,13 @@
 // different memory backend plugs in by declaration alone; a failed memory
 // call fails honestly naming the backend and the missing binary — never a
 // silent fallback, never a partial or invented answer — following the
-// exit-2 contract when it surfaces through a run. The trust seam stays
-// declared-only until its transport lands: a declared trust seam fails
-// honestly naming the adapter and the missing backend. A declaration
-// naming an unknown adapter is a usage error naming that name.
+// exit-2 contract when it surfaces through a run. The trust role carries
+// its transport too: the declared adapter "jai_istari" resolves to the
+// IstariAdapter transport over jai_istari's public CLI (`python3 -m
+// istari.saruman sbom/verify`, PYTHONPATH from env PIP_ISTARI_ROOT),
+// fail-closed — a verify mismatch is a trust failure, never a pass, and an
+// unavailable CLI fails honestly naming the backend and the missing binary.
+// A declaration naming an unknown adapter is a usage error naming that name.
 //
 // The production wiring (-resolver faust, the default) resolves the repo's
 // contract through the jai_faust binary and executes every command line
@@ -100,6 +103,7 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/config"
+	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
 	"github.com/Javi3Code/jai_pip/internal/provider"
 	"github.com/Javi3Code/jai_pip/internal/serve"
@@ -144,6 +148,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "instead of the local shell (the guard verdict still precedes every command; any")
 		fmt.Fprintln(stderr, "sandbox failure is a named error, never a silent fallback). Default off: local")
 		fmt.Fprintln(stderr, "shell executor after the guard, unchanged.")
+		fmt.Fprintln(stderr, "The session event stream is silent by default: set PIP_EVENT_LOG=<file> to")
+		fmt.Fprintln(stderr, "append the structured JSON event stream to a file, or PIP_EVENTS=1 to also")
+		fmt.Fprintln(stderr, "emit it to stderr. A broken sink is counted and ignored — emission never")
+		fmt.Fprintln(stderr, "changes loop decisions or fails a run.")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
 		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
 		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
@@ -203,6 +211,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	p := resolved.Provider
 
 	ctx := context.Background()
+	// The session event stream is silent by default; PIP_EVENT_LOG=<file>
+	// appends it to a file and PIP_EVENTS=1 also emits it to stderr. A
+	// broken sink is counted and ignored — emission never fails a run.
+	em := events.FromEnv()
 	var rep agent.Report
 	var err error
 	switch *resolver {
@@ -215,7 +227,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// when it is unavailable), and other connectors bring their own
 		// execution behavior. Kept for tests that need a faust-free contract
 		// source.
-		rep, err = agent.Run(ctx, *prompt, *repo, p, agent.StubResolver{})
+		rep, err = agent.RunEvents(ctx, *prompt, *repo, p, agent.StubResolver{}, em)
 	case "faust":
 		// Production wiring: faust-backed contract resolver, and every
 		// command line the loop executes passes the guard gate first. The
@@ -227,10 +239,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// executor by default — the guard verdict precedes both.
 		client := &faust.Client{Bin: *faustBin}
 		guarded := agent.GatedExecutor{
-			Guard: agent.FaustGuard{Client: client, Dir: *repo},
-			Inner: agent.GatedInnerExecutor(*repo),
+			Guard:  agent.FaustGuard{Client: client, Dir: *repo},
+			Inner:  agent.GatedInnerExecutor(*repo),
+			Events: em,
 		}
-		rep, err = agent.RunGated(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded)
+		rep, err = agent.RunGatedEvents(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pip: %v\n", err)

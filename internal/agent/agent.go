@@ -18,6 +18,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/Javi3Code/jai_pip/internal/events"
 )
 
 // DeclaredCommand is one command declared in the working repo's contract
@@ -108,20 +111,72 @@ func (r Report) Render() string {
 // (cwd/env/timeout_s) when the step is a declared command.
 type stepAct func(ctx context.Context, step string, attrs DeclaredCommand) (string, error)
 
+// durationMS renders an elapsed duration as milliseconds for the event
+// stream's duration fields (S2).
+func durationMS(start time.Time) int64 { return time.Since(start).Milliseconds() }
+
 // runLoop is the single mini loop implementation shared by Run and RunGated:
 // resolve the contract, plan, act through the seam, report.
 // Completed steps are preserved on failure: the report carries the
 // observations of the steps that ran plus the failure — completed progress
 // is never discarded.
-func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct) (Report, error) {
+//
+// em carries the session event stream (S1/S3): the loop emits the required
+// vocabulary at the named points. Emission is behavior-neutral — a nil
+// emitter is silent, and a broken sink is counted and ignored; no event
+// failure changes a loop decision or fails a run.
+func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter) (Report, error) {
+	loopStart := time.Now()
+	em.Emit(events.SessionStarted, map[string]any{
+		"repo":     filepath.Clean(repo),
+		"provider": p.Name(),
+	})
+	resolveStart := time.Now()
 	contract, err := r.Resolve(ctx, repo)
 	if err != nil {
+		em.Emit(events.ContextResolved, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(resolveStart),
+			"error":       err.Error(),
+		})
+		em.Emit(events.SessionCompleted, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(loopStart),
+			"error":       err.Error(),
+		})
 		return Report{}, fmt.Errorf("resolve contract: %w", err)
 	}
+	em.Emit(events.ContextResolved, map[string]any{
+		"outcome":     "ok",
+		"duration_ms": durationMS(resolveStart),
+		"name":        contract.Name,
+	})
+	// The loop has no memory retrieval seam: MEMORY_RETRIEVED reports that
+	// honestly instead of inventing a retrieval that never ran.
+	em.Emit(events.MemoryRetrieved, map[string]any{
+		"outcome":   "skipped",
+		"retrieved": 0,
+	})
+	planStart := time.Now()
 	plan, err := p.Plan(ctx, prompt, contract)
 	if err != nil {
+		em.Emit(events.PlanCreated, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(planStart),
+			"error":       err.Error(),
+		})
+		em.Emit(events.SessionCompleted, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(loopStart),
+			"error":       err.Error(),
+		})
 		return Report{}, fmt.Errorf("plan: %w", err)
 	}
+	em.Emit(events.PlanCreated, map[string]any{
+		"outcome":     "ok",
+		"duration_ms": durationMS(planStart),
+		"steps":       len(plan),
+	})
 	rep := Report{
 		Provider: p.Name(),
 		Repo:     filepath.Clean(repo),
@@ -146,27 +201,76 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			declaredByCmd[dc.Cmd] = dc
 		}
 	}
-	for _, step := range plan {
+	actStart := time.Now()
+	for i, step := range plan {
+		em.Emit(events.ToolProposed, map[string]any{
+			"index": i,
+			"step":  step,
+		})
+		stepStart := time.Now()
 		out, err := act(ctx, step, declaredByCmd[step])
 		if err != nil {
+			em.Emit(events.ToolExecuted, map[string]any{
+				"index":       i,
+				"step":        step,
+				"outcome":     "error",
+				"duration_ms": durationMS(stepStart),
+				"error":       err.Error(),
+			})
+			em.Emit(events.ResultVerified, map[string]any{
+				"outcome":     "error",
+				"verified":    i,
+				"total":       len(plan),
+				"duration_ms": durationMS(actStart),
+			})
+			em.Emit(events.SessionCompleted, map[string]any{
+				"outcome":     "error",
+				"steps":       len(plan),
+				"duration_ms": durationMS(loopStart),
+				"error":       err.Error(),
+			})
 			// Preserve the completed steps: the report carries the
 			// observations of the steps that ran plus the failure —
 			// completed progress is never discarded.
 			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
 			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
+		em.Emit(events.ToolExecuted, map[string]any{
+			"index":       i,
+			"step":        step,
+			"outcome":     "ok",
+			"duration_ms": durationMS(stepStart),
+		})
 		rep.Results = append(rep.Results, fmt.Sprintf("%s => %s", step, out))
 	}
+	em.Emit(events.ResultVerified, map[string]any{
+		"outcome":     "ok",
+		"verified":    len(plan),
+		"total":       len(plan),
+		"duration_ms": durationMS(actStart),
+	})
+	em.Emit(events.SessionCompleted, map[string]any{
+		"outcome":     "ok",
+		"steps":       len(plan),
+		"duration_ms": durationMS(loopStart),
+	})
 	return rep, nil
 }
 
 // Run executes the mini loop: resolve the contract, plan, act, report. The
 // act phase goes through the provider's Act seam; the gated wiring
-// (RunGated) shares this same loop with an Executor seam instead.
+// (RunGated) shares this same loop with an Executor seam instead. The event
+// stream stays silent (nil emitter); RunEvents adds the stream.
 func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolver) (Report, error) {
+	return RunEvents(ctx, prompt, repo, p, r, nil)
+}
+
+// RunEvents is Run with the session event stream: em carries the emitter
+// (nil keeps the stream silent). Emission is behavior-neutral (S3).
+func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, prompt, step)
-	})
+	}, em)
 }
 
 // StubProvider is a deterministic stand-in used until the declared connector

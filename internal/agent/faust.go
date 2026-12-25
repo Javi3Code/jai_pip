@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
 )
 
@@ -601,9 +602,16 @@ func (s ShellExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 // verdict. A deny verdict blocks execution; an allow verdict does not cage —
 // the guard is a decision gate, not a sandbox. Any guard failure fails
 // closed: the command does not run.
+//
+// Events is the optional session event stream: when set, the guard verdict
+// is emitted (GUARD_ALLOWED on allow, GUARD_DENIED with outcome deny/error
+// otherwise). Emission is behavior-neutral (S3): a nil or broken emitter
+// never changes the verdict path.
 type GatedExecutor struct {
 	Guard Guard
 	Inner Executor
+	// Events carries the session event stream; nil keeps the gate silent.
+	Events *events.Emitter
 }
 
 // Execute implements Executor: gate first, then the inner executor with
@@ -612,8 +620,15 @@ func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 	if g.Guard == nil || g.Inner == nil {
 		return "", fmt.Errorf("gated executor: nil guard or inner executor")
 	}
+	guardStart := time.Now()
 	verdict, err := g.Guard.Verdict(ctx, cmdline)
 	if err != nil {
+		g.Events.Emit(events.GuardDenied, map[string]any{
+			"cmdline":     cmdline,
+			"outcome":     "error",
+			"duration_ms": durationMS(guardStart),
+			"error":       err.Error(),
+		})
 		return "", fmt.Errorf("guard fail closed for %q: %w", cmdline, err)
 	}
 	if verdict.Decision != "allow" {
@@ -621,8 +636,20 @@ func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 		if reason == "" {
 			reason = fmt.Sprintf("decision %q", verdict.Decision)
 		}
+		g.Events.Emit(events.GuardDenied, map[string]any{
+			"cmdline":     cmdline,
+			"outcome":     "deny",
+			"decision":    verdict.Decision,
+			"reason":      reason,
+			"duration_ms": durationMS(guardStart),
+		})
 		return "", fmt.Errorf("guard denied %q: %s", cmdline, reason)
 	}
+	g.Events.Emit(events.GuardAllowed, map[string]any{
+		"cmdline":     cmdline,
+		"outcome":     "allow",
+		"duration_ms": durationMS(guardStart),
+	})
 	return g.Inner.Execute(ctx, cmdline, attrs)
 }
 
@@ -674,9 +701,16 @@ func (CommandProvider) Act(ctx context.Context, prompt string, step string) (str
 // command PIP executes is preceded by a guard verdict and a deny blocks
 // execution. Plan steps are command lines. RunGated shares the single loop
 // implementation (runLoop in agent.go) with the non-gated Run — the gate is
-// the seam, not a duplicated loop (R2-DUP-LOOP).
+// the seam, not a duplicated loop (R2-DUP-LOOP). The event stream stays
+// silent (nil emitter); RunGatedEvents adds the stream.
 func RunGated(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor) (Report, error) {
+	return RunGatedEvents(ctx, prompt, repo, p, r, ex, nil)
+}
+
+// RunGatedEvents is RunGated with the session event stream: em carries the
+// emitter (nil keeps the stream silent). Emission is behavior-neutral (S3).
+func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	})
+	}, em)
 }
