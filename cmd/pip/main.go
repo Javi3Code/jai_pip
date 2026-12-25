@@ -62,7 +62,15 @@
 // through the guard gate: each command passes `jai_faust guard --stage
 // pre-tool` first, in one deterministic verdict; a deny blocks execution.
 // The faust binary path is configurable: -faust-bin, then env PIP_FAUST_BIN,
-// then resolved from PATH. -resolver stub keeps the deterministic stub
+// then resolved from PATH. Isolated execution is declared by env
+// PIP_EXEC_SANDBOX=1: with the declaration on, every command line the guard
+// allows runs through the jai_sandbox MCP boundary (internal/sandboxmcp)
+// instead of the local shell — the guard verdict still precedes every
+// command, and any sandbox failure (transport error, missing binary,
+// timeout, malformed response) fails with a named error, never a silent
+// fallback to the local shell. With the declaration off (the default)
+// behavior is unchanged: the local shell executor after the guard.
+// -resolver stub keeps the deterministic stub
 // wiring for tests. The provider connector is orthogonal to the resolver.
 //
 // Exit codes:
@@ -131,6 +139,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unknown declared adapter name is a usage error.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
+		fmt.Fprintln(stderr, "Isolated execution is declared by env PIP_EXEC_SANDBOX=1: with the declaration")
+		fmt.Fprintln(stderr, "on, every command line the guard allows runs through the jai_sandbox MCP boundary")
+		fmt.Fprintln(stderr, "instead of the local shell (the guard verdict still precedes every command; any")
+		fmt.Fprintln(stderr, "sandbox failure is a named error, never a silent fallback). Default off: local")
+		fmt.Fprintln(stderr, "shell executor after the guard, unchanged.")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
 		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
 		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
@@ -208,11 +221,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// command line the loop executes passes the guard gate first. The
 		// guard is a decision gate, not a sandbox: allow passes through.
 		// The declared connector fills the Provider seam; the guard-gated
-		// executor seam is unchanged.
+		// executor seam is unchanged. The inner executor is selected by
+		// the isolated-execution declaration (env PIP_EXEC_SANDBOX=1):
+		// the jai_sandbox MCP boundary when declared on, the local shell
+		// executor by default — the guard verdict precedes both.
 		client := &faust.Client{Bin: *faustBin}
 		guarded := agent.GatedExecutor{
 			Guard: agent.FaustGuard{Client: client, Dir: *repo},
-			Inner: agent.ShellExecutor{Dir: *repo},
+			Inner: agent.GatedInnerExecutor(*repo),
 		}
 		rep, err = agent.RunGated(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded)
 	}
