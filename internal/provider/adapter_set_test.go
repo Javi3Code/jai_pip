@@ -384,6 +384,45 @@ func TestResolvedTrustIsTheRealTransport(t *testing.T) {
 	})
 }
 
+// TestDeclaredUnknownTrustAdapterFailsAtResolutionSeam pins the A12 rule
+// as an externally observable assertion at the resolution seam: declaring
+// an unregistered trust adapter name (env PIP_TRUST_ADAPTER over the
+// declared set) fails with an *UnknownAdapterError naming the declared
+// name — never a silent default substitution, never a fake success.
+func TestDeclaredUnknownTrustAdapterFailsAtResolutionSeam(t *testing.T) {
+	const declared = "no-such-trust-backend"
+	t.Setenv(TrustEnvVar, declared)
+	set := DeclaredAdapterSet(false, DefaultName)
+	if set.Trust != declared {
+		t.Fatalf("declared trust adapter = %q, want %q (the env declaration)", set.Trust, declared)
+	}
+	resolved, err := Default().ResolveSet(set)
+	if err == nil {
+		t.Fatalf("ResolveSet with an unregistered trust adapter %q: expected an error, got nil (a fake success), resolved trust %v", declared, resolved.Trust)
+	}
+	var unknown *UnknownAdapterError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("error is not an *UnknownAdapterError: %v", err)
+	}
+	if unknown.Role != RoleTrust {
+		t.Errorf("error role = %q, want %q", unknown.Role, RoleTrust)
+	}
+	if unknown.Declared != declared {
+		t.Errorf("error declared name = %q, want %q", unknown.Declared, declared)
+	}
+	if !strings.Contains(err.Error(), declared) {
+		t.Errorf("error does not name the declared adapter %q:\n%s", declared, err)
+	}
+	if !strings.Contains(err.Error(), DefaultTrustAdapter) {
+		t.Errorf("error does not list the declared trust adapters:\n%s", err)
+	}
+	// No silent default substitution: the resolved set carries no trust
+	// adapter at all.
+	if resolved.Trust != nil {
+		t.Errorf("resolved trust adapter = %v, want nil (no silent default substitution)", resolved.Trust)
+	}
+}
+
 // TestSeamUseFailsHonestly pins the honest seam failure of the Seam type
 // itself: a declared adapter seam whose backend is unavailable fails
 // naming the adapter and the missing backend — never a silent fallback to

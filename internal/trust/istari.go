@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -99,19 +100,30 @@ func (a *IstariAdapter) Record(ctx context.Context, dir, manifestPath string) (s
 	if err != nil {
 		return "", err
 	}
-	doc, exitCode, err := a.invoke(ctx, root, "sbom", dir, "--out", manifestPath)
+	doc, stderr, exitCode, err := a.invoke(ctx, root, "sbom", dir, "--out", manifestPath)
 	if err != nil {
 		return "", err
 	}
 	if exitCode != 0 {
-		return "", a.exitFailure(fmt.Sprintf("istari sbom %s --out %s", dir, manifestPath), exitCode, doc)
+		return "", a.exitFailure(fmt.Sprintf("istari sbom %s --out %s", dir, manifestPath), exitCode, doc, stderr)
 	}
 	// The backend writes the manifest artifact to --out; read it back and
 	// validate it. An artifact the backend did not write, or one that is
 	// not a well-formed istari.saruman.sbom/v1 document, fails honestly.
-	data, err := os.ReadFile(manifestPath)
+	// The read is bounded by the same maxManifestBytes ingestion ceiling
+	// the stdout path enforces — an artifact beyond the bound fails with
+	// the named error instead of growing PIP without bound.
+	f, err := os.Open(manifestPath)
 	if err != nil {
 		return "", istariErr("record: the manifest artifact %q was not written by the backend: %v", manifestPath, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
+	if err != nil {
+		return "", istariErr("record: the manifest artifact %q could not be read: %v", manifestPath, err)
+	}
+	if int64(len(data)) > maxManifestBytes {
+		return "", istariErr("record: the manifest artifact %q exceeds the %d-byte ingestion bound", manifestPath, maxManifestBytes)
 	}
 	var manifest struct {
 		Schema string `json:"schema"`
@@ -141,27 +153,30 @@ func (a *IstariAdapter) Verify(ctx context.Context, dir, manifestPath string) (s
 	if err != nil {
 		return "", err
 	}
-	doc, exitCode, err := a.invoke(ctx, root, "verify", dir, "--manifest", manifestPath)
+	doc, stderr, exitCode, err := a.invoke(ctx, root, "verify", dir, "--manifest", manifestPath)
 	if err != nil {
 		return "", err
 	}
 	if exitCode != 0 {
-		return "", a.exitFailure(fmt.Sprintf("istari verify %s --manifest %s", dir, manifestPath), exitCode, doc)
+		return "", a.exitFailure(fmt.Sprintf("istari verify %s --manifest %s", dir, manifestPath), exitCode, doc, stderr)
 	}
 	return doc, nil
 }
 
 // invoke runs one istari CLI invocation —
 // `<python> -m istari.saruman <command> <args...>` with PYTHONPATH set to
-// the declared istari repo root — and reports the backend's stdout and its
-// exit code. A transport-level failure (a missing python3, a binary that
-// cannot start, a cancelled or timed-out call, an over-bound reply) returns
-// a named error; any completed run — including a non-zero exit — returns
-// its exit code for the caller to interpret fail-closed.
-func (a *IstariAdapter) invoke(ctx context.Context, root, command string, args ...string) (stdout string, exitCode int, err error) {
+// the declared istari repo root — and reports the backend's stdout, its
+// bounded stderr and its exit code. Both streams are bounded by the same
+// maxManifestBytes ingestion ceiling, so the child's diagnostics are
+// captured for the failure Detail without ever growing PIP without bound.
+// A transport-level failure (a missing python3, a binary that cannot start,
+// a cancelled or timed-out call, an over-bound stdout reply) returns a
+// named error; any completed run — including a non-zero exit — returns its
+// exit code for the caller to interpret fail-closed.
+func (a *IstariAdapter) invoke(ctx context.Context, root, command string, args ...string) (stdout string, stderr string, exitCode int, err error) {
 	python, err := a.python()
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	// Bound the invocation: a caller deadline wins; otherwise apply the
 	// package default so a hung istari cannot pin the run forever.
@@ -178,37 +193,51 @@ func (a *IstariAdapter) invoke(ctx context.Context, root, command string, args .
 	cmd.Env = append(os.Environ(), "PYTHONPATH="+root)
 	var out limitedBuffer
 	out.limit = maxManifestBytes
-	var stderr bytes.Buffer
+	// The child's stderr is captured with the same ingestion discipline:
+	// bounded at maxManifestBytes, so the failure Detail carries the
+	// backend's diagnostics without an unbounded read.
+	var errOut limitedBuffer
+	errOut.limit = maxManifestBytes
 	cmd.Stdout = &out
-	cmd.Stderr = &stderr
+	cmd.Stderr = &errOut
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
 		// Honesty rule (the jai_inference R3 lineage): the failure names
 		// the backend even when the cause is cancellation or the call
 		// deadline — never a bare ctx.Err() that leaves the message
 		// anonymous.
-		return "", 0, istariErr("istari %s: %w", command, ctx.Err())
+		return "", "", 0, istariErr("istari %s: %w", command, ctx.Err())
 	}
 	if out.over {
-		return "", 0, istariErr("istari %s: reply exceeded the %d-byte ingestion bound", command, maxManifestBytes)
+		return "", "", 0, istariErr("istari %s: reply exceeded the %d-byte ingestion bound", command, maxManifestBytes)
 	}
 	var exitErr *exec.ExitError
 	if runErr != nil && !errors.As(runErr, &exitErr) {
 		// The binary could not be started: the CLI is unavailable.
-		return "", 0, istariErr("backend unavailable: cannot run python3 binary %q: %w", python, runErr)
+		return "", "", 0, istariErr("backend unavailable: cannot run python3 binary %q: %w", python, runErr)
 	}
 	if exitErr != nil {
-		return strings.TrimSpace(out.buf.String()), exitErr.ExitCode(), nil
+		return strings.TrimSpace(out.buf.String()), errOut.buf.String(), exitErr.ExitCode(), nil
 	}
-	return strings.TrimSpace(out.buf.String()), 0, nil
+	return strings.TrimSpace(out.buf.String()), errOut.buf.String(), 0, nil
 }
 
 // exitFailure turns a non-zero istari exit into a named honest failure:
 // exit 5 is a trust failure (*TrustMismatchError) — never a pass; exit 2 is
 // a usage/tooling error; any other non-zero exit is a named backend
-// failure. The invocation names the backend, the command and its arguments.
-func (a *IstariAdapter) exitFailure(invocation string, exitCode int, detail string) error {
-	if strings.TrimSpace(detail) == "" {
+// failure. The invocation names the backend, the command and its arguments,
+// and the Detail carries the backend's stdout and stderr diagnostics —
+// never a silent drop of the child's output.
+func (a *IstariAdapter) exitFailure(invocation string, exitCode int, stdout, stderr string) error {
+	detail := strings.TrimSpace(stdout)
+	if sb := strings.TrimSpace(stderr); sb != "" {
+		if detail != "" {
+			detail = detail + " | stderr: " + sb
+		} else {
+			detail = sb
+		}
+	}
+	if detail == "" {
 		detail = "no output"
 	}
 	switch exitCode {

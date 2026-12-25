@@ -15,6 +15,14 @@
 #                artifact — the transport must fail honestly)
 #   verify.out / verify.exit / verify.err — the same surface for
 #                `istari.saruman verify <dir> --manifest <manifest>`
+#   sbom.artifact — optional: when present, the sbom case writes THIS file
+#                   to --out (instead of sbom.out), so a test can make the
+#                   manifest artifact large while the child's stdout stays
+#                   small — the file-path ingestion-bound seam.
+#   <cmd>.hang  — optional: when present, the invocation execs `sleep` for
+#                 the number of seconds it names (the hung-transport seam
+#                 for the timeout tests; exec keeps the kill immediate —
+#                 the transport kills the call via its context)
 # The script also records, per invocation:
 #   calls.log — one line per call: the argv, space-joined. Newlines inside
 #               arguments are replaced with spaces, so the one-line-per-call
@@ -26,6 +34,9 @@ cmd="$3"
 printf '%s' "$*" | tr '\n' ' ' >> "$dir/calls.log"
 printf '\n' >> "$dir/calls.log"
 printf '%s\n' "${PYTHONPATH:-<unset>}" >> "$dir/pythonpath.log"
+if [ -f "$dir/$cmd.hang" ]; then
+	exec sleep "$(cat "$dir/$cmd.hang")"
+fi
 if [ "$cmd" = "sbom" ] || [ "$cmd" = "verify" ]; then
 	if [ -f "$dir/$cmd.err" ]; then
 		cat "$dir/$cmd.err" >&2
@@ -38,8 +49,10 @@ if [ "$cmd" = "sbom" ] || [ "$cmd" = "verify" ]; then
 			if [ "$prev" = "--out" ]; then out="$a"; fi
 			prev="$a"
 		done
+		artifact="$dir/sbom.out"
+		if [ -f "$dir/sbom.artifact" ]; then artifact="$dir/sbom.artifact"; fi
 		if [ -n "$out" ] && [ ! -f "$dir/sbom.nowrite" ]; then
-			cat "$dir/sbom.out" > "$out"
+			cat "$artifact" > "$out"
 		fi
 	fi
 	cat "$dir/$cmd.out"

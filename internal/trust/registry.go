@@ -76,13 +76,18 @@ func (r *Registry) Names() []string {
 // Resolve maps a declared adapter name to its Adapter through the
 // registered transport. An unregistered name fails honestly: the error
 // names the missing adapter and lists the registered ones — never a silent
-// fallback, never a fake success.
+// fallback, never a fake success. A transport factory that returns a nil
+// adapter also fails honestly: a nil Adapter is never a success.
 func (r *Registry) Resolve(name string) (Adapter, error) {
 	c, ok := r.adapters[name]
 	if !ok {
 		return nil, fmt.Errorf("trust adapter %q has no registered transport (registered: %s)", name, strings.Join(r.Names(), ", "))
 	}
-	return c.New(), nil
+	adapter := c.New()
+	if adapter == nil {
+		return nil, fmt.Errorf("trust adapter %q: transport factory returned a nil adapter — refusing a fake success", name)
+	}
+	return adapter, nil
 }
 
 // defaultRegistry is the package-level declared registry: the default

@@ -8,11 +8,13 @@ package trust
 // success, and a verify mismatch (exit 5) is never a pass.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeIstariScriptRel is the fake istari CLI stub: it emits the documented
@@ -257,6 +259,185 @@ func TestMalformedManifestFailsHonestly(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "manifest") {
 			t.Errorf("error does not name the missing manifest artifact:\n%s", err)
+		}
+	})
+}
+
+// manifestDocOfExactSize builds a well-formed istari.saruman.sbom/v1
+// document of exactly n bytes: the declared schema plus a padding field,
+// so a boundary test can pin the ingestion ceiling from both sides.
+func manifestDocOfExactSize(t *testing.T, n int) string {
+	t.Helper()
+	prefix := `{"schema":"` + SbomSchema + `","pad":"`
+	suffix := `"}`
+	if n <= len(prefix)+len(suffix) {
+		t.Fatalf("size %d is too small for a manifest document", n)
+	}
+	return prefix + strings.Repeat("x", n-len(prefix)-len(suffix)) + suffix
+}
+
+// TestRecordEnforcesManifestIngestionBound pins the A8 rule: the declared
+// maxManifestBytes ingestion ceiling is enforced on the FILE path too — the
+// manifest artifact the backend wrote is read back bounded, exactly like the
+// stdout path. An artifact over the ceiling fails with the named honest
+// error (never a fake success, never unbounded ingestion); one exactly at
+// the ceiling passes.
+func TestRecordEnforcesManifestIngestionBound(t *testing.T) {
+	writeArtifact := func(t *testing.T, dir, doc string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "sbom.artifact"), []byte(doc), 0o644); err != nil {
+			t.Fatalf("write sbom.artifact: %v", err)
+		}
+	}
+	t.Run("over the bound fails with the named error", func(t *testing.T) {
+		huge := manifestDocOfExactSize(t, maxManifestBytes+1)
+		// The child's stdout stays small (sbom.out): only the manifest
+		// artifact the backend wrote is over the bound — the FILE path.
+		a, dir := fakeIstari(t, sbomDoc, 0, "", 0)
+		writeArtifact(t, dir, huge)
+		manifest := filepath.Join(t.TempDir(), "manifest.json")
+		doc, err := a.Record(t.Context(), "repo", manifest)
+		if err == nil {
+			t.Fatalf("Record with a %d-byte manifest artifact: expected the ingestion-bound failure, got nil (a fake success), doc %d bytes", len(huge), len(doc))
+		}
+		if doc != "" {
+			t.Errorf("Record with an over-bound manifest returned a document: %d bytes", len(doc))
+		}
+		for _, want := range []string{"manifest", "ingestion bound", "jai_istari"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error does not name %q:\n%s", want, err)
+			}
+		}
+	})
+	t.Run("exactly at the bound passes", func(t *testing.T) {
+		doc := manifestDocOfExactSize(t, maxManifestBytes)
+		a, dir := fakeIstari(t, sbomDoc, 0, "", 0)
+		writeArtifact(t, dir, doc)
+		manifest := filepath.Join(t.TempDir(), "manifest.json")
+		got, err := a.Record(t.Context(), "repo", manifest)
+		if err != nil {
+			t.Fatalf("Record with a %d-byte manifest artifact (exactly at the bound): %v", maxManifestBytes, err)
+		}
+		if got != doc {
+			t.Errorf("Record returned %d bytes, want the backend's %d-byte manifest artifact", len(got), len(doc))
+		}
+	})
+}
+
+// TestFailureDetailCarriesBackendStderr pins the A10 rule: the child's
+// stderr is captured (bounded, the same ingestion discipline) and included
+// in the failure Detail — a mismatch (exit 5) or a usage/tooling error
+// (exit 2) names the backend's diagnostics instead of degrading to "no
+// output".
+func TestFailureDetailCarriesBackendStderr(t *testing.T) {
+	t.Run("mismatch detail names the backend stderr", func(t *testing.T) {
+		a, dir := fakeIstari(t, sbomDoc, 0, "", 5)
+		if err := os.WriteFile(filepath.Join(dir, "verify.err"), []byte("sha256 mismatch: a.txt\n"), 0o644); err != nil {
+			t.Fatalf("write verify.err: %v", err)
+		}
+		_, err := a.Verify(t.Context(), "repo", "manifest.json")
+		var mismatch *TrustMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("Verify error is not a *TrustMismatchError: %v", err)
+		}
+		if !strings.Contains(mismatch.Detail, "sha256 mismatch: a.txt") {
+			t.Errorf("mismatch Detail does not carry the backend stderr:\n%s", mismatch.Detail)
+		}
+	})
+	t.Run("usage error detail names the backend stderr", func(t *testing.T) {
+		a, dir := fakeIstari(t, sbomDoc, 0, "", 2)
+		if err := os.WriteFile(filepath.Join(dir, "verify.err"), []byte("istari.saruman: error: no such flag --bogus\n"), 0o644); err != nil {
+			t.Fatalf("write verify.err: %v", err)
+		}
+		_, err := a.Verify(t.Context(), "repo", "manifest.json")
+		if err == nil {
+			t.Fatal("Verify with exit 2: expected a named error, got nil (a fake success)")
+		}
+		if !strings.Contains(err.Error(), "no such flag --bogus") {
+			t.Errorf("usage error does not carry the backend stderr:\n%s", err)
+		}
+	})
+	t.Run("stderr capture is bounded", func(t *testing.T) {
+		a, dir := fakeIstari(t, sbomDoc, 0, "", 5)
+		big := "sha256 mismatch: a.txt\n" + strings.Repeat("x", 2*maxManifestBytes)
+		if err := os.WriteFile(filepath.Join(dir, "verify.err"), []byte(big), 0o644); err != nil {
+			t.Fatalf("write verify.err: %v", err)
+		}
+		_, err := a.Verify(t.Context(), "repo", "manifest.json")
+		var mismatch *TrustMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("Verify error is not a *TrustMismatchError: %v", err)
+		}
+		if len(mismatch.Detail) > 2*maxManifestBytes {
+			t.Errorf("mismatch Detail is unbounded: %d bytes for a %d-byte stderr", len(mismatch.Detail), len(big))
+		}
+		if !strings.Contains(mismatch.Detail, "sha256 mismatch: a.txt") {
+			t.Errorf("bounded stderr lost the backend's leading diagnostics:\n%.200s", mismatch.Detail)
+		}
+	})
+}
+
+// TestHungTransportFailsHonestly pins the A11 timeout branch: a call still
+// running past the (test-shortened) callTimeout is a hung transport and
+// fails with the named honest error — never a hang, never a fake success.
+// The writer's seam: callTimeout is unexported and tests may shorten it.
+func TestHungTransportFailsHonestly(t *testing.T) {
+	a, dir := fakeIstari(t, sbomDoc, 0, "", 0)
+	a.callTimeout = 100 * time.Millisecond
+	if err := os.WriteFile(filepath.Join(dir, "sbom.hang"), []byte("5"), 0o644); err != nil {
+		t.Fatalf("write sbom.hang: %v", err)
+	}
+	manifest := filepath.Join(t.TempDir(), "manifest.json")
+	doc, err := a.Record(t.Context(), "repo", manifest)
+	if err == nil {
+		t.Fatal("hung transport: expected a named timeout error, got nil (a fake success)")
+	}
+	if doc != "" {
+		t.Errorf("hung transport returned a document: %q", doc)
+	}
+	for _, want := range []string{"jai_istari", "sbom", "context deadline exceeded"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("timeout error does not name %q:\n%s", want, err)
+		}
+	}
+}
+
+// TestCallerContextFailureIsNamedHonestly pins the A11 ctx.Err() naming
+// branch: a caller deadline or a cancelled caller context fails with the
+// named honest error — the failure names the backend and the command even
+// when the cause is cancellation, never a bare anonymous ctx.Err().
+func TestCallerContextFailureIsNamedHonestly(t *testing.T) {
+	t.Run("caller deadline", func(t *testing.T) {
+		a, dir := fakeIstari(t, sbomDoc, 0, "", 0)
+		if err := os.WriteFile(filepath.Join(dir, "sbom.hang"), []byte("5"), 0o644); err != nil {
+			t.Fatalf("write sbom.hang: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		manifest := filepath.Join(t.TempDir(), "manifest.json")
+		_, err := a.Record(ctx, "repo", manifest)
+		if err == nil {
+			t.Fatal("caller deadline: expected a named error, got nil (a fake success)")
+		}
+		for _, want := range []string{"jai_istari", "sbom", "context deadline exceeded"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("caller-deadline error does not name %q:\n%s", want, err)
+			}
+		}
+	})
+	t.Run("caller cancellation", func(t *testing.T) {
+		a, _ := fakeIstari(t, sbomDoc, 0, "", 0)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		manifest := filepath.Join(t.TempDir(), "manifest.json")
+		_, err := a.Record(ctx, "repo", manifest)
+		if err == nil {
+			t.Fatal("cancelled caller context: expected a named error, got nil (a fake success)")
+		}
+		for _, want := range []string{"jai_istari", "sbom", "context canceled"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("cancellation error does not name %q:\n%s", want, err)
+			}
 		}
 	})
 }
