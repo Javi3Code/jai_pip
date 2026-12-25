@@ -13,12 +13,15 @@ package provider
 // A declaration naming an unknown adapter fails naming that name —
 // never a silent default substitution.
 //
-// The memory and trust seams started as declared-only seams. The memory
-// seam's honest failure was replaced by the real transport: the memory role
+// The memory and trust seams started as declared-only seams. Both seams'
+// honest failures were replaced by the real transports: the memory role
 // resolves through the memory adapter registry — the default "rhizoma" name
 // to the Rhizoma transport over the public `rhiz` CLI, and any other
-// registered backend by declaration alone — while the trust seam stays
-// declared-only until its transport lands. The declaration surface — the
+// registered backend by declaration alone — and the trust role resolves
+// through the trust adapter registry — the default "jai_istari" name to the
+// jai_istari transport over the public `python3 -m istari.saruman` CLI
+// (sbom/verify, PYTHONPATH from env PIP_ISTARI_ROOT), and any other
+// registered backend by declaration alone. The declaration surface — the
 // role, the declared name and the backend — is the contract the transports
 // plug into without touching the loop.
 
@@ -29,6 +32,7 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/memory"
+	"github.com/Javi3Code/jai_pip/internal/trust"
 )
 
 // Role is one slot of PIP's declared adapter set: the role a declared
@@ -59,8 +63,8 @@ const (
 	// through the memory adapter registry to the Rhizoma CLI transport.
 	DefaultMemoryAdapter = memory.DefaultAdapterName
 	// DefaultTrustAdapter is the default declared trust/provenance adapter
-	// over jai_istari. The seam is declared only; the transport is a
-	// future unit.
+	// over jai_istari. The transport has landed: the name resolves
+	// through the trust adapter registry to the jai_istari CLI transport.
 	DefaultTrustAdapter = "jai_istari"
 )
 
@@ -128,7 +132,8 @@ func declaredRoleName(envVar, defaultName string) string {
 // connector registry — the loop's interface stays intact), the memory role
 // resolves to the memory.Adapter the declared adapter set speaks (through
 // the memory adapter registry — the real transport),
-// and the trust role resolves to its declared seam.
+// and the trust role resolves to the trust.Adapter the declared adapter
+// set speaks (through the trust adapter registry — the real transport).
 type ResolvedAdapterSet struct {
 	// Provider is the agent.Provider the loop speaks for the inference
 	// role.
@@ -137,15 +142,19 @@ type ResolvedAdapterSet struct {
 	// default backend (the Rhizoma CLI over `rhiz`) and for any other
 	// registered backend, declared by env PIP_MEMORY_ADAPTER.
 	Memory memory.Adapter
-	// Trust is the declared trust/provenance seam.
-	Trust Seam
+	// Trust is the declared trust/provenance adapter: the real transport
+	// for the default backend (the jai_istari CLI over
+	// `python3 -m istari.saruman`, PYTHONPATH from env PIP_ISTARI_ROOT)
+	// and for any other registered backend, declared by env
+	// PIP_TRUST_ADAPTER.
+	Trust trust.Adapter
 }
 
 // Seam is a declared adapter seam for a role whose transport has not landed
-// yet (the trust role today; the memory seam stood here too until its
-// failure was replaced by the real transport). Using a seam fails honestly
-// naming the adapter and the missing backend: never a silent fallback to
-// another adapter, never a fake success.
+// yet (the memory and trust seams stood here until their transports
+// replaced their failures). Using a seam fails honestly naming the adapter
+// and the missing backend: never a silent fallback to another adapter,
+// never a fake success.
 type Seam struct {
 	// Role is the role the seam fills.
 	Role Role
@@ -156,11 +165,11 @@ type Seam struct {
 }
 
 // Use reports the declared adapter's backend availability. A role whose
-// transport has not landed yet (the trust role) fails with an
-// *UnavailableBackendError naming the adapter and the backend — the honest
-// declared behavior, never a fake success. A future transport unit replaces
-// the seam's failure with a real transport without changing the declaration
-// surface, exactly as the memory role's transport did.
+// transport has not landed yet fails with an *UnavailableBackendError
+// naming the adapter and the backend — the honest declared behavior, never
+// a fake success. A transport unit replaces the seam's failure with a real
+// transport without changing the declaration surface, exactly as the memory
+// and trust roles' transports did.
 func (s Seam) Use() error {
 	return &UnavailableBackendError{
 		Role:    s.Role,
@@ -174,12 +183,7 @@ func (s Seam) Use() error {
 // declared-only seam: the transport is a future unit, so PIP has no way to
 // reach the backend yet.
 func seamUnavailableReason(role Role) string {
-	switch role {
-	case RoleTrust:
-		return "no jai_istari transport is wired in PIP yet — the trust/provenance adapter transport is a future unit"
-	default:
-		return "the adapter transport is not wired in PIP yet"
-	}
+	return "the adapter transport is not wired in PIP yet"
 }
 
 // UnavailableBackendError is the honest failure of a declared adapter
@@ -222,9 +226,9 @@ func (e *UnknownAdapterError) Error() string {
 // fails naming it (the existing contract, never a silent fallback) —
 // the memory role resolves through the memory adapter registry to the real
 // transport (a declaration naming an unregistered adapter fails naming
-// that name), and the trust role resolves to its declared seam; a
-// declaration naming an unknown adapter fails naming that name, never a
-// silent default substitution.
+// that name), and the trust role resolves through the trust adapter
+// registry to the real transport (a declaration naming an unregistered
+// adapter fails naming that name, never a silent default substitution).
 func (r *Registry) ResolveSet(set AdapterSet) (ResolvedAdapterSet, error) {
 	provider, err := r.Resolve(set.Inference)
 	if err != nil {
@@ -234,11 +238,11 @@ func (r *Registry) ResolveSet(set AdapterSet) (ResolvedAdapterSet, error) {
 	if err != nil {
 		return ResolvedAdapterSet{}, err
 	}
-	trust, err := resolveSeam(RoleTrust, set.Trust)
+	trustAdapter, err := resolveTrust(set.Trust)
 	if err != nil {
 		return ResolvedAdapterSet{}, err
 	}
-	return ResolvedAdapterSet{Provider: provider, Memory: memAdapter, Trust: trust}, nil
+	return ResolvedAdapterSet{Provider: provider, Memory: memAdapter, Trust: trustAdapter}, nil
 }
 
 // resolveMemory resolves the memory role's declared adapter name through
@@ -258,24 +262,20 @@ func resolveMemory(declared string) (memory.Adapter, error) {
 	return adapter, nil
 }
 
-// resolveSeam resolves one role's declared adapter name to its seam: the
-// declared name must be the role's declared adapter; an unknown name fails
-// naming it.
-func resolveSeam(role Role, declared string) (Seam, error) {
-	name, backend := declaredRole(role)
-	if declared != name {
-		return Seam{}, &UnknownAdapterError{Role: role, Declared: declared, Known: []string{name}}
+// resolveTrust resolves the trust role's declared adapter name through
+// the trust adapter registry: the declared name must be registered (the
+// default "jai_istari" to the jai_istari CLI transport, any other
+// registered backend by declaration alone); an unregistered name fails
+// naming it with the declared adapter list, never a silent default
+// substitution.
+func resolveTrust(declared string) (trust.Adapter, error) {
+	reg := trust.Default()
+	if _, ok := reg.Get(declared); !ok {
+		return nil, &UnknownAdapterError{Role: RoleTrust, Declared: declared, Known: reg.Names()}
 	}
-	return Seam{Role: role, Name: declared, Backend: backend}, nil
-}
-
-// declaredRole returns the declared default adapter name and the backend
-// for a declared-only role.
-func declaredRole(role Role) (name, backend string) {
-	switch role {
-	case RoleTrust:
-		return DefaultTrustAdapter, "jai_istari"
-	default:
-		return "", ""
+	adapter, err := reg.Resolve(declared)
+	if err != nil {
+		return nil, err
 	}
+	return adapter, nil
 }

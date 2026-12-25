@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/memory"
+	"github.com/Javi3Code/jai_pip/internal/trust"
 )
 
 // fakeRhizScriptRel is the fake rhiz binary (same pattern as the fake
@@ -46,6 +48,46 @@ func fakeRhizOnPath(t *testing.T, searchDoc string) string {
 	write("search.exit", "0")
 	write("context.out", searchDoc)
 	write("context.exit", "0")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+// fakeIstariScriptRel is the fake istari CLI stub (same pattern as the
+// fake rhiz binary): it emits the documented sbom/verify artifacts and exit
+// codes from $FAKE_ISTARI_DIR and never touches the real istari repo, real
+// python3, the network or any machine state.
+const fakeIstariScriptRel = "testdata/fake_istari.sh"
+
+// fakeIstariOnPath prepares the fake istari CLI stub as a fake `python3` on
+// PATH (the transport resolves "python3" from PATH at call time) and
+// declares PIP_ISTARI_ROOT, so the declared default trust adapter finds the
+// fake backend. It returns the response directory.
+func fakeIstariOnPath(t *testing.T, sbomDoc string, sbomExit int, verifyDoc string, verifyExit int) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("FAKE_ISTARI_DIR", dir)
+	src, err := filepath.Abs(fakeIstariScriptRel)
+	if err != nil {
+		t.Fatalf("resolve fake istari script: %v", err)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read fake istari script: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "python3"), data, 0o755); err != nil {
+		t.Fatalf("write fake python3: %v", err)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	write("sbom.out", sbomDoc)
+	write("sbom.exit", fmt.Sprintf("%d", sbomExit))
+	write("verify.out", verifyDoc)
+	write("verify.exit", fmt.Sprintf("%d", verifyExit))
+	t.Setenv("PIP_ISTARI_ROOT", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return dir
 }
@@ -179,7 +221,8 @@ func TestDeclaredAdapterSetPrecedence(t *testing.T) {
 // the loop's interface — swapping the declared name swaps the
 // agent.Provider, with no change to the loop, which keeps speaking only its
 // interfaces. The memory role resolves to its declared adapter (the real
-// Rhizoma transport); the trust role resolves to its declared seam.
+// Rhizoma transport); the trust role resolves to its declared adapter (the
+// real jai_istari transport).
 func TestResolveSetDeclaresReplaceableInference(t *testing.T) {
 	reg := Default()
 	resolved, err := reg.ResolveSet(AdapterSet{
@@ -202,11 +245,9 @@ func TestResolveSetDeclaresReplaceableInference(t *testing.T) {
 	if mem == nil || mem.Name() != DefaultMemoryAdapter {
 		t.Errorf("ResolveSet memory adapter = %v, want the rhizoma memory adapter", resolved.Memory)
 	}
-	if resolved.Trust.Name != DefaultTrustAdapter || resolved.Trust.Role != RoleTrust {
-		t.Errorf("ResolveSet trust seam = %+v, want the jai_istari trust seam", resolved.Trust)
-	}
-	if resolved.Trust.Backend != "jai_istari" {
-		t.Errorf("ResolveSet trust backend = %q, want %q", resolved.Trust.Backend, "jai_istari")
+	var tr trust.Adapter = resolved.Trust
+	if tr == nil || tr.Name() != DefaultTrustAdapter {
+		t.Errorf("ResolveSet trust adapter = %v, want the jai_istari trust adapter", resolved.Trust)
 	}
 }
 
@@ -294,45 +335,77 @@ func TestResolveSetDeclaredNonDefaultBackendResolves(t *testing.T) {
 	}
 }
 
-// TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend pins the honest
-// seam failure: a declared adapter whose backend is unavailable fails
+// TestResolvedTrustIsTheRealTransport pins the seam replacement at the
+// resolution seam: the trust role's honest seam UnavailableBackendError is
+// replaced by the real transport for the default backend — the resolved
+// trust adapter is the jai_istari CLI transport, and with the istari CLI
+// unavailable its call fails honestly naming the backend and the missing
+// binary (the exit-2 contract), returning no answer — never a fake success,
+// never a partial or invented answer.
+func TestResolvedTrustIsTheRealTransport(t *testing.T) {
+	const sbomDoc = `{"schema":"istari.saruman.sbom/v1","tool":"saruman","file_count":1,"files":[{"path":"a.txt","size":2,"sha256":"2bd806c97f0e00af1a1fc5371d28688862b6c6f1bfda515336fb9cd8d0d84b08"}]}`
+	t.Run("with the istari CLI available the transport runs", func(t *testing.T) {
+		dir := fakeIstariOnPath(t, sbomDoc, 0, `{"status":"ok"}`, 0)
+		resolved, err := Default().ResolveSet(DefaultAdapterSet())
+		if err != nil {
+			t.Fatalf("ResolveSet: %v", err)
+		}
+		manifest := filepath.Join(t.TempDir(), "manifest.json")
+		doc, err := resolved.Trust.Record(t.Context(), dir, manifest)
+		if err != nil {
+			t.Fatalf("resolved trust Record: %v", err)
+		}
+		if doc != sbomDoc {
+			t.Errorf("resolved trust Record document = %q, want the backend's manifest artifact", doc)
+		}
+		if _, err := resolved.Trust.Verify(t.Context(), dir, manifest); err != nil {
+			t.Fatalf("resolved trust Verify: %v", err)
+		}
+	})
+	t.Run("with the istari CLI unavailable the call fails honestly", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir()) // hermetic: no python3 anywhere
+		t.Setenv("PIP_ISTARI_ROOT", t.TempDir())
+		resolved, err := Default().ResolveSet(DefaultAdapterSet())
+		if err != nil {
+			t.Fatalf("ResolveSet: %v", err)
+		}
+		got, err := resolved.Trust.Record(t.Context(), "repo", filepath.Join(t.TempDir(), "manifest.json"))
+		if err == nil {
+			t.Fatal("resolved trust Record with no python3: expected error, got nil (a fake success)")
+		}
+		if got != "" {
+			t.Errorf("resolved trust Record returned an invented answer: %q", got)
+		}
+		for _, want := range []string{"jai_istari", "python3"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error does not name %q:\n%s", want, err)
+			}
+		}
+	})
+}
+
+// TestSeamUseFailsHonestly pins the honest seam failure of the Seam type
+// itself: a declared adapter seam whose backend is unavailable fails
 // naming the adapter and the missing backend — never a silent fallback to
-// another adapter, never a fake success. The memory role's seam failure
-// was replaced by the real transport (see
-// TestResolvedMemoryIsTheRealTransport); the trust seam is still declared
-// only, so its Use fails honestly.
-func TestDeclaredSeamsFailHonestlyNamingAdapterAndBackend(t *testing.T) {
-	resolved, err := Default().ResolveSet(DefaultAdapterSet())
-	if err != nil {
-		t.Fatalf("ResolveSet: %v", err)
+// another adapter, never a fake success. The memory and trust roles' seam
+// failures were replaced by their real transports (see
+// TestResolvedMemoryIsTheRealTransport and
+// TestResolvedTrustIsTheRealTransport); the Seam type stays the honest
+// shape for any future declared-only role.
+func TestSeamUseFailsHonestly(t *testing.T) {
+	seam := Seam{Role: RoleTrust, Name: DefaultTrustAdapter, Backend: "jai_istari"}
+	err := seam.Use()
+	if err == nil {
+		t.Fatal("seam Use: expected an honest failure, got nil (a fake success)")
 	}
-	cases := []struct {
-		name string
-		seam Seam
-		want []string
-	}{
-		{
-			name: "trust seam over jai_istari",
-			seam: resolved.Trust,
-			want: []string{"trust", "jai_istari", "unavailable"},
-		},
+	var unavail *UnavailableBackendError
+	if !errors.As(err, &unavail) {
+		t.Errorf("seam Use error is not an *UnavailableBackendError: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tc.seam.Use()
-			if err == nil {
-				t.Fatal("seam Use: expected an honest failure, got nil (a fake success)")
-			}
-			var unavail *UnavailableBackendError
-			if !errors.As(err, &unavail) {
-				t.Errorf("seam Use error is not an *UnavailableBackendError: %v", err)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("seam Use error does not contain %q:\n%s", want, err)
-				}
-			}
-		})
+	for _, want := range []string{"trust", "jai_istari", "unavailable"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("seam Use error does not contain %q:\n%s", want, err)
+		}
 	}
 }
 
