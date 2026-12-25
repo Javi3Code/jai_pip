@@ -8,10 +8,15 @@
 // The two environment declarations the CLI honors apply here too: env
 // PIP_EXEC_SANDBOX=1 selects the jai_sandbox MCP boundary as the gated
 // wiring's inner executor (the guard verdict still precedes every command;
-// any sandbox failure fails closed, never a local-shell fallback), and env
+// any sandbox failure fails closed, never a local-shell fallback), env
 // PIP_EVENT_LOG=<file> / PIP_EVENTS=1 emit the structured session event
 // stream — silent by default, and a broken sink is counted and ignored:
-// emission never fails a run.
+// emission never fails a run — and env PIP_SESSION_DIR=<dir> writes the
+// durable session state record (the S3 store) under the run's session id,
+// the client's cancel handle, so `pip resume <session>` can continue a
+// serve run. The persistence integration is additive: the frozen response
+// shapes stay exact, default off writes no state, and a broken state sink
+// is counted and ignored — persistence never fails a run.
 //
 // The API contract (frozen — do not diverge):
 //
@@ -108,6 +113,7 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
 // Named cancellation outcomes of the run registry and the /api/cancel
@@ -625,12 +631,12 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// cancel handle for POST /api/cancel), a fresh one otherwise. The run
 	// registers under it so /api/cancel can cancel it; a second concurrent
 	// run declaring a busy session is refused honestly before the loop runs.
-	session := req.Session
-	if session == "" {
-		session = events.NewSessionID()
+	sessionID := req.Session
+	if sessionID == "" {
+		sessionID = events.NewSessionID()
 	}
 	runCtx, cancelRun := context.WithCancel(r.Context())
-	if err := s.runs.register(session, cancelRun); err != nil {
+	if err := s.runs.register(sessionID, cancelRun); err != nil {
 		cancelRun()
 		writeJSON(w, http.StatusBadRequest, promptResponse{
 			Error:    err.Error(),
@@ -639,11 +645,19 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() {
-		s.runs.finish(session)
+		s.runs.finish(sessionID)
 		cancelRun()
 	}()
 
-	rep, err := s.runLoop(runCtx, req.Prompt)
+	// The durable session state store (S3): opt-in by env PIP_SESSION_DIR.
+	// The run's session id — the client's cancel handle — ties the state
+	// record to the cancel flow, so `pip resume <session>` continues a
+	// serve run. Default off is a no-op; a broken sink is counted and
+	// ignored — persistence never fails a run and the frozen response
+	// shapes stay exact.
+	st := session.FromEnv()
+
+	rep, err := s.runLoop(runCtx, req.Prompt, sessionID, st)
 	if err != nil {
 		// Loop failure: serve the mini loop's honest error — it names the
 		// failing component (faust, the guard, the transport, the repo) —
@@ -731,14 +745,17 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 // MCP boundary when declared on, the local shell executor by default — the
 // guard verdict precedes both. The session event stream is built from the
 // environment declarations (events.FromEnv): silent by default, a file sink
-// with PIP_EVENT_LOG=<file>, a stderr sink with PIP_EVENTS=1. Each run is
-// one session; emission is behavior-neutral — a broken sink is counted and
-// ignored, never a run failure.
-func (s *Server) runLoop(ctx context.Context, prompt string) (agent.Report, error) {
+// with PIP_EVENT_LOG=<file>, a stderr sink with PIP_EVENTS=1. The durable
+// session state store (session.FromEnv) is opt-in by env PIP_SESSION_DIR:
+// the record is written under the run's session id (the cancel handle) at
+// step boundaries. Each run is one session; emission and persistence are
+// behavior-neutral — a broken sink is counted and ignored, never a run
+// failure.
+func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *session.Store) (agent.Report, error) {
 	em := events.FromEnv()
 	switch s.opts.Resolver {
 	case "stub":
-		return agent.RunEvents(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em)
+		return agent.RunEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID)
 	default: // "faust": production wiring
 		client := &faust.Client{Bin: s.opts.FaustBin}
 		guarded := agent.GatedExecutor{
@@ -746,6 +763,6 @@ func (s *Server) runLoop(ctx context.Context, prompt string) (agent.Report, erro
 			Inner:  agent.GatedInnerExecutor(s.opts.Repo),
 			Events: em,
 		}
-		return agent.RunGatedEvents(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em)
+		return agent.RunGatedEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em, st, sessionID)
 	}
 }

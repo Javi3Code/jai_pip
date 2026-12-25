@@ -1,0 +1,199 @@
+package agent
+
+// Resume wiring (S4): rehydrate a persisted session record and continue it.
+// Steps at or below the record's last completed index are skipped — their
+// observations are preserved, never re-run — and the remaining steps re-run
+// through the same act seam as a fresh run.
+//
+// The faust invariant holds on resume: every re-executed command line
+// passes the guard gate again (the GatedExecutor path) — no guard verdict
+// is ever cached or skipped. A resumed step never reports an old result as
+// new: re-executed steps carry the observation of their new run, and the
+// report is marked with the resumed session id (Report.Resumed) so the
+// preserved observations are never mistaken for fresh ones.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Javi3Code/jai_pip/internal/events"
+	"github.com/Javi3Code/jai_pip/internal/session"
+)
+
+// resumeLoop is the resumed mini loop shared by Resume and ResumeGated:
+// rehydrate the record, resolve the contract, skip the completed steps, act
+// through the seam, persist at step boundaries. Completed steps are
+// preserved on failure exactly as in runLoop — completed progress is never
+// discarded — and the record is updated at every step boundary, so a second
+// interruption leaves a resumable record.
+func resumeLoop(ctx context.Context, rec session.Record, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store) (Report, error) {
+	loopStart := time.Now()
+	em.Emit(events.SessionStarted, map[string]any{
+		"repo":     rec.Repo,
+		"provider": rec.Provider,
+		"resumed":  true,
+		"session":  rec.SessionID,
+	})
+	resolveStart := time.Now()
+	contract, err := r.Resolve(ctx, rec.Repo)
+	if err != nil {
+		err = namedCancellation(ctx, err)
+		em.Emit(events.ContextResolved, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(resolveStart),
+			"error":       err.Error(),
+		})
+		em.Emit(events.SessionCompleted, map[string]any{
+			"outcome":     "error",
+			"duration_ms": durationMS(loopStart),
+			"error":       err.Error(),
+		})
+		return Report{}, fmt.Errorf("resolve contract: %w", err)
+	}
+	em.Emit(events.ContextResolved, map[string]any{
+		"outcome":     "ok",
+		"duration_ms": durationMS(resolveStart),
+		"name":        contract.Name,
+	})
+	// The loop has no memory retrieval seam: MEMORY_RETRIEVED reports that
+	// honestly instead of inventing a retrieval that never ran.
+	em.Emit(events.MemoryRetrieved, map[string]any{
+		"outcome":   "skipped",
+		"retrieved": 0,
+	})
+	// The plan is rehydrated from the record, not re-planned: a resumed run
+	// continues the plan the session declared. A record whose indices do not
+	// line up with its plan fails honestly — never a silently wrong resume.
+	plan := rec.Plan
+	if rec.LastCompleted >= len(plan) || rec.LastCompleted < -1 {
+		return Report{}, fmt.Errorf("resume session %q: record inconsistent: last_completed %d out of range for a plan of %d step(s)", rec.SessionID, rec.LastCompleted, len(plan))
+	}
+	if len(rec.Results) < rec.LastCompleted+1 {
+		return Report{}, fmt.Errorf("resume session %q: record inconsistent: %d result(s) for %d completed step(s)", rec.SessionID, len(rec.Results), rec.LastCompleted+1)
+	}
+	em.Emit(events.PlanCreated, map[string]any{
+		"outcome":     "ok",
+		"duration_ms": 0,
+		"steps":       len(plan),
+		"resumed":     true,
+	})
+	rep := Report{
+		Provider: rec.Provider,
+		Repo:     rec.Repo,
+		Prompt:   rec.Prompt,
+		Contract: contract,
+		Plan:     plan,
+		Resumed:  rec.SessionID,
+	}
+	// Preserved observations: exactly the completed steps. The failed or
+	// killed step of the previous run is not completed progress — it is
+	// re-run below, and its old result is never reported as new.
+	results := append([]string(nil), rec.Results[:rec.LastCompleted+1]...)
+	rep.Results = results
+	declaredByCmd := declaredCommandsByCmd(contract)
+	actStart := time.Now()
+	for i := rec.LastCompleted + 1; i < len(plan); i++ {
+		step := plan[i]
+		// Cancellation at a step boundary: stop before starting the next
+		// step, exactly as in runLoop — the completed steps are preserved
+		// and the run fails with the named cancellation error.
+		if ctx.Err() != nil {
+			em.Emit(events.SessionCompleted, map[string]any{
+				"outcome":     "error",
+				"steps":       len(plan),
+				"duration_ms": durationMS(loopStart),
+				"error":       ErrCancelled.Error(),
+			})
+			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), session.StatusCancelled))
+			return rep, fmt.Errorf("act %q: %w", step, ErrCancelled)
+		}
+		em.Emit(events.ToolProposed, map[string]any{
+			"index": i,
+			"step":  step,
+		})
+		stepStart := time.Now()
+		out, err := act(ctx, step, declaredByCmd[step])
+		if err != nil {
+			// A cancelled run kills the current step through ctx: surface the
+			// named cancellation error instead of the generic context error.
+			err = namedCancellation(ctx, err)
+			em.Emit(events.ToolExecuted, map[string]any{
+				"index":       i,
+				"step":        step,
+				"outcome":     "error",
+				"duration_ms": durationMS(stepStart),
+				"error":       err.Error(),
+			})
+			em.Emit(events.ResultVerified, map[string]any{
+				"outcome":     "error",
+				"verified":    i,
+				"total":       len(plan),
+				"duration_ms": durationMS(actStart),
+			})
+			em.Emit(events.SessionCompleted, map[string]any{
+				"outcome":     "error",
+				"steps":       len(plan),
+				"duration_ms": durationMS(loopStart),
+				"error":       err.Error(),
+			})
+			// Preserve the completed steps; the record keeps the completed
+			// steps only (the failed step is re-run on the next resume).
+			status := session.StatusFailed
+			if errors.Is(err, ErrCancelled) {
+				status = session.StatusCancelled
+			}
+			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), status))
+			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
+			return rep, fmt.Errorf("act %q: %w", step, err)
+		}
+		em.Emit(events.ToolExecuted, map[string]any{
+			"index":       i,
+			"step":        step,
+			"outcome":     "ok",
+			"duration_ms": durationMS(stepStart),
+		})
+		results = append(results, fmt.Sprintf("%s => %s", step, out))
+		rep.Results = results
+		persistState(st, stateRecord(rec.SessionID, rep, i, append([]string(nil), results...), session.StatusRunning))
+	}
+	em.Emit(events.ResultVerified, map[string]any{
+		"outcome":     "ok",
+		"verified":    len(plan),
+		"total":       len(plan),
+		"duration_ms": durationMS(actStart),
+	})
+	em.Emit(events.SessionCompleted, map[string]any{
+		"outcome":     "ok",
+		"steps":       len(plan),
+		"duration_ms": durationMS(loopStart),
+	})
+	persistState(st, stateRecord(rec.SessionID, rep, len(plan)-1, append([]string(nil), results...), session.StatusCompleted))
+	return rep, nil
+}
+
+// Resume continues a persisted session (S4) through the provider's Act
+// seam: the plan and results are rehydrated from rec, steps at or below
+// rec.LastCompleted are skipped (their observations preserved, never
+// re-run), and the remaining steps re-run through p.Act with the record's
+// prompt. st carries the state store the record was written to (nil keeps
+// the resumed run unpersisted); the resumed run persists at step boundaries
+// under the same session id, so a second interruption leaves a resumable
+// record.
+func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResolver, em *events.Emitter, st *session.Store) (Report, error) {
+	return resumeLoop(ctx, rec, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
+		return p.Act(ctx, rec.Prompt, step)
+	}, em, st)
+}
+
+// ResumeGated continues a persisted session (S4) through the Executor seam:
+// every re-executed command line passes the guard gate again — a resumed
+// run never caches or skips a guard verdict. The provider is not consulted:
+// the plan is rehydrated from the record and the executor runs the command
+// lines. st carries the state store (nil keeps the resumed run unpersisted).
+func ResumeGated(ctx context.Context, rec session.Record, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store) (Report, error) {
+	return resumeLoop(ctx, rec, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
+		return ex.Execute(ctx, step, attrs)
+	}, em, st)
+}

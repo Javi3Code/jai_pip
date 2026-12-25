@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/events"
+	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
 // ErrCancelled is the named cancellation outcome of a run: the run was
@@ -104,6 +105,10 @@ type Report struct {
 	Contract Contract
 	Plan     []string
 	Results  []string
+	// Resumed marks the report as produced by a resumed run (S4): the
+	// durable session id the run resumed from. Empty for a fresh run, so
+	// Render stays byte-identical for every run that did not resume.
+	Resumed string
 }
 
 // Render formats the report as stable, deterministic text.
@@ -121,6 +126,9 @@ func (r Report) Render() string {
 	b.WriteString("actions:\n")
 	for i, res := range r.Results {
 		fmt.Fprintf(&b, "  %d. %s\n", i+1, res)
+	}
+	if r.Resumed != "" {
+		fmt.Fprintf(&b, "resumed: %s\n", r.Resumed)
 	}
 	b.WriteString("status: ok\n")
 	return b.String()
@@ -147,7 +155,16 @@ func durationMS(start time.Time) int64 { return time.Since(start).Milliseconds()
 // vocabulary at the named points. Emission is behavior-neutral — a nil
 // emitter is silent, and a broken sink is counted and ignored; no event
 // failure changes a loop decision or fails a run.
-func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter) (Report, error) {
+//
+// st carries the durable session state store (S3): when declared, the loop
+// writes the session record at step boundaries (after each completed step)
+// so a cancelled or crashed run leaves a resumable record. Persistence is
+// behavior-neutral like the event stream — a nil store is a no-op (the
+// default off keeps behavior byte-identical) and a broken sink is counted
+// inside the store and ignored; it never fails a run. sessionID is the id
+// the record is written under (empty with an enabled store declares a fresh
+// one).
+func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, sessionID string) (Report, error) {
 	loopStart := time.Now()
 	em.Emit(events.SessionStarted, map[string]any{
 		"repo":     filepath.Clean(repo),
@@ -208,23 +225,16 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		Contract: contract,
 		Plan:     plan,
 	}
-	// declaredByCmd maps each declared command line to its declared
-	// attributes so the loop honors cwd/env/timeout_s per step
-	// Deterministic: names are
-	// visited in sorted order, so the first declaration of a command
-	// line wins.
-	declaredByCmd := make(map[string]DeclaredCommand, len(contract.Commands))
-	cmdNames := make([]string, 0, len(contract.Commands))
-	for name := range contract.Commands {
-		cmdNames = append(cmdNames, name)
+	// The durable session state record (S3): written before the first step
+	// and after every completed step, so a cancelled or crashed run leaves
+	// a resumable record. A resolve/plan failure leaves no record: there is
+	// no plan to resume. Default off (nil store) is a no-op — behavior
+	// byte-identical.
+	if st != nil && sessionID == "" {
+		sessionID = events.NewSessionID()
 	}
-	sort.Strings(cmdNames)
-	for _, name := range cmdNames {
-		dc := contract.Commands[name]
-		if _, dup := declaredByCmd[dc.Cmd]; !dup {
-			declaredByCmd[dc.Cmd] = dc
-		}
-	}
+	persistState(st, stateRecord(sessionID, rep, -1, nil, session.StatusRunning))
+	declaredByCmd := declaredCommandsByCmd(contract)
 	actStart := time.Now()
 	for i, step := range plan {
 		// Cancellation at a step boundary: stop before starting the next
@@ -238,6 +248,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 				"duration_ms": durationMS(loopStart),
 				"error":       ErrCancelled.Error(),
 			})
+			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), session.StatusCancelled))
 			return rep, fmt.Errorf("act %q: %w", step, ErrCancelled)
 		}
 		em.Emit(events.ToolProposed, map[string]any{
@@ -271,7 +282,14 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			})
 			// Preserve the completed steps: the report carries the
 			// observations of the steps that ran plus the failure —
-			// completed progress is never discarded.
+			// completed progress is never discarded. The record keeps the
+			// completed steps only (the failed step is not completed
+			// progress — a resumed run re-runs it).
+			status := session.StatusFailed
+			if errors.Is(err, ErrCancelled) {
+				status = session.StatusCancelled
+			}
+			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), status))
 			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
 			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
@@ -282,6 +300,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			"duration_ms": durationMS(stepStart),
 		})
 		rep.Results = append(rep.Results, fmt.Sprintf("%s => %s", step, out))
+		persistState(st, stateRecord(sessionID, rep, i, append([]string(nil), rep.Results...), session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{
 		"outcome":     "ok",
@@ -294,7 +313,52 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		"steps":       len(plan),
 		"duration_ms": durationMS(loopStart),
 	})
+	persistState(st, stateRecord(sessionID, rep, len(plan)-1, append([]string(nil), rep.Results...), session.StatusCompleted))
 	return rep, nil
+}
+
+// declaredCommandsByCmd maps each declared command line to its declared
+// attributes so the loop honors cwd/env/timeout_s per step. Deterministic:
+// names are visited in sorted order, so the first declaration of a command
+// line wins.
+func declaredCommandsByCmd(contract Contract) map[string]DeclaredCommand {
+	declaredByCmd := make(map[string]DeclaredCommand, len(contract.Commands))
+	cmdNames := make([]string, 0, len(contract.Commands))
+	for name := range contract.Commands {
+		cmdNames = append(cmdNames, name)
+	}
+	sort.Strings(cmdNames)
+	for _, name := range cmdNames {
+		dc := contract.Commands[name]
+		if _, dup := declaredByCmd[dc.Cmd]; !dup {
+			declaredByCmd[dc.Cmd] = dc
+		}
+	}
+	return declaredByCmd
+}
+
+// persistState writes the session state record at a step boundary (S3).
+// Persistence is behavior-neutral like the event stream: a broken sink is
+// counted inside the store and ignored — it never fails a run and never
+// changes a loop decision. A nil store (the default off) is a no-op.
+func persistState(st *session.Store, rec session.Record) {
+	_ = st.Save(rec)
+}
+
+// stateRecord builds the session state record for the loop's current state.
+// results must carry exactly the completed steps (len == lastCompleted+1,
+// nil when lastCompleted < 0).
+func stateRecord(sessionID string, rep Report, lastCompleted int, results []string, status string) session.Record {
+	return session.Record{
+		SessionID:     sessionID,
+		Repo:          rep.Repo,
+		Prompt:        rep.Prompt,
+		Provider:      rep.Provider,
+		Plan:          rep.Plan,
+		Results:       results,
+		LastCompleted: lastCompleted,
+		Status:        status,
+	}
 }
 
 // Run executes the mini loop: resolve the contract, plan, act, report. The
@@ -310,7 +374,20 @@ func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolve
 func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, prompt, step)
-	}, em)
+	}, em, nil, "")
+}
+
+// RunEventsPersisted is RunEvents with the durable session state store
+// (S3): st carries the store (nil keeps persistence off — behavior
+// byte-identical) and sessionID the id the record is written under (empty
+// with an enabled store declares a fresh one). The record is written at
+// step boundaries so a cancelled or crashed run leaves a resumable record;
+// persistence is behavior-neutral — a broken sink is counted and ignored,
+// never fails a run.
+func RunEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, sessionID string) (Report, error) {
+	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
+		return p.Act(ctx, prompt, step)
+	}, em, st, sessionID)
 }
 
 // StubProvider is a deterministic stand-in used until the declared connector

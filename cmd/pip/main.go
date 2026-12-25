@@ -83,11 +83,24 @@
 // ErrCancelled); completed steps are preserved per the loop's existing
 // semantics, and a cancelled run never reports success.
 //
+// The durable session state store is opt-in by env PIP_SESSION_DIR=<dir>
+// (the PIP_EVENT_LOG precedent): with the declaration on, every run writes
+// a session record — session id, repo, prompt, plan steps, per-step
+// results, last completed index and status — at step boundaries, so a
+// cancelled or crashed run leaves a resumable record. `pip resume
+// <session-id>` rehydrates the record, skips the completed steps and
+// re-runs the remaining steps through the faust guard gate — a resumed run
+// never caches or skips a guard verdict and never reports an old result as
+// new. Default off keeps behavior byte-identical; a broken state sink is
+// counted and ignored and never fails a run.
+//
 // Exit codes:
 //
 //	0  ok — the loop completed and the report was printed
-//	1  usage error — missing or invalid flags, or a declared connector
-//	   or adapter that is not registered
+//	1  usage error — missing or invalid flags, a declared connector
+//	   or adapter that is not registered, or a resume reference failure
+//	   (the state store disabled, an unknown session, or a session that
+//	   already completed — nothing to resume)
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
 //	   execution), an unavailable transport (e.g. omlx-client missing for
 //	   the default jai_inference connector; a failed memory call naming
@@ -103,6 +116,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -117,6 +131,7 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/faust"
 	"github.com/Javi3Code/jai_pip/internal/provider"
 	"github.com/Javi3Code/jai_pip/internal/serve"
+	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
 func main() {
@@ -130,6 +145,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "serve" {
 		return runServe(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "resume" {
+		return runResume(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("pip", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	prompt := fs.String("prompt", "", "prompt for the loop")
@@ -140,6 +158,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "       pip resume [flags] <session-id>")
 		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
@@ -165,6 +184,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "SIGINT/SIGTERM cancel a running loop: it stops at the next step boundary (or")
 		fmt.Fprintln(stderr, "kills the current command through ctx) and exits 2 with the named cancellation")
 		fmt.Fprintln(stderr, "error — completed steps are preserved, never a silent success.")
+		fmt.Fprintln(stderr, "The durable session state store is opt-in: set PIP_SESSION_DIR=<dir> to write a")
+		fmt.Fprintln(stderr, "resumable session record (one JSON file per session, written at step boundaries).")
+		fmt.Fprintln(stderr, "`pip resume <session-id>` rehydrates it, skips the completed steps and re-runs the")
+		fmt.Fprintln(stderr, "rest through the faust guard — no guard verdict is ever cached or skipped. Default")
+		fmt.Fprintln(stderr, "off: no state is written and behavior is unchanged; a broken state sink is counted")
+		fmt.Fprintln(stderr, "and ignored — persistence never fails a run.")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
 		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
 		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
@@ -234,6 +259,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// appends it to a file and PIP_EVENTS=1 also emits it to stderr. A
 	// broken sink is counted and ignored — emission never fails a run.
 	em := events.FromEnv()
+	// The durable session state store (S3): opt-in by env PIP_SESSION_DIR,
+	// like PIP_EVENT_LOG. Default off keeps behavior byte-identical; a
+	// broken sink is counted and ignored — persistence never fails a run.
+	// The session id is the handle `pip resume` takes.
+	st := session.FromEnv()
+	sessionID := ""
+	if st.Enabled() {
+		sessionID = events.NewSessionID()
+		fmt.Fprintf(stderr, "pip: session %s (state: %s)\n", sessionID, st.Dir())
+	}
 	var rep agent.Report
 	var err error
 	switch *resolver {
@@ -246,7 +281,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// when it is unavailable), and other connectors bring their own
 		// execution behavior. Kept for tests that need a faust-free contract
 		// source.
-		rep, err = agent.RunEvents(ctx, *prompt, *repo, p, agent.StubResolver{}, em)
+		rep, err = agent.RunEventsPersisted(ctx, *prompt, *repo, p, agent.StubResolver{}, em, st, sessionID)
 	case "faust":
 		// Production wiring: faust-backed contract resolver, and every
 		// command line the loop executes passes the guard gate first. The
@@ -262,7 +297,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Inner:  agent.GatedInnerExecutor(*repo),
 			Events: em,
 		}
-		rep, err = agent.RunGatedEvents(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em)
+		rep, err = agent.RunGatedEventsPersisted(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em, st, sessionID)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pip: %v\n", err)
@@ -389,6 +424,138 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)
 		return 2
 	}
+	return 0
+}
+
+// runResume runs the `pip resume` subcommand (S4): rehydrate a persisted
+// session record and continue it — steps at or below the last completed
+// index are skipped (their observations preserved, never re-run), and the
+// remaining steps re-run through the faust guard gate: every re-executed
+// command line passes the guard again, no verdict is ever cached or
+// skipped. The repo, prompt and plan come from the record; the wiring
+// (resolver, connector, faust binary) is declared like `pip -prompt`.
+//
+// Exit codes:
+//
+//	0  ok — the resumed run completed
+//	1  usage error, or an honest reference failure: the session state store
+//	   is disabled (PIP_SESSION_DIR unset), the session is unknown, or the
+//	   session already completed (nothing to resume — a named error, never
+//	   a silent success that pretends work was done)
+//	2  loop failure — the resumed run failed (contract resolution, the
+//	   guard gate, a step, or cancellation)
+func runResume(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pip resume", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
+	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
+	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: pip resume [flags] <session-id>")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Rehydrates a persisted session record (env PIP_SESSION_DIR) and continues it:")
+		fmt.Fprintln(stderr, "steps at or below the last completed index are skipped (their observations")
+		fmt.Fprintln(stderr, "preserved, never re-run), and the remaining steps re-run through the faust guard")
+		fmt.Fprintln(stderr, "gate — every re-executed command line passes the guard again; no verdict is")
+		fmt.Fprintln(stderr, "ever cached or skipped. Flags precede the session id.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Exit codes:")
+		fmt.Fprintln(stderr, "  0  ok — the resumed run completed")
+		fmt.Fprintln(stderr, "  1  usage error, or an honest reference failure: the session state store is")
+		fmt.Fprintln(stderr, "     disabled (PIP_SESSION_DIR unset), the session is unknown, or the session")
+		fmt.Fprintln(stderr, "     already completed (nothing to resume)")
+		fmt.Fprintln(stderr, "  2  loop failure — the resumed run failed (contract resolution, the guard")
+		fmt.Fprintln(stderr, "     gate, a step, or cancellation)")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "pip resume: exactly one session id is required (flags precede it)")
+		fs.Usage()
+		return 1
+	}
+	sessionID := fs.Arg(0)
+	switch *resolver {
+	case "faust", "stub":
+	default:
+		fmt.Fprintf(stderr, "pip resume: -resolver must be faust or stub, got %q\n", *resolver)
+		fs.Usage()
+		return 1
+	}
+
+	// Declare the adapter set with the same precedence as the mini loop:
+	// the -provider flag wins over env PIP_PROVIDER, which wins over the
+	// default name. An explicitly declared unknown (or empty) connector is
+	// a usage error naming it: never a silent fallback.
+	explicitProvider := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "provider" {
+			explicitProvider = true
+		}
+	})
+	set := provider.DeclaredAdapterSet(explicitProvider, *providerFlag)
+	resolved, serr := provider.Default().ResolveSet(set)
+	if serr != nil {
+		fmt.Fprintf(stderr, "pip resume: %v\n", serr)
+		fs.Usage()
+		return 1
+	}
+	p := resolved.Provider
+
+	// The durable session state store (S3): resume reads the record the run
+	// wrote — the declaration is required, and every reference failure is
+	// an honest named error (exit 1), never an invented session.
+	st := session.FromEnv()
+	if !st.Enabled() {
+		fmt.Fprintf(stderr, "pip resume: %v\n", session.ErrStoreDisabled)
+		return 1
+	}
+	rec, err := st.Load(sessionID)
+	if err != nil {
+		fmt.Fprintf(stderr, "pip resume: %v\n", err)
+		if errors.Is(err, session.ErrUnknownSession) || errors.Is(err, session.ErrInvalidSessionID) {
+			return 1
+		}
+		return 2
+	}
+	if rec.Status == session.StatusCompleted {
+		// Documented choice: resuming a completed session is a named error,
+		// not a silent no-op — there is nothing left to resume, and a
+		// silent success would pretend work was done.
+		fmt.Fprintf(stderr, "pip resume: %v %q: nothing to resume (%d of %d step(s) completed)\n",
+			session.ErrSessionCompleted, sessionID, rec.LastCompleted+1, len(rec.Plan))
+		return 1
+	}
+
+	// The run context carries the process signal handling, as in `pip
+	// -prompt`: SIGINT/SIGTERM cancel the resumed run through the exit-2
+	// failure path with the named cancellation error.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	em := events.FromEnv()
+	var rep agent.Report
+	switch *resolver {
+	case "stub":
+		rep, err = agent.Resume(ctx, rec, p, agent.StubResolver{}, em, st)
+	case "faust":
+		// Production wiring: the record's repo anchors the guard and the
+		// executor; every re-executed command line passes the guard gate
+		// again — a resumed run never caches or skips a verdict.
+		client := &faust.Client{Bin: *faustBin}
+		guarded := agent.GatedExecutor{
+			Guard:  agent.FaustGuard{Client: client, Dir: rec.Repo},
+			Inner:  agent.GatedInnerExecutor(rec.Repo),
+			Events: em,
+		}
+		rep, err = agent.ResumeGated(ctx, rec, agent.FaustResolver{Client: client}, guarded, em, st)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "pip resume: %v\n", err)
+		return 2
+	}
+	fmt.Fprint(stdout, rep.Render())
 	return 0
 }
 

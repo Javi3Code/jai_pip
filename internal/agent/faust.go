@@ -27,6 +27,7 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
 // FaustResolver is the ContractResolver backed by faust: it replaces
@@ -712,5 +713,18 @@ func RunGated(ctx context.Context, prompt, repo string, p Provider, r ContractRe
 func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em)
+	}, em, nil, "")
+}
+
+// RunGatedEventsPersisted is RunGatedEvents with the durable session state
+// store (S3): st carries the store (nil keeps persistence off — behavior
+// byte-identical) and sessionID the id the record is written under (empty
+// with an enabled store declares a fresh one). The record is written at
+// step boundaries so a cancelled or crashed run leaves a resumable record;
+// persistence is behavior-neutral — a broken sink is counted and ignored,
+// never fails a run.
+func RunGatedEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, sessionID string) (Report, error) {
+	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
+		return ex.Execute(ctx, step, attrs)
+	}, em, st, sessionID)
 }

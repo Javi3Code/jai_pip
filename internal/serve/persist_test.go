@@ -1,0 +1,105 @@
+package serve
+
+// Tests for the durable session state store in serve (S3): a serve run
+// persists its session record under the run's session id — the client's
+// cancel handle — when PIP_SESSION_DIR is declared, so `pip resume
+// <session>` can continue a serve run. The integration is additive: the
+// frozen /api/prompt response shapes stay exact, default off writes no
+// state, and a broken sink is counted and ignored — persistence never fails
+// a run. Hermetic: the stub wiring, fresh t.TempDir() state — no processes,
+// no machine state.
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Javi3Code/jai_pip/internal/session"
+)
+
+// TestServePersistsSessionStateUnderCancelHandle pins the additive
+// integration: with PIP_SESSION_DIR declared, a /api/prompt run writes its
+// session record under the run's session id (the cancel handle), completed
+// with every step preserved — and the frozen success shape stays exact
+// (only the ok/response/exitCode keys).
+func TestServePersistsSessionStateUnderCancelHandle(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("PIP_SESSION_DIR", stateDir)
+	h := newTestHandler(t, t.TempDir())
+
+	rec := postPrompt(t, h, `{"prompt":"p","session":"sess-persist"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	// The frozen success shape stays exact: no extra keys.
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("response is not valid JSON: %v", err)
+	}
+	if len(body) != 3 {
+		t.Errorf("response keys = %v, want exactly [ok response exitCode] (frozen shape)", body)
+	}
+	if body["ok"] != true || body["exitCode"] != float64(0) {
+		t.Errorf("response = %v, want ok=true exitCode=0", body)
+	}
+
+	got, err := session.NewStore(stateDir).Load("sess-persist")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Status != session.StatusCompleted || got.LastCompleted != 2 || len(got.Results) != 3 {
+		t.Errorf("record = %+v, want completed/2/3 results (StubProvider has 3 steps)", got)
+	}
+	if got.SessionID != "sess-persist" || got.Repo != fixtureRepo || got.Prompt != "p" {
+		t.Errorf("record identity wrong: %+v", got)
+	}
+	if len(got.Plan) != 3 {
+		t.Errorf("record plan = %q, want the 3 plan steps", got.Plan)
+	}
+}
+
+// TestServeDefaultOffWritesNoState pins the opt-in declaration at the serve
+// level: with PIP_SESSION_DIR unset the run behaves exactly as before — 200,
+// the frozen shape, no state written.
+func TestServeDefaultOffWritesNoState(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("PIP_SESSION_DIR", "")
+	h := newTestHandler(t, t.TempDir())
+
+	rec := postPrompt(t, h, `{"prompt":"p","session":"sess-off"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatalf("read state dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("default-off run wrote state: %v", entries)
+	}
+}
+
+// TestServeBrokenStateSinkIsNeutral pins the S3 neutrality rule at the
+// serve level: a state location that cannot be written is counted and
+// ignored — the run still answers 200 with the frozen shape; persistence
+// never fails a run.
+func TestServeBrokenStateSinkIsNeutral(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	t.Setenv("PIP_SESSION_DIR", filepath.Join(blocker, "state"))
+	h := newTestHandler(t, t.TempDir())
+
+	rec := postPrompt(t, h, `{"prompt":"p","session":"sess-broken"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 — a broken state sink never fails a run (body: %s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Errorf("response does not carry the frozen success shape:\n%s", rec.Body.String())
+	}
+}

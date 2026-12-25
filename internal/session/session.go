@@ -1,0 +1,224 @@
+// Package session is PIP's durable session state store (S3/S4): one JSON
+// record per session — session id, repo, prompt, provider, plan steps,
+// per-step results, last completed index and status — written to a declared
+// state location so a cancelled or crashed run leaves a resumable record.
+//
+// The store is strictly opt-in, declared by env PIP_SESSION_DIR=<dir> (the
+// PIP_EVENT_LOG precedent): one record file per session
+// (<dir>/<session-id>.json), written atomically (temp file + rename) at
+// step boundaries. With the declaration off there is no store and no
+// writes — behavior is byte-identical to a PIP without this package.
+//
+// Like the event stream, the state store is behavior-neutral: a broken sink
+// (unwritable location, failing write) is counted (Failures) and ignored —
+// it never fails a run and never changes a loop decision. The store owns
+// the durable session lifecycle; the serve run registry (the cancel
+// surface) stays in-memory.
+package session
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+// The session record statuses (S3): a record is written at step boundaries
+// while the run is in flight (running), and finalized when the run answers
+// (completed, failed or cancelled).
+const (
+	StatusRunning   = "running"
+	StatusCompleted = "completed"
+	StatusFailed    = "failed"
+	StatusCancelled = "cancelled"
+)
+
+// Named outcomes of the state store: honest, named errors — never an
+// invented record, never a silent success.
+var (
+	// ErrUnknownSession names the load of a session id with no record in
+	// the state directory.
+	ErrUnknownSession = errors.New("unknown session")
+	// ErrSessionCompleted names the resume of a session whose record is
+	// already completed: there is nothing left to resume.
+	ErrSessionCompleted = errors.New("session already completed")
+	// ErrStoreDisabled names the use of a store while the declaration is
+	// off: PIP_SESSION_DIR is not set, so no state location is declared.
+	ErrStoreDisabled = errors.New("session state store disabled: set PIP_SESSION_DIR=<dir> to enable")
+	// ErrInvalidSessionID names a session id that cannot name a record
+	// file (a path separator, a traversal, an empty id): it is never
+	// written to or read from the state directory — the path-traversal
+	// guard of the store.
+	ErrInvalidSessionID = errors.New("invalid session id")
+)
+
+// Record is the durable session state record (S3): everything a resumed
+// run needs to continue a session without re-planning — the session id,
+// the repo and prompt the run was given, the provider name, the plan
+// steps, the per-step results, the last completed index (-1 when no step
+// has completed) and the run status.
+//
+// Invariant maintained by the loop: Results carries exactly the completed
+// steps — len(Results) == LastCompleted+1 (empty when LastCompleted < 0).
+// The failed or killed step of a previous run is not completed progress:
+// it is re-run on resume, and its old result is never reported as new.
+type Record struct {
+	SessionID     string   `json:"session_id"`
+	Repo          string   `json:"repo"`
+	Prompt        string   `json:"prompt"`
+	Provider      string   `json:"provider"`
+	Plan          []string `json:"plan"`
+	Results       []string `json:"results"`
+	LastCompleted int      `json:"last_completed"`
+	Status        string   `json:"status"`
+}
+
+// Store writes and reads session state records in a declared directory.
+// A nil *Store is a valid disabled store: every method is safe (Save is a
+// no-op, Load fails with the named ErrStoreDisabled), so callers can always
+// hold one without nil checks at the call sites.
+type Store struct {
+	dir      string
+	mu       sync.Mutex
+	failures int64
+}
+
+// NewStore returns a store writing records to dir.
+func NewStore(dir string) *Store { return &Store{dir: dir} }
+
+// FromEnv builds the store from the environment declaration (S3): a store
+// when PIP_SESSION_DIR names a location, nil otherwise (opt-in, silent by
+// default — the PIP_EVENT_LOG precedent). The directory is not created
+// here; the first Save creates it, and an unwritable location is a broken
+// sink: counted and ignored, never fatal.
+func FromEnv() *Store {
+	dir := os.Getenv("PIP_SESSION_DIR")
+	if dir == "" {
+		return nil
+	}
+	return NewStore(dir)
+}
+
+// Enabled reports whether the store is declared and active. A nil *Store is
+// disabled.
+func (s *Store) Enabled() bool { return s != nil && s.dir != "" }
+
+// Dir returns the declared state directory ("" when disabled).
+func (s *Store) Dir() string {
+	if s == nil {
+		return ""
+	}
+	return s.dir
+}
+
+// validSessionID reports whether id can name a record file inside the state
+// directory: non-empty, a single path component, and not "." or "..". The
+// guard keeps a client-supplied session id (the serve cancel handle) from
+// escaping the state directory.
+func validSessionID(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	if strings.ContainsRune(id, '/') || strings.ContainsRune(id, filepath.Separator) {
+		return false
+	}
+	return filepath.Base(id) == id
+}
+
+// path returns the record file path for session.
+func (s *Store) path(session string) string {
+	return filepath.Join(s.dir, session+".json")
+}
+
+// Save writes the record atomically: a temp file in the state directory is
+// written and renamed over the record file, so a reader never observes a
+// half-written record and a crash leaves either the previous or the new
+// record. A disabled store is a no-op (nil error). A broken sink — an
+// invalid id, an unwritable location, a failing write — is counted
+// (Failures) and returned to the caller, which ignores it (S3: a broken
+// state sink never fails a run).
+func (s *Store) Save(rec Record) error {
+	if !s.Enabled() {
+		return nil
+	}
+	if !validSessionID(rec.SessionID) {
+		s.mu.Lock()
+		s.failures++
+		s.mu.Unlock()
+		return fmt.Errorf("save: %w %q", ErrInvalidSessionID, rec.SessionID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		s.failures++
+		return fmt.Errorf("save: mkdir %s: %w", s.dir, err)
+	}
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		s.failures++
+		return fmt.Errorf("save: marshal record %q: %w", rec.SessionID, err)
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(s.dir, ".pip-session-*.tmp")
+	if err != nil {
+		s.failures++
+		return fmt.Errorf("save: create temp in %s: %w", s.dir, err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		s.failures++
+		return fmt.Errorf("save: write temp %s: %w", tmpName, err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		s.failures++
+		return fmt.Errorf("save: close temp %s: %w", tmpName, err)
+	}
+	if err := os.Rename(tmpName, s.path(rec.SessionID)); err != nil {
+		os.Remove(tmpName)
+		s.failures++
+		return fmt.Errorf("save: rename into %s: %w", s.dir, err)
+	}
+	return nil
+}
+
+// Load reads the record for session from the state directory. A disabled
+// store fails with the named ErrStoreDisabled; an invalid session id with
+// the named ErrInvalidSessionID; an unknown session with the named
+// ErrUnknownSession — honest named failures, never an invented record.
+func (s *Store) Load(session string) (Record, error) {
+	if !s.Enabled() {
+		return Record{}, ErrStoreDisabled
+	}
+	if !validSessionID(session) {
+		return Record{}, fmt.Errorf("load: %w %q", ErrInvalidSessionID, session)
+	}
+	data, err := os.ReadFile(s.path(session))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Record{}, fmt.Errorf("load: %w %q", ErrUnknownSession, session)
+		}
+		return Record{}, fmt.Errorf("load: read %s: %w", s.path(session), err)
+	}
+	var rec Record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return Record{}, fmt.Errorf("load: parse record %q: %w", session, err)
+	}
+	return rec, nil
+}
+
+// Failures returns the number of sink failures counted so far (broken sinks
+// are counted and ignored — S3).
+func (s *Store) Failures() int64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failures
+}

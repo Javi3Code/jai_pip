@@ -1,0 +1,235 @@
+package session
+
+// Tests for the durable session state store (S3): the record round-trips
+// through the declared state location, the store is opt-in (default off is
+// a no-op), a broken sink is counted and ignored, and an unknown or invalid
+// session fails honestly with a named error. Hermetic: every test keeps its
+// state in a fresh t.TempDir() — no machine state.
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func testRecord() Record {
+	return Record{
+		SessionID:     "pip-test",
+		Repo:          "/repo",
+		Prompt:        "do the thing",
+		Provider:      "stub",
+		Plan:          []string{"step one", "step two", "step three"},
+		Results:       []string{"step one => done: step one"},
+		LastCompleted: 0,
+		Status:        StatusRunning,
+	}
+}
+
+// TestSaveLoadRoundTrip pins the S3 record contract: a record written to
+// the declared state location reads back field for field, and the record
+// file is the only file the store leaves in the directory (the atomic
+// write leaves no temp scratch behind).
+func TestSaveLoadRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	rec := testRecord()
+	if err := st.Save(rec); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := st.Load("pip-test")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(got, rec) {
+		t.Errorf("round-trip mismatch:\n got = %+v\nwant = %+v", got, rec)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read state dir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "pip-test.json" {
+		t.Errorf("state dir holds %v, want exactly [pip-test.json] (no temp scratch)", entries)
+	}
+}
+
+// TestSaveOverwrites pins the step-boundary update rule: a later save of
+// the same session replaces the record (the resumable record always
+// carries the latest completed index).
+func TestSaveOverwrites(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	if err := st.Save(testRecord()); err != nil {
+		t.Fatalf("Save (first): %v", err)
+	}
+	rec := testRecord()
+	rec.LastCompleted = 2
+	rec.Results = []string{"a", "b", "c"}
+	rec.Status = StatusCompleted
+	if err := st.Save(rec); err != nil {
+		t.Fatalf("Save (second): %v", err)
+	}
+	got, err := st.Load("pip-test")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.LastCompleted != 2 || got.Status != StatusCompleted || len(got.Results) != 3 {
+		t.Errorf("record not replaced by the later save: %+v", got)
+	}
+}
+
+// TestLoadUnknownSession pins the honest failure: a session id with no
+// record fails with the named ErrUnknownSession — never an invented record.
+func TestLoadUnknownSession(t *testing.T) {
+	st := NewStore(t.TempDir())
+	if _, err := st.Load("pip-nope"); !errors.Is(err, ErrUnknownSession) {
+		t.Errorf("Load(unknown) = %v, want it to wrap the named ErrUnknownSession", err)
+	}
+}
+
+// TestLoadInvalidSessionID pins the path-traversal guard: a session id that
+// cannot name a record file (a path, a traversal) fails with the named
+// ErrInvalidSessionID and never touches the filesystem outside the state
+// directory.
+func TestLoadInvalidSessionID(t *testing.T) {
+	st := NewStore(t.TempDir())
+	// A backslash is a plain filename rune on Unix (only the path separator
+	// and traversal are rejected); "a/b" is the separator case.
+	for _, id := range []string{"", ".", "..", "../../escape", "a/b", "/abs/path"} {
+		if _, err := st.Load(id); !errors.Is(err, ErrInvalidSessionID) {
+			t.Errorf("Load(%q) = %v, want it to wrap the named ErrInvalidSessionID", id, err)
+		}
+	}
+}
+
+// TestSaveInvalidSessionIDIsCountedAndIgnored pins the broken-sink rule for
+// an invalid id: the save fails (counted), never writes outside the state
+// directory, and never panics.
+func TestSaveInvalidSessionIDIsCountedAndIgnored(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	rec := testRecord()
+	rec.SessionID = "../escape"
+	if err := st.Save(rec); err == nil {
+		t.Fatal("Save(invalid id): expected error, got nil")
+	}
+	if st.Failures() == 0 {
+		t.Error("invalid-id save was not counted as a failure")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "escape.json")); err == nil {
+		t.Error("an invalid-id save wrote outside the state directory")
+	}
+}
+
+// TestFromEnvDefaultOff pins the opt-in declaration (S3): with PIP_SESSION_DIR
+// unset the store is disabled — a nil store whose Save is a no-op and whose
+// Load fails with the named ErrStoreDisabled. Default off means no state and
+// no behavior change.
+func TestFromEnvDefaultOff(t *testing.T) {
+	t.Setenv("PIP_SESSION_DIR", "")
+	st := FromEnv()
+	if st != nil {
+		t.Fatalf("FromEnv with PIP_SESSION_DIR unset = %v, want nil (default off)", st)
+	}
+	if err := st.Save(testRecord()); err != nil {
+		t.Errorf("Save on a disabled store = %v, want nil (no-op)", err)
+	}
+	if _, err := st.Load("pip-test"); !errors.Is(err, ErrStoreDisabled) {
+		t.Errorf("Load on a disabled store = %v, want it to wrap the named ErrStoreDisabled", err)
+	}
+	if st.Enabled() {
+		t.Error("a disabled store reports Enabled() = true")
+	}
+	if st.Failures() != 0 {
+		t.Errorf("Failures() = %d on a disabled store, want 0", st.Failures())
+	}
+}
+
+// TestFromEnvDeclared pins the declaration: PIP_SESSION_DIR=<dir> enables a
+// store writing records into that directory.
+func TestFromEnvDeclared(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PIP_SESSION_DIR", dir)
+	st := FromEnv()
+	if st == nil || !st.Enabled() {
+		t.Fatalf("FromEnv with PIP_SESSION_DIR set = %v, want an enabled store", st)
+	}
+	if st.Dir() != dir {
+		t.Errorf("Dir() = %q, want %q", st.Dir(), dir)
+	}
+	if err := st.Save(testRecord()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pip-test.json")); err != nil {
+		t.Errorf("record file not written to the declared directory: %v", err)
+	}
+}
+
+// TestBrokenSinkIsCountedAndIgnored pins the S3 neutrality rule at the
+// store level: a state location that cannot be written (a path held by a
+// regular file) makes every save fail — counted in Failures() and returned
+// to the caller, which ignores it — and never panics or writes anywhere
+// else.
+func TestBrokenSinkIsCountedAndIgnored(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	st := NewStore(filepath.Join(blocker, "state"))
+	rec := testRecord()
+	for i := range 3 {
+		if err := st.Save(rec); err == nil {
+			t.Fatalf("Save %d on a broken sink: expected error, got nil", i)
+		}
+	}
+	if st.Failures() != 3 {
+		t.Errorf("Failures() = %d, want 3 (every broken save counted)", st.Failures())
+	}
+}
+
+// TestSaveCreatesTheStateDir pins the declaration ergonomics: the first
+// save creates the declared directory (a fresh PIP_SESSION_DIR works
+// without a manual mkdir).
+func TestSaveCreatesTheStateDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "fresh", "state")
+	st := NewStore(dir)
+	if err := st.Save(testRecord()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pip-test.json")); err != nil {
+		t.Errorf("record not written under the created directory: %v", err)
+	}
+}
+
+// TestRecordJSONShape pins the on-disk shape: one JSON object with the S3
+// fields, readable by hand (the record is a declared artifact, not an
+// opaque blob).
+func TestRecordJSONShape(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	if err := st.Save(testRecord()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "pip-test.json"))
+	if err != nil {
+		t.Fatalf("read record: %v", err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		`"session_id": "pip-test"`,
+		`"repo": "/repo"`,
+		`"prompt": "do the thing"`,
+		`"provider": "stub"`,
+		`"plan"`,
+		`"results"`,
+		`"last_completed": 0`,
+		`"status": "running"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("record JSON lacks %s:\n%s", want, text)
+		}
+	}
+}
