@@ -74,21 +74,25 @@ adapter set:
 | --- | --- | --- | --- |
 | inference | `jai_inference` | jai-inference's `omlx-client` CLI | `-provider` / env `PIP_PROVIDER` |
 | memory | `rhizoma` | Rhizoma's public `rhiz` CLI (`v0.8.0`, pinned in `internal/version`) | env `PIP_MEMORY_ADAPTER` |
-| trust / provenance | `jai_istari` | jai_istari's trust gate | env `PIP_TRUST_ADAPTER` |
+| trust / provenance | `jai_istari` | jai_istari's public CLI (`python3 -m istari.saruman sbom` / `verify`) | env `PIP_TRUST_ADAPTER` |
 
 Every adapter is replaceable by declaration alone — a declared name, never
 a code change in the agent loop, which keeps speaking only its interfaces.
 A declaration naming an unknown adapter fails naming that name (exit 1, a
-usage error). The memory role carries the real transport: the declared adapter `rhizoma` consumes Rhizoma only through its
+usage error). The memory role carries a real transport: the declared adapter `rhizoma` consumes Rhizoma only through its
 public `rhiz` CLI (`rhiz search` / `rhiz context`), never its Python
 modules; a failed memory call fails honestly naming the backend and the
 missing binary — never a silent fallback to another adapter, never a partial
 or invented answer — and follows the existing exit-2 contract when it
 surfaces through a run. A different memory backend plugs in by declaration
 alone (`PIP_MEMORY_ADAPTER` over a registered adapter), with no change to
-the agent loop. The trust seam stays declared-only until its transport
-lands: a declared trust seam fails honestly naming the adapter and the
-missing backend — never a silent fallback to another adapter, never a fake
+the agent loop. The trust role carries the real transport: the declared
+adapter `jai_istari` consumes jai_istari only through its public CLI
+(`python3 -m istari.saruman sbom` / `verify`, PYTHONPATH from
+`PIP_ISTARI_ROOT`), never its Python modules; fail-closed — a verify
+mismatch (exit 5) is a trust failure, never a pass, and a missing
+`PIP_ISTARI_ROOT`, a missing `python3` or a malformed artifact fails
+honestly naming the backend — never a silent fallback, never a fake
 success. The inference adapter keeps its existing behavior: an unavailable
 `omlx-client` fails the run with exit 2.
 
@@ -126,8 +130,8 @@ The core is implemented on `main` (commits through the hardening units):
   `jai_istari` (see [Declared adapter set](#declared-adapter-set)); every
   adapter is replaceable by declaration alone with no change to the agent
   loop, an unknown declared adapter name fails naming that name, and the
-  declared trust seam fails honestly naming the adapter and the missing
-  backend until its transport lands (the memory transport is wired).
+  memory and trust transports are wired (the trust transport over
+  jai_istari's public CLI, commit `6bed72a`).
 - **Memory adapter**: memory access through the declared memory adapter — Rhizoma as the
   default backend, consumed only through its public `rhiz` CLI (`rhiz
   search` / `rhiz context`), never its Python modules; a missing `rhiz`
@@ -141,8 +145,9 @@ provider-agnostic mini loop and `pip` CLI, the declared provider
 connector, the faust harness and guard gate, the config flow, deployable
 isolated packaging, the web mascot surfaces (3D mascot, the eye → mouth
 prompt shell, STT gadget, TTS mode), the declared adapter set (inference,
-memory, trust), and the memory adapter over Rhizoma's public `rhiz` CLI.
-The advisory follow-ups from the core review are closed. Nothing is
+memory, trust), the memory adapter over Rhizoma's public `rhiz` CLI, and
+the trust adapter over jai_istari's public CLI (`python3 -m
+istari.saruman`). The advisory follow-ups from the core review are closed. Nothing is
 published or installed; delivery remains the user's decision.
 
 ### Build and run
