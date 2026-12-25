@@ -5,6 +5,14 @@
 // as `pip -prompt`: the declared connector plus the faust resolver with the
 // guard gate (or the deterministic stub wiring for tests).
 //
+// The two environment declarations the CLI honors apply here too: env
+// PIP_EXEC_SANDBOX=1 selects the jai_sandbox MCP boundary as the gated
+// wiring's inner executor (the guard verdict still precedes every command;
+// any sandbox failure fails closed, never a local-shell fallback), and env
+// PIP_EVENT_LOG=<file> / PIP_EVENTS=1 emit the structured session event
+// stream — silent by default, and a broken sink is counted and ignored:
+// emission never fails a run.
+//
 // The API contract (frozen — do not diverge):
 //
 //	POST /api/prompt, Content-Type application/json, body {"prompt": "<text>"}
@@ -73,6 +81,7 @@ import (
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
+	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
 )
 
@@ -516,16 +525,27 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 // the faust wiring resolves the contract through jai_faust and gates every
 // command line through the guard gate, the stub wiring keeps the
 // deterministic stub resolver for tests.
+//
+// The inner executor of the gated wiring is selected by the
+// isolated-execution declaration (env PIP_EXEC_SANDBOX=1): the jai_sandbox
+// MCP boundary when declared on, the local shell executor by default — the
+// guard verdict precedes both. The session event stream is built from the
+// environment declarations (events.FromEnv): silent by default, a file sink
+// with PIP_EVENT_LOG=<file>, a stderr sink with PIP_EVENTS=1. Each run is
+// one session; emission is behavior-neutral — a broken sink is counted and
+// ignored, never a run failure.
 func (s *Server) runLoop(ctx context.Context, prompt string) (agent.Report, error) {
+	em := events.FromEnv()
 	switch s.opts.Resolver {
 	case "stub":
-		return agent.Run(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{})
+		return agent.RunEvents(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em)
 	default: // "faust": production wiring
 		client := &faust.Client{Bin: s.opts.FaustBin}
 		guarded := agent.GatedExecutor{
-			Guard: agent.FaustGuard{Client: client, Dir: s.opts.Repo},
-			Inner: agent.ShellExecutor{Dir: s.opts.Repo},
+			Guard:  agent.FaustGuard{Client: client, Dir: s.opts.Repo},
+			Inner:  agent.GatedInnerExecutor(s.opts.Repo),
+			Events: em,
 		}
-		return agent.RunGated(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded)
+		return agent.RunGatedEvents(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em)
 	}
 }
