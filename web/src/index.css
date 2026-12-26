@@ -13,6 +13,14 @@ body {
   background: #0a0f1a; /* deep navy stage, matches PALETTE.backgroundNavy */
 }
 
+/* Desktop-pet mode: the Electron shell's preload sets `data-desktop-pet` on
+ * <html>. The window is transparent and only the mascot floats, so the page
+ * background must not paint (S2). In a plain browser the attribute is absent
+ * and the deep-navy stage above still renders. */
+html[data-desktop-pet] body {
+  background: transparent;
+}
+
 .stage {
   position: fixed;
   inset: 0;

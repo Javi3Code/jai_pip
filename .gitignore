@@ -39,3 +39,9 @@ __pycache__/
 # reachable from the repo. This negation re-includes it despite /docs/*.
 !/docs/versions-policy.md
 web/node_modules/
+
+# Desktop-pet local install (S10): the Electron shell's packaged-app output
+# never enters the repo; the product source (web/electron/, web/src/, the
+# web/package.json wiring) stays tracked. The vite/electron build output is
+# already covered by the `dist/` rule above.
+web/release/

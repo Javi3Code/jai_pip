@@ -6,10 +6,17 @@ import { PALETTE } from './contract.ts';
  * (design/pip-mascot.md, "Visual contract" — palette and material read).
  */
 export function Stage() {
+  // Desktop-pet mode: the Electron shell's preload sets `data-desktop-pet`
+  // on <html>. The window is transparent, so the opaque stage elements (the
+  // navy clear colour, the fog, the floor plane and the contact-shadow blob)
+  // are skipped and the desktop shows through — only the mascot and its UI
+  // float (S2). Lights are kept so the mascot reads the same. In a plain
+  // browser the attribute is absent and the dark stage renders as before.
+  const desktopPet = document.documentElement.hasAttribute('data-desktop-pet');
   return (
     <>
-      <color attach="background" args={[PALETTE.backgroundNavy]} />
-      <fog attach="fog" args={[PALETTE.backgroundNavy, 9, 18]} />
+      {!desktopPet && <color attach="background" args={[PALETTE.backgroundNavy]} />}
+      {!desktopPet && <fog attach="fog" args={[PALETTE.backgroundNavy, 9, 18]} />}
 
       {/* Soft fill so the dark side never goes fully black. */}
       <ambientLight intensity={0.3} />
@@ -44,17 +51,24 @@ export function Stage() {
         color={PALETTE.cyanGlow}
       />
 
-      {/* Floor: slightly lighter than the background so the shadow reads. */}
-      <mesh rotation-x={-Math.PI / 2} position-y={-1.3} receiveShadow>
-        <planeGeometry args={[40, 40]} />
-        <meshStandardMaterial color="#0d1524" roughness={0.95} metalness={0} />
-      </mesh>
+      {/* Floor: slightly lighter than the background so the shadow reads.
+          Skipped in desktop-pet mode — an opaque floor would defeat the
+          transparent window. */}
+      {!desktopPet && (
+        <mesh rotation-x={-Math.PI / 2} position-y={-1.3} receiveShadow>
+          <planeGeometry args={[40, 40]} />
+          <meshStandardMaterial color="#0d1524" roughness={0.95} metalness={0} />
+        </mesh>
+      )}
 
-      {/* Soft contact-shadow blob directly under the ball. */}
-      <mesh rotation-x={-Math.PI / 2} position-y={-1.294}>
-        <circleGeometry args={[1.15, 48]} />
-        <meshBasicMaterial color="#000000" transparent opacity={0.32} />
-      </mesh>
+      {/* Soft contact-shadow blob directly under the ball (desktop-pet mode
+          skips it too: it would read as a dark smudge over the desktop). */}
+      {!desktopPet && (
+        <mesh rotation-x={-Math.PI / 2} position-y={-1.294}>
+          <circleGeometry args={[1.15, 48]} />
+          <meshBasicMaterial color="#000000" transparent opacity={0.32} />
+        </mesh>
+      )}
     </>
   );
 }
