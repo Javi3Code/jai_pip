@@ -132,6 +132,65 @@ export const PHYSICS = {
 } as const;
 
 /**
+ * Evolution tunables (C3, S8: the form changes at level thresholds). The
+ * stage table in ./evolution.ts is built index-aligned from these arrays:
+ * stage 0 is the base contract form, stage `i` (i >= 1) starts at
+ * `thresholds[i - 1]`. Every number the form uses lives here — the pure
+ * selection module stays deterministic and the balance is tunable.
+ */
+export const EVOLUTION = {
+  /** Levels at which the form changes (ascending). */
+  thresholds: [5, 10, 20, 35] as readonly number[],
+  /** Body scale multiplier per stage (index-aligned). */
+  scales: [1, 1.05, 1.1, 1.16, 1.22] as readonly number[],
+  /** Accent glow multiplier per stage (index-aligned). */
+  glow: [1, 1.15, 1.3, 1.5, 1.7] as readonly number[],
+  /** Accessory rendered per stage (index-aligned). */
+  accessories: ['none', 'none', 'halo', 'halo', 'crown'] as readonly string[],
+  /** Orbiting sparks rendered per stage (index-aligned). */
+  orbiters: [false, false, false, true, true] as readonly boolean[],
+  /** Stable stage ids, index-aligned. */
+  names: ['spark', 'glow', 'pulse', 'surge', 'zenith'] as readonly string[],
+} as const;
+
+/**
+ * Tunable parameters of the juice feedback bursts (C4: glow, particles and
+ * ring feedback for level-up / XP gain / care). The pure state machine in
+ * ./juice.ts consumes these — durations and intensities are tunable, never
+ * baked into the scene. Reduced motion keeps a short glow pulse and drops
+ * the ring and the particles.
+ */
+export const JUICE = {
+  /** Duration of a normal burst (XP gain / care), in seconds. */
+  burstSeconds: 0.9,
+  /** Duration of a level-up burst, in seconds. */
+  levelUpSeconds: 1.6,
+  /** Reduced motion: duration of the steady glow pulse, in seconds. */
+  reducedSeconds: 0.5,
+  /** Peak additive glow boost on the accent materials. */
+  glowBoost: 2.2,
+  /** Number of particles in a normal burst. */
+  particleCount: 14,
+  /** Particle flight distance at full spread, in scene units. */
+  particleDistance: 1.6,
+  /** Expanding ring scale at full expansion (level-up only). */
+  ringScale: 2.4,
+  /** Ring opacity at the burst start (fades to 0). */
+  ringOpacity: 0.8,
+} as const;
+
+/**
+ * Tunable parameters of the mood-driven expression (C2 presentation): how
+ * fast the face scalars (eye width/height, mouth curve, mouth openness,
+ * glow) ease toward the current mood's target. The per-mood targets live in
+ * ./expression.ts as pure data.
+ */
+export const EXPRESSION = {
+  /** Easing rate toward the mood target, per second (exponential ease). */
+  easeRate: 6,
+} as const;
+
+/**
  * Tunable parameters of the eat-the-prompt animation (spec S3: «el comerse el
  * prompt cuando vamos a enviar realista»). The pure state machine in ./eat.ts
  * consumes these constants — durations, chew count and mouth targets are

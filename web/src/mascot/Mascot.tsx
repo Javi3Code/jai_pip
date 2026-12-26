@@ -2,10 +2,26 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 
-import { PALETTE, PHYSICS, PROPORTIONS } from './contract.ts';
+import { PALETTE, PHYSICS, PROPORTIONS, JUICE } from './contract.ts';
 import { createEatState, eatPose, startEating, stepEat } from './eat.ts';
+import {
+  createExpressionState,
+  expressionForMood,
+  stepExpression,
+  type MoodExpression,
+} from './expression.ts';
+import { EVOLUTION_STAGES, type EvolutionStage } from './evolution.ts';
+import {
+  createJuiceState,
+  juicePose,
+  stepJuice,
+  triggerJuice,
+  type JuiceKind,
+  type JuiceState,
+} from './juice.ts';
 import { createPhysicsState, stepPhysics, type PhysicsState } from './physics.ts';
 import { speechOpenFactor } from '../tts/rhythm.ts';
+import type { Mood } from '../progression/mood.ts';
 
 /**
  * The PIP rest pose, built mesh-by-mesh from the contract's part inventory
@@ -92,6 +108,23 @@ const EYE_RADIUS = 0.085;
 const EYE_LENGTH = EYE_RADIUS * 2 * (PROPORTIONS.eyeAspect - 1);
 const EYE_SHELL = 1.075;
 
+// Juice particles (C4): deterministic Fibonacci-sphere directions so the
+// burst reads as a spark shell, never a random clump. Pure data — the burst
+// machine in ./juice.ts drives the spread and the fade.
+const PARTICLE_DIRS: ReadonlyArray<readonly [number, number, number]> = Array.from(
+  { length: JUICE.particleCount },
+  (_, i) => {
+    const y = 1 - (2 * (i + 0.5)) / JUICE.particleCount;
+    const radius = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = i * 2.399963229728653; // golden angle
+    return [Math.cos(theta) * radius, y, Math.sin(theta) * radius];
+  },
+);
+
+// Orbiting sparks (C3, surge/zenith stages): a slow orbit around the body.
+const ORBITER_COUNT = 3;
+const ORBITER_RADIUS = 1.5;
+
 // Eat-the-prompt orb: the glowing prompt blob flies in from the prompt
 // panel's side of the screen into the mouth. The side/bottom choice matches
 // the .prompt-panel media query in index.css (beside the ball on wide
@@ -158,6 +191,31 @@ export interface MascotProps {
    * flow and its honest result are untouched by it.
    */
   eatToken?: number;
+  /**
+   * The current mood (C2 presentation): drives the face — eye width/height,
+   * mouth curve (smile/flat/frown), mouth openness and accent glow. The
+   * expression eases toward the mood target every frame (./expression.ts).
+   */
+  mood?: Mood;
+  /**
+   * The evolution stage for the current level (C3): drives the form — body
+   * scale, accent glow and the accessory (halo / crown / orbiters). The
+   * scale eases toward the stage, so an evolution reads as a change, not a
+   * snap (./evolution.ts).
+   */
+  evolution?: EvolutionStage;
+  /**
+   * Incremented to trigger a juice burst (C4): the kind plus a token, the
+   * same pattern as `eatToken`. Cosmetic feedback only — glow, ring and
+   * particles; the reduced-motion path keeps the glow pulse and drops the
+   * motion (./juice.ts).
+   */
+  juice?: { kind: JuiceKind; token: number } | null;
+  /**
+   * Called when the body is tapped — a press that barely moved and did not
+   * start on an eye. The care interaction (petting): love mood + bond.
+   */
+  onPetPress?: () => void;
 }
 
 /**
@@ -178,6 +236,10 @@ export function Mascot({
   error = false,
   speech = null,
   eatToken = 0,
+  mood = 'neutral',
+  evolution = EVOLUTION_STAGES[0],
+  juice = null,
+  onPetPress,
 }: MascotProps = {}) {
   const visorGeo = useMemo(
     () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 0.09, 1.015),
@@ -216,9 +278,6 @@ export function Mascot({
   const eyeRightPos = onSphere(EYE_SHELL, EYE_THETA, Math.PI / 2 + EYE_PHI_OFFSET);
   const mouthPos = onSphere(1.03, 1.78, Math.PI / 2);
 
-  // Error state: cyan accents shift to warning amber.
-  const accent = error ? WARNING_AMBER : PALETTE.cyanGlow;
-
   // --- Physics wiring: the pure simulation in ./physics.ts is
   // stepped every frame and its state applied to the scene here. ---
   const simRef = useRef<PhysicsState>(
@@ -232,6 +291,53 @@ export function Mascot({
   // Where an eye press started (screen px), so pointerup can tell a press
   // from a drag without breaking the drag wiring.
   const eyePressRef = useRef<{ x: number; y: number } | null>(null);
+  // Where a body press started (screen px), so pointerup can tell a pet
+  // (a barely-moved body tap) from a drag. The eye press takes priority.
+  const bodyPressRef = useRef<{ x: number; y: number } | null>(null);
+  const mouthMeshRef = useRef<THREE.Mesh>(null);
+
+  // --- Mood expression wiring: the pure mapping in ./expression.ts is
+  // eased every frame toward the current mood's face target. ---
+  const exprRef = useRef<MoodExpression>(createExpressionState());
+
+  // --- Juice wiring: the pure burst machine in ./juice.ts is stepped every
+  // frame while a burst runs (the same pattern as the eat machine). ---
+  const juiceRef = useRef<JuiceState>(createJuiceState());
+  const juiceTokenRef = useRef(juice?.token ?? 0);
+  const ringRef = useRef<THREE.Mesh>(null);
+  const particlesRef = useRef<Array<THREE.Mesh | null>>([]);
+  const orbitRefs = useRef<Array<THREE.Mesh | null>>([]);
+
+  // Eased evolution scale: the body grows into the stage, never snaps.
+  const evoScaleRef = useRef(evolution.scale);
+
+  // The shared accent material (visor rim, eyes, headband strip, ear ring,
+  // mic bar, halo, crown, orbiters): one instance so the per-frame glow
+  // (mood x evolution x juice) and the error colour shift apply everywhere
+  // at once. The error state shifts cyan to warning amber (state table).
+  const accentMaterial = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.cyanGlow,
+        emissive: PALETTE.cyanGlow,
+        emissiveIntensity: 2.4,
+        toneMapped: false,
+      }),
+    [],
+  );
+  // The shared particle material (juice sparks): opacity is driven per frame.
+  const particleMaterial = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.cyanGlow,
+        emissive: PALETTE.cyanGlow,
+        emissiveIntensity: 2,
+        toneMapped: false,
+        transparent: true,
+        opacity: 0,
+      }),
+    [],
+  );
 
   // --- Eat-the-prompt wiring: the pure machine in ./eat.ts is stepped
   // every frame while an eat runs and its pose applied to the scene here.
@@ -252,6 +358,17 @@ export function Mascot({
     eatRef.current = startEating(eatRef.current, reduced);
   }, [eatToken]);
 
+  // Juice trigger: a new token starts a burst (the same token pattern as the
+  // eat animation). Reduced motion keeps the glow pulse, drops the motion.
+  useEffect(() => {
+    if (!juice || juice.token === juiceTokenRef.current) return;
+    juiceTokenRef.current = juice.token;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    juiceRef.current = triggerJuice(juiceRef.current, juice.kind, reduced);
+  }, [juice]);
+
   useFrame((_, delta) => {
     // Clamp the step so a backgrounded tab cannot fling the ball on return.
     const dt = Math.min(delta, 1 / 30);
@@ -260,8 +377,34 @@ export function Mascot({
 
     const s = simRef.current;
     const root = rootRef.current;
+
+    // Mood expression: ease the face scalars toward the mood's target.
+    exprRef.current = stepExpression(exprRef.current, expressionForMood(mood), dt);
+    const expr = exprRef.current;
+
+    // Evolution: ease the body scale toward the stage (an evolution reads as
+    // a change, not a snap); the feet stay on the floor while it grows.
+    evoScaleRef.current += (evolution.scale - evoScaleRef.current) * Math.min(1, dt * 4);
+    const evoScale = evoScaleRef.current;
+
+    // Juice: step the burst machine while a burst runs, derive its pose.
+    if (juiceRef.current.kind !== null) {
+      juiceRef.current = stepJuice(juiceRef.current, dt);
+    }
+    const jp = juicePose(juiceRef.current);
+
+    // Accent glow: mood x evolution x juice boost; the error state shifts
+    // cyan to warning amber (state table).
+    accentMaterial.color.set(error ? WARNING_AMBER : PALETTE.cyanGlow);
+    accentMaterial.emissive.copy(accentMaterial.color);
+    accentMaterial.emissiveIntensity = 2.4 * expr.glow * evolution.glow + jp.glowBoost;
+
     if (root) {
-      root.position.set(s.position.x, s.position.y + s.breathLift, s.position.z);
+      root.position.set(
+        s.position.x,
+        s.position.y + s.breathLift + (evoScale - 1) * 1.3,
+        s.position.z,
+      );
       root.rotation.z = s.roll;
     }
 
@@ -284,16 +427,20 @@ export function Mascot({
     // Excited anticipation: the eyes widen while the prompt panel is open.
     const wideTarget = mouthOpen ? 1.22 : 1;
     eyeWideRef.current += (wideTarget - eyeWideRef.current) * Math.min(1, dt * 8);
+    // The mood expression scales the eyes on top of blink/relax/anticipation.
+    const eyeX = eyeWideRef.current * expr.eyeWidth;
+    const eyeY = blink * relax * eyeWideRef.current * expr.eyeHeight;
     for (const eye of eyeRefs.current) {
-      eye?.scale.set(eyeWideRef.current, blink * relax * eyeWideRef.current, 1);
+      eye?.scale.set(eyeX, eyeY, 1);
     }
 
     // Mouth: ease wide open while the prompt shell is up, back to the smile
     // at rest (the shell is the mouth opening wide). While speaking, the
-    // speech rhythm drives the mouth instead.
+    // speech rhythm drives the mouth instead. The mood openness scales the
+    // rest/panel target; the mood curve bends the smile (below).
     const mouth = mouthRef.current;
     if (mouth) {
-      let target = mouthOpen ? 2.6 : 1;
+      let target = (mouthOpen ? 2.6 : 1) * expr.mouthOpen;
       let ease = 12;
       if (speech) {
         const open = speechOpenFactor(
@@ -311,16 +458,58 @@ export function Mascot({
       const next = mouth.scale.x + (target - mouth.scale.x) * Math.min(1, dt * ease);
       mouth.scale.setScalar(next);
     }
+    // The mouth curve: rotate the smile arc between smile (+1), flat (0)
+    // and frown (-1) — the mood reads on the face, eased, never snapped.
+    const mouthMesh = mouthMeshRef.current;
+    if (mouthMesh) {
+      mouthMesh.rotation.z = Math.PI * 1.12 + ((1 - expr.curve) / 2) * Math.PI;
+    }
 
     // The swallow gulp squashes the body once vertically (and bulges
-    // horizontally); the breath scale multiplies on top.
+    // horizontally); the breath scale multiplies on top; the evolution
+    // scale applies to the whole form.
     if (root) {
       root.scale.set(
-        s.breathScale * eat.squashXZ,
-        s.breathScale * eat.squashY,
-        s.breathScale * eat.squashXZ,
+        s.breathScale * eat.squashXZ * evoScale,
+        s.breathScale * eat.squashY * evoScale,
+        s.breathScale * eat.squashXZ * evoScale,
       );
     }
+
+    // Juice ring (C4, level-up): expands and fades around the body.
+    const ring = ringRef.current;
+    if (ring) {
+      ring.visible = jp.ringOpacity > 0.01;
+      if (ring.visible) {
+        ring.scale.setScalar(jp.ringScale);
+        (ring.material as THREE.MeshStandardMaterial).opacity = jp.ringOpacity;
+      }
+    }
+    // Juice particles (C4): fly outward along their fixed directions, fade.
+    const particlesVisible = jp.particleOpacity > 0.01;
+    particleMaterial.opacity = jp.particleOpacity;
+    particlesRef.current.forEach((particle, i) => {
+      if (!particle) return;
+      particle.visible = particlesVisible;
+      if (!particlesVisible) return;
+      const dir = PARTICLE_DIRS[i];
+      particle.position.set(
+        dir[0] * jp.particleSpread,
+        dir[1] * jp.particleSpread,
+        dir[2] * jp.particleSpread,
+      );
+      particle.scale.setScalar(0.5 + 0.5 * jp.particleOpacity);
+    });
+    // Orbiting sparks (C3, surge/zenith stages): a slow orbit around the body.
+    orbitRefs.current.forEach((orbiter, i) => {
+      if (!orbiter) return;
+      const angle = s.time * 1.2 + (i * 2 * Math.PI) / ORBITER_COUNT;
+      orbiter.position.set(
+        Math.cos(angle) * ORBITER_RADIUS,
+        0.18 * Math.sin(s.time * 2 + i * 2.1),
+        Math.sin(angle) * ORBITER_RADIUS,
+      );
+    });
 
     // The prompt orb: a glowing blob flying from the panel side into the
     // mouth, absorbed as `absorb` ramps; two lagging sparks trail it.
@@ -357,6 +546,10 @@ export function Mascot({
     e.stopPropagation();
     (e.target as Element | null)?.setPointerCapture?.(e.pointerId);
     dragRef.current = { active: true, x: e.clientX, y: e.clientY };
+    // Record where the body press started: a barely-moved release that did
+    // not start on an eye is a pet (the care interaction). The eye press
+    // takes priority in endDrag.
+    bodyPressRef.current = { x: e.clientX, y: e.clientY };
   };
   const onPointerMove = (e: ThreeEvent<PointerEvent>) => {
     if (!dragRef.current.active) return;
@@ -373,11 +566,20 @@ export function Mascot({
     // A pointerup that barely moved after starting on an eye is a press on
     // that eye, not a drag. Anything else leaves drag alone.
     const press = eyePressRef.current;
+    const bodyPress = bodyPressRef.current;
     eyePressRef.current = null;
+    bodyPressRef.current = null;
     if (press && e && onEyePress) {
       const dx = e.clientX - press.x;
       const dy = e.clientY - press.y;
       if (dx * dx + dy * dy <= 64) onEyePress(); // <= 8px of travel
+    } else if (bodyPress && e && onPetPress) {
+      // A body tap (not an eye press, barely moved) is a pet: the care
+      // interaction — love mood + bond. The eye press takes priority; it is
+      // the prompt-panel toggle.
+      const dx = e.clientX - bodyPress.x;
+      const dy = e.clientY - bodyPress.y;
+      if (dx * dx + dy * dy <= 64) onPetPress();
     }
   };
 
@@ -402,13 +604,7 @@ export function Mascot({
       </mesh>
 
       {/* visor — dark glossy faceplate with a thin cyan rim light along its edge */}
-      <mesh geometry={visorRimGeo}>
-        <meshStandardMaterial
-          color={accent}
-          emissive={accent}
-          {...glowMaterialProps}
-        />
-      </mesh>
+      <mesh geometry={visorRimGeo} material={accentMaterial} />
       <mesh geometry={visorGeo} castShadow>
         <meshPhysicalMaterial
           color={PALETTE.visorDark}
@@ -437,13 +633,8 @@ export function Mascot({
             eyePressRef.current = { x: e.clientX, y: e.clientY };
           }}
         >
-          <mesh rotation-z={side * 0.12}>
+          <mesh rotation-z={side * 0.12} material={accentMaterial}>
             <capsuleGeometry args={[EYE_RADIUS, EYE_LENGTH, 8, 20]} />
-            <meshStandardMaterial
-              color={accent}
-              emissive={accent}
-              {...glowMaterialProps}
-            />
           </mesh>
         </group>
       ))}
@@ -485,9 +676,10 @@ export function Mascot({
 
       {/* mouth — small pink/lilac smile below and centred on the visor;
           the group scales wide open while the prompt panel is up, and the
-          eat machine drives it while the ball eats the sent prompt */}
+          eat machine drives it while the ball eats the sent prompt. The
+          mood curve bends the arc between smile and frown (eased). */}
       <group ref={mouthRef} position={mouthPos}>
-        <mesh rotation-x={-0.2} rotation-z={Math.PI * 1.12}>
+        <mesh ref={mouthMeshRef} rotation-x={-0.2} rotation-z={Math.PI * 1.12}>
           <torusGeometry args={[0.14, 0.032, 12, 40, Math.PI * 0.76]} />
           <meshStandardMaterial
             color={PALETTE.smilePink}
@@ -498,18 +690,84 @@ export function Mascot({
         </mesh>
       </group>
 
+      {/* juice ring (C4, level-up): an expanding, fading halo around the body */}
+      <mesh ref={ringRef} visible={false} rotation-x={Math.PI / 2}>
+        <torusGeometry args={[1.15, 0.02, 8, 72]} />
+        <meshStandardMaterial
+          color={PALETTE.cyanGlow}
+          emissive={PALETTE.cyanGlow}
+          emissiveIntensity={2.4}
+          toneMapped={false}
+          transparent
+          opacity={0}
+        />
+      </mesh>
+
+      {/* juice particles (C4): a spark shell flying outward on XP gain /
+          care / level-up (hidden when no burst runs; dropped under reduced
+          motion by the pure machine) */}
+      {PARTICLE_DIRS.map((_, i) => (
+        <mesh
+          key={i}
+          ref={(m) => {
+            particlesRef.current[i] = m;
+          }}
+          visible={false}
+          material={particleMaterial}
+        >
+          <sphereGeometry args={[0.05, 10, 10]} />
+        </mesh>
+      ))}
+
+      {/* orbiting sparks (C3, surge/zenith stages): a slow orbit around the body */}
+      {evolution.orbiters &&
+        Array.from({ length: ORBITER_COUNT }, (_, i) => (
+          <mesh
+            key={i}
+            ref={(m) => {
+              orbitRefs.current[i] = m;
+            }}
+            material={accentMaterial}
+          >
+            <sphereGeometry args={[0.06, 12, 12]} />
+          </mesh>
+        ))}
+
+      {/* halo (C3, pulse/surge stages): a floating glowing ring above the head */}
+      {evolution.accessory === 'halo' && (
+        <mesh position={[0, 1.42, 0]} rotation-x={Math.PI / 2} material={accentMaterial}>
+          <torusGeometry args={[0.42, 0.028, 12, 48]} />
+        </mesh>
+      )}
+
+      {/* crown (C3, zenith stage): a glowing band with three points */}
+      {evolution.accessory === 'crown' && (
+        <group position={[0, 1.18, 0]}>
+          <mesh rotation-x={Math.PI / 2} material={accentMaterial}>
+            <torusGeometry args={[0.34, 0.035, 12, 40]} />
+          </mesh>
+          {Array.from({ length: 3 }, (_, i) => {
+            const angle = (i * 2 * Math.PI) / 3 + Math.PI / 6;
+            return (
+              <mesh
+                key={i}
+                position={[Math.cos(angle) * 0.34, 0.12, Math.sin(angle) * 0.34]}
+                material={accentMaterial}
+              >
+                <coneGeometry args={[0.07, 0.24, 8]} />
+              </mesh>
+            );
+          })}
+        </group>
+      )}
+
       {/* headband — charcoal arc over the top with a thin cyan light strip */}
       <mesh rotation-z={Math.PI * 0.12} castShadow>
         <torusGeometry args={[1.05, 0.055, 14, 64, Math.PI * 0.76]} />
         <meshStandardMaterial color={PALETTE.charcoal} roughness={0.5} metalness={0.2} />
       </mesh>
-      <mesh rotation-z={Math.PI * 0.15} position-z={0.05}>
+      <mesh rotation-z={Math.PI * 0.15} position-z={0.05} material={accentMaterial}>
         <torusGeometry args={[1.05, 0.014, 8, 64, Math.PI * 0.7]} />
-        <meshStandardMaterial
-          color={PALETTE.cyanGlow}
-          emissive={PALETTE.cyanGlow}
-          {...glowMaterialProps}
-        />
       </mesh>
 
       {/* ear cups — two dark rounded cups clamped on the sides */}
@@ -522,13 +780,8 @@ export function Mascot({
         <meshStandardMaterial color={PALETTE.charcoal} roughness={0.45} metalness={0.25} />
       </mesh>
       {/* the visible ear cup carries a bright cyan glowing ring around a dark centre */}
-      <mesh position={[1.1, 0.02, 0]} rotation-y={Math.PI / 2}>
+      <mesh position={[1.1, 0.02, 0]} rotation-y={Math.PI / 2} material={accentMaterial}>
         <torusGeometry args={[0.2, 0.028, 12, 48]} />
-        <meshStandardMaterial
-          color={PALETTE.cyanGlow}
-          emissive={PALETTE.cyanGlow}
-          {...glowMaterialProps}
-        />
       </mesh>
 
       {/* boom mic — dark arm from the right ear cup ending in a capsule with a glowing cyan bar */}
@@ -541,13 +794,8 @@ export function Mascot({
           <meshStandardMaterial color={PALETTE.visorDark} roughness={0.4} metalness={0.3} />
         </mesh>
       </group>
-      <mesh position={[0.5, -0.63, 0.9]}>
+      <mesh position={[0.5, -0.63, 0.9]} material={accentMaterial}>
         <boxGeometry args={[0.02, 0.13, 0.016]} />
-        <meshStandardMaterial
-          color={accent}
-          emissive={accent}
-          {...glowMaterialProps}
-        />
       </mesh>
 
       {/* warning glyph — a small amber "!" on the visor, only in `error` */}
@@ -587,21 +835,11 @@ export function Mascot({
       ))}
 
       {/* idle energy ticks — two short cyan marks floating off the upper-left of the head */}
-      <mesh position={[-1.18, 1.02, 0.25]} rotation-z={0.5}>
+      <mesh position={[-1.18, 1.02, 0.25]} rotation-z={0.5} material={accentMaterial}>
         <boxGeometry args={[0.045, 0.17, 0.045]} />
-        <meshStandardMaterial
-          color={PALETTE.cyanGlow}
-          emissive={PALETTE.cyanGlow}
-          {...glowMaterialProps}
-        />
       </mesh>
-      <mesh position={[-1.44, 0.7, 0.12]} rotation-z={-0.4}>
+      <mesh position={[-1.44, 0.7, 0.12]} rotation-z={-0.4} material={accentMaterial}>
         <boxGeometry args={[0.035, 0.13, 0.035]} />
-        <meshStandardMaterial
-          color={PALETTE.cyanGlow}
-          emissive={PALETTE.cyanGlow}
-          {...glowMaterialProps}
-        />
       </mesh>
     </group>
   );

@@ -867,3 +867,143 @@ html[data-desktop-pet] body {
   background: rgba(255, 185, 205, 0.25);
   box-shadow: 0 0 12px rgba(255, 185, 205, 0.4);
 }
+
+/* Progression indicator (Slice C, C1): the XP/level pill at the lower left —
+ * the same glassy charcoal pill family as the rack pills. It shows the REAL
+ * level and the REAL XP-to-next from the core's level progress (never a
+ * fabricated number; MAX at the capped level), and pressing it opens the
+ * detail popover. Static — no animation — so prefers-reduced-motion is
+ * respected trivially. */
+.progression-gadget {
+  position: fixed;
+  bottom: 2rem;
+  left: 2.2rem;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.95rem;
+  border-radius: 999px;
+  border: 1px solid rgba(159, 199, 255, 0.55);
+  background: rgba(11, 14, 20, 0.55);
+  box-shadow:
+    0 0 18px rgba(63, 217, 255, 0.18),
+    inset 0 0 10px rgba(63, 217, 255, 0.06);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  cursor: pointer;
+}
+
+.progression-gadget:hover {
+  border-color: rgba(159, 199, 255, 0.85);
+  box-shadow:
+    0 0 24px rgba(63, 217, 255, 0.3),
+    inset 0 0 12px rgba(63, 217, 255, 0.1);
+}
+
+.progression-gadget:focus-visible {
+  outline: 2px solid #3fd9ff;
+  outline-offset: 2px;
+}
+
+/* Star icon: light blue at rest, cyan glow on hover. */
+.progression-icon {
+  width: 15px;
+  height: 15px;
+  color: rgba(159, 199, 255, 0.75);
+}
+
+.progression-gadget:hover .progression-icon {
+  color: #3fd9ff;
+  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
+}
+
+/* The level badge: the real level, or MAX at the cap. */
+.progression-level {
+  font-family: inherit;
+  font-weight: 500;
+  font-size: 0.78rem;
+  letter-spacing: 0.1em;
+  color: #3fd9ff;
+  text-shadow: 0 0 8px rgba(63, 217, 255, 0.5);
+}
+
+/* The XP bar: the real progress-to-next fill (static width, no animation). */
+.progression-bar {
+  display: block;
+  width: 4.5rem;
+  height: 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(63, 217, 255, 0.3);
+  background: rgba(63, 217, 255, 0.15);
+  overflow: hidden;
+}
+
+.progression-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #3fd9ff;
+  box-shadow: 0 0 8px rgba(63, 217, 255, 0.8);
+}
+
+/* The XP readout: the real accrued / needed numbers. */
+.progression-xp {
+  font-family: inherit;
+  font-weight: 300;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  color: rgba(245, 248, 252, 0.75);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The progression detail popover: the honest picture behind the indicator —
+ * mood, bond tier, evolution form, total XP and the save state. A missing
+ * or corrupt save says so; an unavailable storage says the progression is
+ * not saved — never a fake "saved". */
+.progression-details {
+  position: fixed;
+  bottom: 5.4rem;
+  left: 2.2rem;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 15rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 1.1rem;
+  background: linear-gradient(160deg, rgba(17, 36, 70, 0.62), rgba(9, 16, 34, 0.68));
+  border: 1px solid rgba(63, 217, 255, 0.85);
+  box-shadow:
+    0 0 34px rgba(63, 217, 255, 0.35),
+    inset 0 0 18px rgba(63, 217, 255, 0.1);
+  backdrop-filter: blur(16px) saturate(1.25);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+}
+
+.progression-detail-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.progression-detail-key {
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(159, 199, 255, 0.7);
+}
+
+.progression-detail-value {
+  font-size: 0.78rem;
+  color: #f5f8fc;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Honest warning: the save could not be used, or storage is unavailable. */
+.progression-detail-warning {
+  color: #ffb020;
+}

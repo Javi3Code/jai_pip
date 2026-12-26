@@ -3,11 +3,20 @@ import { Canvas } from '@react-three/fiber';
 
 import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
+import { evolutionStageForLevel } from './mascot/evolution.ts';
+import type { JuiceKind } from './mascot/juice.ts';
 import { createCopyGadget } from './gadgets/copy.ts';
 import { createNewSessionGadget, createSessionsGadget } from './gadgets/sessions.ts';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
 import { submitPrompt } from './prompt/submit.ts';
 import { listGadgets, pressGadget, registerGadget, subscribe } from './rack/registry.ts';
+import {
+  PROGRESSION_GADGET_ID,
+  createProgressionGadget,
+  indicatorView,
+} from './progression/indicator.ts';
+import { playSfx } from './progression/sfx.ts';
+import { useProgression } from './progression/useProgression.ts';
 import { discardSession, listSessions, statusLabel } from './session/client.ts';
 import { mintSessionId } from './session/id.ts';
 import { initialSelectorState, selectorReducer } from './session/selector.ts';
@@ -96,6 +105,27 @@ export default function App() {
   const [selector, dispatchSelector] = useReducer(selectorReducer, initialSelectorState);
   const selectorRef = useRef(selector);
   selectorRef.current = selector;
+  // Progression (Slice C): the persistent XP/level/mood/bond state, loaded
+  // honestly from the local save, driven by completed work and care.
+  const progression = useProgression();
+  const progressionRef = useRef(progression);
+  progressionRef.current = progression;
+  // The progression detail popover (bond / mood / form / save honesty).
+  const [progressOpen, setProgressOpen] = useState(false);
+  // Juice trigger (C4): a kind plus an incremented token, the same pattern
+  // as the eat token — the mascot steps the pure burst machine on it.
+  const [juice, setJuice] = useState<{ kind: JuiceKind; token: number } | null>(null);
+  const juiceTokenRef = useRef(0);
+  /**
+   * Fire a juice burst (C4) and its sound. The sound is honest: `playSfx`
+   * returns whether it actually played and the UI never claims otherwise —
+   * the visual juice carries the feedback on its own.
+   */
+  const fireJuice = useCallback((kind: JuiceKind) => {
+    juiceTokenRef.current += 1;
+    setJuice({ kind, token: juiceTokenRef.current });
+    playSfx(kind);
+  }, []);
   // Live-utterance guard: a new utterance or a toggle off stops all
   // live handles; an orphan can never touch the current one.
   const guardRef = useRef(createUtteranceGuard());
@@ -231,6 +261,15 @@ export default function App() {
   }, [refreshSessions]);
 
   /**
+   * A body tap on the mascot is a pet (the care interaction, C2/C6): the
+   * mood lifts to love, the bond grows, and the care juice burst lands.
+   */
+  const handlePet = useCallback(() => {
+    progressionRef.current.care();
+    fireJuice('care');
+  }, [fireJuice]);
+
+  /**
    * Eye press: open the prompt panel (loading the current session's draft
    * into the shell) or close it back to rest.
    */
@@ -265,13 +304,21 @@ export default function App() {
       // so the sessions count stays honest (an honest empty list when the
       // store is disabled — never a fabricated one).
       void refreshSessions();
+      // Completed work feeds the progression (C1/C8): the real XP award
+      // lands in the save, and the juice burst celebrates it — a level-up
+      // gets the big burst, a plain run the small one. Never fabricated:
+      // the outcome is the core's honest report.
+      if (result.ok) {
+        const outcome = progressionRef.current.completedWork();
+        fireJuice(outcome.leveledUp ? 'levelUp' : 'xpGain');
+      }
       // Speak mode on: the response is spoken after it renders. An
       // empty response has nothing to say and stays silent.
       if (result.ok && ttsRef.current.mode === 'on' && result.response.trim().length > 0) {
         void speak(result.response);
       }
     });
-  }, [speak, refreshSessions]);
+  }, [speak, refreshSessions, fireJuice]);
 
   /** Honest failure: mascot `error` + the shell carries the message. */
   const failCapture = useCallback(
@@ -438,6 +485,12 @@ export default function App() {
           reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
         }),
       ),
+      registerGadget(
+        createProgressionGadget({
+          toggleDetails: () => setProgressOpen((open) => !open),
+          reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
+        }),
+      ),
     ];
     return () => {
       for (const unregister of unregisters) unregister();
@@ -491,6 +544,10 @@ export default function App() {
           }
           eatToken={eatToken}
           onEyePress={handleTogglePanel}
+          mood={progression.mood}
+          evolution={evolutionStageForLevel(progression.level.level)}
+          juice={juice}
+          onPetPress={handlePet}
         />
       </Canvas>
 
@@ -702,6 +759,92 @@ export default function App() {
               <span className="sessions-label">{gadget.label}</span>
               <span className="sessions-count">{count}</span>
             </button>
+          );
+        }
+        if (gadget.id === PROGRESSION_GADGET_ID) {
+          // The XP/level indicator (C1): the REAL level and the REAL XP-to-
+          // next from the core's level progress — never a fabricated number.
+          // At the capped level it says MAX instead of pretending there is
+          // more to earn. Pressing it opens the honest detail popover.
+          const view = indicatorView(progression.level);
+          const stage = evolutionStageForLevel(progression.level.level);
+          return (
+            <Fragment key={gadget.id}>
+              <button
+                type="button"
+                className="progression-gadget"
+                aria-label={view.ariaLabel}
+                aria-expanded={progressOpen}
+                onClick={() => handleGadgetPress(gadget.id)}
+              >
+                <svg className="progression-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M12 2.8l2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.1l6.1-.7z"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span className="progression-level">{view.levelLabel}</span>
+                <span className="progression-bar" aria-hidden="true">
+                  <span
+                    className="progression-bar-fill"
+                    style={{ width: `${Math.round(view.ratio * 100)}%` }}
+                  />
+                </span>
+                <span className="progression-xp">{view.xpLabel}</span>
+              </button>
+              {/* The progression detail popover: the honest picture behind
+                  the indicator — mood, bond tier, evolution form, total XP
+                  and the save state (a missing/corrupt save says so; an
+                  unavailable storage says the progression is not saved). */}
+              {progressOpen && (
+                <section className="progression-details" aria-label="Progression details">
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Mood</span>
+                    <span className="progression-detail-value">
+                      {progression.mood.charAt(0).toUpperCase() + progression.mood.slice(1)}
+                    </span>
+                  </div>
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Bond</span>
+                    <span className="progression-detail-value">
+                      {progression.bond.tierName} · {progression.bond.points}/{progression.bond.max}
+                      {progression.bond.toNextTier !== null &&
+                        ` · ${progression.bond.toNextTier} to next tier`}
+                    </span>
+                  </div>
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Form</span>
+                    <span className="progression-detail-value">{stage.name}</span>
+                  </div>
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Total XP</span>
+                    <span className="progression-detail-value">
+                      {progression.state.progression.xp}
+                    </span>
+                  </div>
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Save</span>
+                    <span
+                      className={
+                        progression.persisted
+                          ? 'progression-detail-value'
+                          : 'progression-detail-value progression-detail-warning'
+                      }
+                    >
+                      {!progression.persisted
+                        ? 'not saved — storage unavailable'
+                        : progression.load.status === 'fresh' &&
+                            progression.load.reason !== 'missing'
+                          ? `starting fresh (${progression.load.reason})`
+                          : 'saved locally'}
+                    </span>
+                  </div>
+                </section>
+              )}
+            </Fragment>
           );
         }
         return null;
