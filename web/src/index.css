@@ -31,57 +31,102 @@ html[data-desktop-pet] body {
   touch-action: none;
 }
 
-/* Prompt shell: the floating glassy bar is part of the mascot's surface
- * (design/pip-mascot.md) — translucent glass over the stage, cyan glow
- * accents from the contract palette, no page chrome. */
-.prompt-shell {
+/* Prompt panel (design/pip-mascot.md, "Prompt panel"): the prompt-entry
+ * surface beside the ball — a wide glassy rounded rectangle, deep blue
+ * translucent, with a bright cyan glowing border and glow halo. Opened by
+ * pressing the visor; the text is typed here, not in the mouth. On wide
+ * windows it sits beside the ball; when there is no room beside it (narrow
+ * windows, the 520px desktop-pet window) it adapts to the bottom of the
+ * surface. No page chrome (surface rule). */
+.prompt-panel {
   position: fixed;
-  left: 50%;
-  bottom: 11%;
-  transform: translateX(-50%);
+  top: 50%;
+  right: clamp(1rem, 4vw, 3.5rem);
+  transform: translateY(-50%);
+  z-index: 3;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-  min-width: min(26rem, 82vw);
-  padding: 0.55rem 0.7rem;
-  border-radius: 1.1rem;
-  background: rgba(11, 14, 20, 0.5);
-  border: 1px solid rgba(63, 217, 255, 0.45);
+  gap: 0.45rem;
+  width: min(26rem, 38vw);
+  padding: 0.85rem 0.95rem;
+  border-radius: 1.4rem;
+  background: linear-gradient(160deg, rgba(17, 36, 70, 0.62), rgba(9, 16, 34, 0.68));
+  border: 1px solid rgba(63, 217, 255, 0.85); /* bright cyan glowing border */
   box-shadow:
-    0 0 26px rgba(63, 217, 255, 0.22),
-    inset 0 0 14px rgba(63, 217, 255, 0.07);
-  backdrop-filter: blur(14px) saturate(1.2);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+    0 0 34px rgba(63, 217, 255, 0.35), /* glow halo */
+    0 0 90px rgba(63, 217, 255, 0.16),
+    inset 0 0 18px rgba(63, 217, 255, 0.1);
+  backdrop-filter: blur(16px) saturate(1.25);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+}
+
+/* Adapt to the available space: no room beside the ball on narrow windows. */
+@media (max-width: 860px) {
+  .prompt-panel {
+    top: auto;
+    bottom: 5%;
+    right: 50%;
+    transform: translateX(50%);
+    width: min(26rem, 92vw);
+  }
 }
 
 .prompt-row {
   display: flex;
-  align-items: center;
-  gap: 0.4rem;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+/* 4-point sparkle icon at the left of the panel (contract). */
+.prompt-sparkle {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin-top: 0.2rem;
+  color: #3fd9ff;
+  filter: drop-shadow(0 0 6px rgba(63, 217, 255, 0.8));
 }
 
 .prompt-input {
   flex: 1;
   min-width: 0;
   border: none;
-  outline: none;
+  resize: none;
   background: transparent;
   color: #f5f8fc;
   caret-color: #3fd9ff;
   font: inherit;
   font-size: 1rem;
+  line-height: 1.4;
   letter-spacing: 0.02em;
 }
 
 .prompt-input::placeholder {
-  color: rgba(245, 248, 252, 0.4);
+  color: rgba(245, 248, 252, 0.65);
+}
+
+.prompt-input:focus {
+  outline: none;
+}
+
+/* Visible focus (WCAG 2.4.7): a cyan ring on the typed surface and controls. */
+.prompt-input:focus-visible {
+  outline: 2px solid #3fd9ff;
+  outline-offset: 3px;
+  border-radius: 0.5rem;
+}
+
+.prompt-send:focus-visible,
+.prompt-close:focus-visible {
+  outline: 2px solid #3fd9ff;
+  outline-offset: 2px;
 }
 
 .prompt-send,
 .prompt-close {
   flex: none;
-  width: 1.7rem;
-  height: 1.7rem;
+  width: 2.1rem;
+  height: 2.1rem;
   border-radius: 50%;
   border: 1px solid rgba(63, 217, 255, 0.5);
   background: rgba(63, 217, 255, 0.12);
@@ -89,6 +134,14 @@ html[data-desktop-pet] body {
   font-size: 0.95rem;
   line-height: 1;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.prompt-send svg {
+  width: 1.05rem;
+  height: 1.05rem;
 }
 
 .prompt-send:hover:not(:disabled),
@@ -102,9 +155,16 @@ html[data-desktop-pet] body {
   cursor: default;
 }
 
+/* Close badge floating on the panel corner — an interaction with the panel,
+ * not chrome around it. */
 .prompt-close {
+  position: absolute;
+  top: -0.55rem;
+  right: -0.55rem;
+  width: 1.7rem;
+  height: 1.7rem;
   border-color: rgba(255, 185, 205, 0.5);
-  background: rgba(255, 185, 205, 0.1);
+  background: rgba(20, 26, 40, 0.85);
   color: #ffb9cd;
 }
 

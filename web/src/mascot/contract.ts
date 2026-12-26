@@ -130,3 +130,30 @@ export const PHYSICS = {
   /** Hard cap on speed so a huge drag cannot fling the ball away. */
   maxSpeed: 12,
 } as const;
+
+/**
+ * Tunable parameters of the eat-the-prompt animation (spec S3: «el comerse el
+ * prompt cuando vamos a enviar realista»). The pure state machine in ./eat.ts
+ * consumes these constants — durations, chew count and mouth targets are
+ * tunable, never baked into the scene.
+ */
+export const EAT = {
+  /** Anticipation phase: the mouth eases wide open, in seconds. */
+  anticipateSeconds: 0.22,
+  /** Number of chews in the chomp phase. */
+  chewCount: 3,
+  /** Duration of one chew (one open-close cycle), in seconds. */
+  chewSeconds: 0.16,
+  /** Swallow phase: the gulp that closes the mouth, in seconds. */
+  swallowSeconds: 0.34,
+  /** Mouth scale target at full anticipation / top of a chew. */
+  mouthOpenWide: 3.1,
+  /** Mouth scale target at the bottom of a chew. */
+  mouthOpenChew: 2.2,
+  /** Vertical squash amplitude of the swallow gulp (fraction of scale). */
+  swallowSquash: 0.14,
+  /** Reduced motion: shortened anticipation phase, in seconds. */
+  reducedAnticipateSeconds: 0.12,
+  /** Reduced motion: shortened swallow phase, in seconds. */
+  reducedSwallowSeconds: 0.3,
+} as const;

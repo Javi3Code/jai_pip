@@ -1,8 +1,9 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 
 import { PALETTE, PHYSICS, PROPORTIONS } from './contract.ts';
+import { createEatState, eatPose, startEating, stepEat } from './eat.ts';
 import { createPhysicsState, stepPhysics, type PhysicsState } from './physics.ts';
 import { speechOpenFactor } from '../tts/rhythm.ts';
 
@@ -91,6 +92,28 @@ const EYE_RADIUS = 0.085;
 const EYE_LENGTH = EYE_RADIUS * 2 * (PROPORTIONS.eyeAspect - 1);
 const EYE_SHELL = 1.075;
 
+// Eat-the-prompt orb: the glowing prompt blob flies in from the prompt
+// panel's side of the screen into the mouth. The side/bottom choice matches
+// the .prompt-panel media query in index.css (beside the ball on wide
+// windows, below it on narrow ones — the desktop-pet window).
+const PANEL_SIDE_BREAKPOINT = 860;
+const ORB_FROM_SIDE: [number, number, number] = [1.7, 0.35, 0.7];
+const ORB_FROM_BOTTOM: [number, number, number] = [0, -1.6, 0.8];
+
+/** Point along the orb path: eased from the panel side into the mouth. */
+function orbPoint(
+  from: [number, number, number],
+  to: [number, number, number],
+  t: number,
+): [number, number, number] {
+  const e = t * t; // ease-in: the orb accelerates into the mouth
+  return [
+    from[0] + (to[0] - from[0]) * e,
+    from[1] + (to[1] - from[1]) * e,
+    from[2] + (to[2] - from[2]) * e,
+  ];
+}
+
 const glowMaterialProps = {
   emissiveIntensity: 2.4,
   toneMapped: false,
@@ -110,7 +133,10 @@ export interface MascotProps {
    * shell opens/closes. Optional so the rest pose keeps working without it.
    */
   onEyePress?: () => void;
-  /** When true the mouth opens wide for the prompt shell. */
+  /**
+   * When true the prompt panel is open: the mouth opens wide as the
+   * prompt-open reaction and the eyes widen with excited anticipation.
+   */
   mouthOpen?: boolean;
   /**
    * When true the mascot is in the `error` state: the cyan
@@ -126,6 +152,12 @@ export interface MascotProps {
    * Additive like `error` — the rest pose and physics are untouched.
    */
   speech?: SpeechDrive | null;
+  /**
+   * Incremented to trigger the eat-the-prompt animation (spec S3): the
+   * ball eats the prompt it just sent. Cosmetic feedback only — the send
+   * flow and its honest result are untouched by it.
+   */
+  eatToken?: number;
 }
 
 /**
@@ -140,7 +172,13 @@ export interface SpeechDrive {
   startedAtMs: number;
 }
 
-export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = null }: MascotProps = {}) {
+export function Mascot({
+  onEyePress,
+  mouthOpen = false,
+  error = false,
+  speech = null,
+  eatToken = 0,
+}: MascotProps = {}) {
   const visorGeo = useMemo(
     () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 0.09, 1.015),
     [],
@@ -195,6 +233,25 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
   // from a drag without breaking the drag wiring.
   const eyePressRef = useRef<{ x: number; y: number } | null>(null);
 
+  // --- Eat-the-prompt wiring: the pure machine in ./eat.ts is stepped
+  // every frame while an eat runs and its pose applied to the scene here.
+  const eatRef = useRef(createEatState());
+  const eatTokenRef = useRef(eatToken);
+  const eatOrbRef = useRef<THREE.Group>(null);
+  const orbTrailRefs = useRef<Array<THREE.Mesh | null>>([null, null]);
+  // Eased eye-widen factor: the eyes swell with excited anticipation while
+  // the prompt panel is open (settled side-panel decision).
+  const eyeWideRef = useRef(1);
+
+  useEffect(() => {
+    if (eatToken === eatTokenRef.current) return;
+    eatTokenRef.current = eatToken;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    eatRef.current = startEating(eatRef.current, reduced);
+  }, [eatToken]);
+
   useFrame((_, delta) => {
     // Clamp the step so a backgrounded tab cannot fling the ball on return.
     const dt = Math.min(delta, 1 / 30);
@@ -206,8 +263,14 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
     if (root) {
       root.position.set(s.position.x, s.position.y + s.breathLift, s.position.z);
       root.rotation.z = s.roll;
-      root.scale.setScalar(s.breathScale);
     }
+
+    // Eat-the-prompt: step the pure eat machine while an eat is in
+    // progress and derive its pose for this frame.
+    if (eatPose(eatRef.current).active) {
+      eatRef.current = stepEat(eatRef.current, dt);
+    }
+    const eat = eatPose(eatRef.current);
 
     // Blink: squash the eye pills vertically while a blink is in progress.
     // While speaking the eyes relax (partially closed, state table).
@@ -218,8 +281,11 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
         )
       : 1;
     const relax = speech ? 0.62 : 1;
+    // Excited anticipation: the eyes widen while the prompt panel is open.
+    const wideTarget = mouthOpen ? 1.22 : 1;
+    eyeWideRef.current += (wideTarget - eyeWideRef.current) * Math.min(1, dt * 8);
     for (const eye of eyeRefs.current) {
-      eye?.scale.set(1, blink * relax, 1);
+      eye?.scale.set(eyeWideRef.current, blink * relax * eyeWideRef.current, 1);
     }
 
     // Mouth: ease wide open while the prompt shell is up, back to the smile
@@ -237,8 +303,53 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
         target = 1 + open * 1.7;
         ease = 30; // follow the rhythm crisply
       }
+      // While eating, the eat machine drives the mouth (it already eases).
+      if (eat.active) {
+        target = eat.mouthOpen;
+        ease = 40;
+      }
       const next = mouth.scale.x + (target - mouth.scale.x) * Math.min(1, dt * ease);
       mouth.scale.setScalar(next);
+    }
+
+    // The swallow gulp squashes the body once vertically (and bulges
+    // horizontally); the breath scale multiplies on top.
+    if (root) {
+      root.scale.set(
+        s.breathScale * eat.squashXZ,
+        s.breathScale * eat.squashY,
+        s.breathScale * eat.squashXZ,
+      );
+    }
+
+    // The prompt orb: a glowing blob flying from the panel side into the
+    // mouth, absorbed as `absorb` ramps; two lagging sparks trail it.
+    const orb = eatOrbRef.current;
+    if (orb) {
+      const from =
+        typeof window !== 'undefined' && window.innerWidth < PANEL_SIDE_BREAKPOINT
+          ? ORB_FROM_BOTTOM
+          : ORB_FROM_SIDE;
+      const visible = eat.active && eat.absorb < 1;
+      orb.visible = visible;
+      if (visible) {
+        const [ox, oy, oz] = orbPoint(from, mouthPos, eat.absorb);
+        orb.position.set(ox, oy, oz);
+        const pulse = 0.9 + 0.1 * Math.sin(eatRef.current.phaseTime * 40);
+        orb.scale.setScalar(Math.max(0.05, 1 - 0.85 * eat.absorb) * pulse);
+      }
+      const trailAbsorb = [eat.absorb - 0.15, eat.absorb - 0.3];
+      orbTrailRefs.current.forEach((trail, i) => {
+        if (!trail) return;
+        const t = trailAbsorb[i];
+        const show = eat.active && t > 0 && t < 1;
+        trail.visible = show;
+        if (show) {
+          const [tx, ty, tz] = orbPoint(from, mouthPos, t);
+          trail.position.set(tx, ty, tz);
+          trail.scale.setScalar(Math.max(0.05, 1 - 0.85 * t));
+        }
+      });
     }
   });
 
@@ -337,8 +448,44 @@ export function Mascot({ onEyePress, mouthOpen = false, error = false, speech = 
         </group>
       ))}
 
+      {/* eat-the-prompt orb — the glowing prompt blob flying into the mouth
+          while the eat machine runs (hidden otherwise) */}
+      <group ref={eatOrbRef} visible={false}>
+        <mesh>
+          <sphereGeometry args={[0.16, 20, 20]} />
+          <meshStandardMaterial
+            color={PALETTE.cyanGlow}
+            emissive={PALETTE.cyanGlow}
+            emissiveIntensity={3}
+            toneMapped={false}
+            transparent
+            opacity={0.95}
+          />
+        </mesh>
+      </group>
+      {[0, 1].map((i) => (
+        <mesh
+          key={i}
+          ref={(m) => {
+            orbTrailRefs.current[i] = m;
+          }}
+          visible={false}
+        >
+          <sphereGeometry args={[0.1 - i * 0.04, 16, 16]} />
+          <meshStandardMaterial
+            color={PALETTE.cyanGlow}
+            emissive={PALETTE.cyanGlow}
+            emissiveIntensity={2}
+            toneMapped={false}
+            transparent
+            opacity={0.55 - i * 0.2}
+          />
+        </mesh>
+      ))}
+
       {/* mouth — small pink/lilac smile below and centred on the visor;
-          the group scales wide open while the prompt shell is up */}
+          the group scales wide open while the prompt panel is up, and the
+          eat machine drives it while the ball eats the sent prompt */}
       <group ref={mouthRef} position={mouthPos}>
         <mesh rotation-x={-0.2} rotation-z={Math.PI * 1.12}>
           <torusGeometry args={[0.14, 0.032, 12, 40, Math.PI * 0.76]} />

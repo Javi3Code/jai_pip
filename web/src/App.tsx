@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useReducer, useRef, useSyncExternalStore } from 'react';
+import { Fragment, useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { Canvas } from '@react-three/fiber';
 
 import { Mascot } from './mascot/Mascot.tsx';
@@ -18,10 +18,14 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
 
 /**
  * The whole UI is the ball and its gadgets: a full-viewport canvas with the
- * rest-pose mascot on its dark stage. No chrome of any kind. The prompt bar
- * is part of the mascot's surface (the shell): pressing an eye opens the
- * mouth wide and the glassy bar takes the text; it submits to the
- * same-origin `POST /api/prompt` and renders the honest result.
+ * rest-pose mascot on its dark stage. No chrome of any kind. The prompt
+ * entry is the side panel beside the ball (design/pip-mascot.md, "Prompt
+ * panel"): pressing the visor/eyes opens it, the eyes widen with excited
+ * anticipation and the mouth opens wide as the prompt-open reaction; the
+ * text is typed in the panel, not in the mouth. On send the ball EATS the
+ * prompt (the pure eat machine in ./mascot/eat.ts, cosmetic only) while the
+ * send submits to the same-origin `POST /api/prompt` and renders the honest
+ * result.
  *
  * The rack is the slot contract behind the pills: the surface renders exactly
  * the gadgets registered in ./rack/ (STT, TTS and the copy gadget in
@@ -46,6 +50,10 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  */
 export default function App() {
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
+  // Eat-the-prompt trigger: incremented on every send so the mascot can run
+  // the cosmetic eat animation. The send flow itself never waits on it.
+  const [eatToken, setEatToken] = useState(0);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [capture, dispatchCapture] = useReducer(captureReducer, initialCaptureState);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -119,6 +127,9 @@ export default function App() {
     const s = stateRef.current;
     if (!canSubmit(s) || s.status === 'submitting') return;
     dispatch({ type: 'submit' });
+    // Cosmetic: the ball eats the prompt it just sent. The POST below and
+    // its honest result are unaffected by the animation.
+    setEatToken((t) => t + 1);
     void submitPrompt(s.draft.trim()).then((result) => {
       dispatch(
         result.ok
@@ -206,6 +217,14 @@ export default function App() {
         });
     }
   }, [failCapture]);
+
+  // After a submit settles, focus returns to the panel textarea so the next
+  // prompt can be typed without reaching for the mouse.
+  useEffect(() => {
+    if (state.status === 'done' || state.status === 'error') {
+      textareaRef.current?.focus();
+    }
+  }, [state.status]);
 
   /** Closing the shell returns to rest: cancel any live capture. */
   const handleClose = useCallback(() => {
@@ -296,6 +315,7 @@ export default function App() {
               ? { durationMs: tts.durationMs ?? 0, startedAtMs: tts.startedAtMs ?? 0 }
               : null
           }
+          eatToken={eatToken}
           onEyePress={() => dispatch({ type: 'toggle' })}
         />
       </Canvas>
@@ -417,38 +437,64 @@ export default function App() {
         return null;
       })}
 
+      {/* The prompt panel beside the ball (design/pip-mascot.md, "Prompt
+          panel"): a wide glassy rounded rectangle — deep blue translucent,
+          bright cyan glowing border and halo — opened by pressing the visor.
+          Left to right: the 4-point sparkle icon, the textarea (Enter sends,
+          Shift+Enter newlines) and the cyan send arrow. The ball keeps its
+          alive reaction while the panel is open; on send it eats the prompt. */}
       {state.open && (
-        <div className="prompt-shell">
+        <section
+          className="prompt-panel"
+          aria-label="Prompt panel"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') handleClose();
+          }}
+        >
           <div className="prompt-row">
-            <input
+            <svg className="prompt-sparkle" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M12 2.5l2.05 7.45L21.5 12l-7.45 2.05L12 21.5l-2.05-7.45L2.5 12l7.45-2.05z"
+                fill="currentColor"
+              />
+            </svg>
+            <textarea
+              ref={textareaRef}
               className="prompt-input"
-              type="text"
               value={state.draft}
-              placeholder="ask PIP…"
+              placeholder="Escribe tu prompt..."
+              rows={3}
               autoFocus
               disabled={state.status === 'submitting'}
+              aria-label="Prompt"
               onChange={(e) => dispatch({ type: 'draft', text: e.target.value })}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') submit();
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  submit();
+                }
               }}
             />
             <button
               className="prompt-send"
               type="button"
               disabled={state.status === 'submitting' || !canSubmit(state)}
+              aria-label="Send prompt"
               onClick={submit}
             >
-              ↵
-            </button>
-            <button
-              className="prompt-close"
-              type="button"
-              aria-label="close prompt shell"
-              onClick={handleClose}
-            >
-              ×
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3.4 20.4l17.6-8.4L3.4 3.6l-.01 6.53L15 12 3.39 13.87z" fill="currentColor" />
+              </svg>
             </button>
           </div>
+          <button
+            className="prompt-close"
+            type="button"
+            aria-label="Close prompt panel"
+            onClick={handleClose}
+          >
+            ×
+          </button>
           {state.status === 'submitting' && (
             <div className="prompt-busy" aria-live="polite">…</div>
           )}
@@ -464,7 +510,7 @@ export default function App() {
           {state.status === 'error' && state.error !== null && (
             <div className="prompt-error" aria-live="polite">{state.error}</div>
           )}
-        </div>
+        </section>
       )}
     </div>
   );

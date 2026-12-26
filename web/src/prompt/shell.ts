@@ -1,8 +1,9 @@
 /**
  * Pure prompt-shell state.
  *
- * The shell is the mouth opening wide with a floating glassy prompt bar that
- * takes the text (design/pip-mascot.md, visual contract). This module owns
+ * The shell is the prompt panel beside the ball (design/pip-mascot.md,
+ * "Prompt panel"): pressing the visor opens it and the text is typed in the
+ * panel, not in the mouth. This module owns
  * the state machine — open/closed, draft text, and the submit lifecycle
  * (idle → submitting → done | error) — with NO DOM, NO fetch and NO three.js,
  * so every transition is testable in isolation. The scene and the overlay
@@ -20,7 +21,7 @@ export type SubmitStatus = 'idle' | 'submitting' | 'done' | 'error';
 
 /** Full shell state. */
 export interface ShellState {
-  /** Whether the prompt shell (mouth wide open + glassy bar) is visible. */
+  /** Whether the prompt panel beside the ball is open. */
   open: boolean;
   /** Current draft text in the bar. */
   draft: string;
