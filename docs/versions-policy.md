@@ -157,40 +157,56 @@ and the consumed contracts were re-verified against the pinned local code.
   `istari/saruman` diff is a `capabilities.md` doc edit). No
   readaptation; the pin stands.
 
-Verified (2026-12-26): Rhizoma `v2.1.0` (tag → `58287d1`), the version
-actually installed on this machine — the pin moves from `v0.9.0` to the
-installed Rust release (odd/tasks/pip-e2e-harness.md, S2). jai_faust stays
+Verified (2026-12-26): Rhizoma `v2.1.0` (tag → `58287d1`) — the pin moves
+from `v0.9.0` to the installed Rust release. jai_faust stays
 `v2.1.2`, jai_istari stays `v1.3.0`, jai_sandbox stays `6dc57e0`,
 jai-inference stays `v0.4.0`.
 
-- Rhizoma v2.1.0: verified against the installed binary
-  (`/Users/javitxy/.local/bin/rhiz`, resolves from PATH) and the tag tree
-  (`git rev-list -1 v2.1.0` → `58287d1`). The consumption contract is
-  unchanged: the verbs PIP invokes exist with exactly the flags PIP's
-  adapter uses (`search --query`, `context --query --max-tokens <n>`), each
-  emits one JSON document on stdout, and the exit codes are 0 (success) /
-  1 (runtime or validation error) / 2 (usage) — the CLI's own epilog states
-  the same contract (`rhizoma-cli/src/parser.rs`: "one JSON document on
-  stdout, exit codes 0/1/2"). Live read-only runs: `rhiz doctor` exits 0
-  with `ok: true`; `rhiz search --query "pip agent"` exits 0 with one JSON
-  document (top-level `abstained`, `degraded_reason(s)`, `explanations`,
-  `features`, `plan_trace`, `results`); `rhiz context --query "pip agent"
-  --max-tokens 500` exits 0 with the bundle document (`command`, `query`,
-  `text`, `items`, `dropped`, `tokens_used`, `max_tokens`, `truncated`,
-  `store`, `plan_id`, `semantic_provider`); usage errors exit 2 (`rhiz
-  --version` is not a verb, `rhiz search` without `--query`, unknown verb).
+- Rhizoma v2.1.0: the pin is the jai_rizhoma tag `v2.1.0` (commit
+  `58287d1`, a Rust workspace; `rhizoma-cli` builds the `rhiz` binary).
+  The `rhiz` binary itself is installed separately by the user — it is not
+  built from this repo and go.mod has zero Rhizoma dependencies — so the
+  record below is what was observed on this machine against that installed
+  binary; it cites no path or note outside the repo, and the observed
+  envelope is executable-pinned in-repo (see below). The consumption
+  contract is unchanged: the verbs PIP invokes exist with exactly the flags
+  PIP's adapter uses (`search --query`, `context --query --max-tokens <n>`),
+  each emits one JSON document on stdout, and the exit codes are 0
+  (success) / 1 (runtime or validation error) / 2 (usage) — the CLI's own
+  epilog states the same contract (`rhizoma-cli/src/parser.rs`: "one JSON
+  document on stdout, exit codes 0/1/2"). Observed read-only probes
+  (2026-12-26, installed binary resolved from PATH):
+  - `rhiz doctor` → exit 0, one JSON document with `ok: true` and
+    top-level members `command`, `embed`, `provider`, `rerank`,
+    `local_store`, `local_only_guard`, `local_only_protected_by`,
+    `settings_local_only`, `issues`.
+  - `rhiz search --query "pip agent"` → exit 0, one JSON document;
+    top-level members `abstain_reason`, `abstained`, `degraded_reason`,
+    `degraded_reasons`, `explanations`, `features`, `plan_trace`,
+    `results` (each result carries `id`, `title`, `content`, `tier`,
+    `fusion_score` and the per-signal scores).
+  - `rhiz context --query "pip agent" --max-tokens 500` → exit 0, the
+    bundle document; top-level members `command`, `query`, `text`,
+    `items`, `dropped`, `tokens_used`, `max_tokens`, `truncated`, `store`,
+    `plan_id`, `semantic_provider` (the real CLI also emits
+    `degraded_reason`/`degraded_reasons` on this document).
+  - usage-error probes → exit 2: `rhiz --version` (not a verb), `rhiz
+    search` without `--query`, unknown verb.
   Field-level drift only: the document envelopes gained members relative to
   the v0.9.0 shapes (`results[].score` → per-signal scores + `tier`;
   context gained `command`/`query`/`store`/`truncated` etc.) — PIP's adapter
   returns the document verbatim and checks only exit code + non-empty
   stdout, so no field-level contract exists to drift; no adapter code
-  change. The test fixtures in `internal/memory/rhizoma_test.go` were
-  refreshed to the observed v2.1.0 envelope so the documented surface stays
-  honest. Note: `rhiz context --max-tokens 0` exits 0 on the real CLI;
-  PIP still refuses a non-positive budget before invoking (its own stricter
-  policy, unchanged). The honest-failure behavior (missing binary, non-zero
-  exit, empty document, timeout) is unchanged and pinned by the memory
-  tests.
+  change. The observed envelope is executable-pinned in the repo:
+  `internal/memory/rhizoma_test.go` carries the refreshed fixtures and
+  `internal/memory/rhizoma_surface_test.go` parses them, asserting the
+  members listed above — plus an opt-in live probe that re-runs the same
+  assertions against the installed binary when it exists (`PIP_RHIZ_BIN` or
+  PATH) — so envelope drift fails a test. Note: `rhiz context --max-tokens
+  0` exits 0 on the real CLI; PIP still refuses a non-positive budget
+  before invoking (its own stricter policy, unchanged). The honest-failure
+  behavior (missing binary, non-zero exit, empty document, timeout) is
+  unchanged and pinned by the memory tests.
 
 ## The rule: the pin is a deliberate request, never silent
 
