@@ -102,6 +102,41 @@
 // already has a running run is refused honestly (400, exitCode 1) — the
 // registry never silently loses a run's cancel handle.
 //
+// The session management surface adds two more routes (additive — the
+// frozen response shapes above stay exact):
+//
+//	GET /api/sessions — lists the durable session records in
+//	PIP_SESSION_DIR (S6: the active-sessions selector).
+//
+//	  success: {"ok": true, "sessions": [{"id", "status", "prompt",
+//	           "lastCompleted", "repo", "provider", "plan", "results"}
+//	           ...], "exitCode": 0}  (HTTP 200)
+//	  failure: {"ok": false, "error": "<message>", "exitCode": <n>}
+//
+//	most recently active first (the record's last write time, descending);
+//	"sessions" is always present on success — an empty array when the
+//	store is disabled (PIP_SESSION_DIR unset: the honest empty signal, never
+//	a crash) or holds no records. Optional entry fields are omitted when
+//	empty.
+//
+//	POST /api/sessions/discard, Content-Type application/json, body
+//	{"session": "<id>"} — deletes the session's record file, its residues
+//	(S7: discard a session).
+//
+//	  success: {"ok": true, "exitCode": 0}  (HTTP 200)
+//	  failure: {"ok": false, "error": "<message>", "exitCode": <n>}
+//
+//	malformed JSON, missing/empty session, invalid id (path traversal) →
+//	  exitCode 1, HTTP 400
+//	unknown session → exitCode 1, HTTP 404 (named error, never a fake
+//	success); store disabled → the same honest 404 naming the disabled
+//	store
+//	session with a run in flight → exitCode 1, HTTP 409: the live run's
+//	  record is never deleted under it — cancel it first (POST /api/cancel),
+//	  then discard. A record whose status is "running" with no run in the
+//	  registry is a stale record (crashed run): discard proceeds — that is
+//	  exactly the residue cleanup.
+//
 // Only these routes are exposed; everything else is 404.
 package serve
 
@@ -141,6 +176,10 @@ var (
 	// a session id that already has a running run: the registry never
 	// silently loses a run's cancel handle.
 	ErrSessionBusy = errors.New("session already running")
+	// ErrSessionRunning names the refusal of a discard while the session
+	// has a run in flight: the live run's record is never deleted under it
+	// — cancel the run first (POST /api/cancel), then discard.
+	ErrSessionRunning = errors.New("session still running")
 )
 
 // runStatus is the lifecycle status of a registered run.
@@ -210,6 +249,18 @@ func (r *runRegistry) cancel(session string) error {
 	}
 	e.cancel()
 	return nil
+}
+
+// running reports whether the session has a run in flight: the registry is
+// the source of truth for live runs, so the discard surface consults it
+// before deleting a session's record (a live run's record is never deleted
+// under it; a stale "running" record of a crashed run is not in the
+// registry and discards cleanly).
+func (r *runRegistry) running(session string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.runs[session]
+	return ok && e.status == runRunning
 }
 
 // DefaultAddr is the default listen address: loopback only.
@@ -332,9 +383,11 @@ func New(opts Options) (http.Handler, error) {
 
 // ServeHTTP routes the exposed surfaces: POST /api/prompt runs the mini
 // loop once, POST /api/cancel cancels a running run by session id,
-// POST /api/stt bridges a wav capture to the STT upstream, POST /api/tts
-// bridges response text to the TTS upstream, and GET / and static assets
-// serve the dist directory. Everything else is 404.
+// GET /api/sessions lists the durable session records, POST
+// /api/sessions/discard deletes a session's record file, POST /api/stt
+// bridges a wav capture to the STT upstream, POST /api/tts bridges
+// response text to the TTS upstream, and GET / and static assets serve the
+// dist directory. Everything else is 404.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/prompt":
@@ -349,6 +402,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleCancel(w, r)
+	case r.URL.Path == "/api/sessions":
+		if r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleSessionsList(w, r)
+	case r.URL.Path == "/api/sessions/discard":
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleSessionDiscard(w, r)
 	case r.URL.Path == "/api/stt":
 		if r.Method != http.MethodPost {
 			http.NotFound(w, r)
@@ -758,6 +823,151 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeCancel(w, http.StatusOK, cancelResponse{OK: true, ExitCode: 0})
+}
+
+// sessionSummary is one entry of the GET /api/sessions list: the selector
+// fields of a durable session record (S6). Optional fields are omitted when
+// empty; lastCompleted is always present (0 and -1 are meaningful states).
+type sessionSummary struct {
+	ID            string   `json:"id"`
+	Status        string   `json:"status"`
+	Prompt        string   `json:"prompt,omitempty"`
+	LastCompleted int      `json:"lastCompleted"`
+	Repo          string   `json:"repo,omitempty"`
+	Provider      string   `json:"provider,omitempty"`
+	Plan          []string `json:"plan,omitempty"`
+	Results       []string `json:"results,omitempty"`
+}
+
+// sessionsResponse is the additive list envelope: success
+// {"ok": true, "sessions": [...], "exitCode": 0} — "sessions" is always
+// present on success (an empty array when the store is disabled or holds no
+// records) — failure {"ok": false, "error": "<message>", "exitCode": <n>}.
+// The frozen {ok, response|error, exitCode} family stays exact: no
+// "response" key on either shape.
+type sessionsResponse struct {
+	OK       bool             `json:"ok"`
+	Sessions []sessionSummary `json:"sessions"`
+	Error    string           `json:"error,omitempty"`
+	ExitCode int              `json:"exitCode"`
+}
+
+func writeSessions(w http.ResponseWriter, status int, body sessionsResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// handleSessionsList lists the durable session records in the declared
+// state directory (S6), most recently active first. The store-disabled case
+// (PIP_SESSION_DIR unset) is the honest empty signal — ok:true with an
+// empty session list, never a crash and never invented records. A record
+// that cannot be read or parsed fails honestly (500, exitCode 2 — the state
+// store is the upstream component behind this endpoint).
+func (s *Server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
+	st := session.FromEnv()
+	recs, err := st.List()
+	if err != nil {
+		if errors.Is(err, session.ErrStoreDisabled) {
+			writeSessions(w, http.StatusOK, sessionsResponse{
+				OK:       true,
+				Sessions: []sessionSummary{},
+				ExitCode: 0,
+			})
+			return
+		}
+		writeSessions(w, http.StatusInternalServerError, sessionsResponse{
+			Error:    err.Error(),
+			ExitCode: 2,
+		})
+		return
+	}
+	summaries := make([]sessionSummary, 0, len(recs))
+	for _, rec := range recs {
+		summaries = append(summaries, sessionSummary{
+			ID:            rec.SessionID,
+			Status:        rec.Status,
+			Prompt:        rec.Prompt,
+			LastCompleted: rec.LastCompleted,
+			Repo:          rec.Repo,
+			Provider:      rec.Provider,
+			Plan:          rec.Plan,
+			Results:       rec.Results,
+		})
+	}
+	writeSessions(w, http.StatusOK, sessionsResponse{OK: true, Sessions: summaries, ExitCode: 0})
+}
+
+// discardRequest is the /api/sessions/discard request body: {"session":
+// "<id>"} — the same POST+JSON style as the cancel route.
+type discardRequest struct {
+	Session string `json:"session"`
+}
+
+// discardResponse is the discard envelope: success
+// {"ok": true, "exitCode": 0}, failure {"ok": false, "error": "<message>",
+// "exitCode": <n>} — the same honest envelope family as POST /api/cancel.
+type discardResponse struct {
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	ExitCode int    `json:"exitCode"`
+}
+
+func writeDiscard(w http.ResponseWriter, status int, body discardResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// handleSessionDiscard deletes the posted session's record file — its
+// residues (S7). The session id goes through the store's path-traversal
+// guard (validSessionID) before anything is deleted. A session with a run
+// in flight is refused (409, the named running error): the live run's
+// record is never deleted under it — cancel it first, then discard. A
+// record whose status is "running" with no run in the registry is a stale
+// record (crashed run): discard proceeds. Unknown sessions (404), invalid
+// ids (400) and the disabled store (404, naming it) answer honestly —
+// never a fake success.
+func (s *Server) handleSessionDiscard(w http.ResponseWriter, r *http.Request) {
+	var req discardRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeDiscard(w, http.StatusBadRequest, discardResponse{
+			Error:    "discard request: malformed JSON body: " + err.Error(),
+			ExitCode: 1,
+		})
+		return
+	}
+	if req.Session == "" {
+		writeDiscard(w, http.StatusBadRequest, discardResponse{
+			Error:    "discard request: session is empty",
+			ExitCode: 1,
+		})
+		return
+	}
+	if s.runs.running(req.Session) {
+		writeDiscard(w, http.StatusConflict, discardResponse{
+			Error: fmt.Sprintf("discard: %v %q: cancel it first (POST /api/cancel), then discard",
+				ErrSessionRunning, req.Session),
+			ExitCode: 1,
+		})
+		return
+	}
+	st := session.FromEnv()
+	if err := st.Discard(req.Session); err != nil {
+		// Honest named outcomes: invalid id (400), unknown session or
+		// disabled store (404, the message names the real condition) —
+		// never a fake success.
+		switch {
+		case errors.Is(err, session.ErrInvalidSessionID):
+			writeDiscard(w, http.StatusBadRequest, discardResponse{Error: err.Error(), ExitCode: 1})
+		case errors.Is(err, session.ErrUnknownSession), errors.Is(err, session.ErrStoreDisabled):
+			writeDiscard(w, http.StatusNotFound, discardResponse{Error: err.Error(), ExitCode: 1})
+		default:
+			writeDiscard(w, http.StatusInternalServerError, discardResponse{Error: err.Error(), ExitCode: 2})
+		}
+		return
+	}
+	writeDiscard(w, http.StatusOK, discardResponse{OK: true, ExitCode: 0})
 }
 
 // runLoop runs the mini loop once with the prompt, through the same code

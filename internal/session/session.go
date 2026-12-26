@@ -22,8 +22,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // The session record statuses (S3): a record is written at step boundaries
@@ -210,6 +212,97 @@ func (s *Store) Load(session string) (Record, error) {
 		return Record{}, fmt.Errorf("load: parse record %q: %w", session, err)
 	}
 	return rec, nil
+}
+
+// List reads every session record in the state directory and returns them
+// most recently active first: the record file's modification time — the
+// last step boundary the run wrote — descending, with ties broken by
+// session id so the order is deterministic (S6: the session selector).
+//
+// The scan reads only regular <id>.json files whose id names a record
+// file; directories, non-json files, the store's transient write temps
+// (.pip-session-*.tmp) and ids that cannot name a record file are foreign
+// and ignored. A disabled store fails with the named ErrStoreDisabled; a
+// missing directory is the honest empty list (a fresh declaration); a
+// record that cannot be parsed fails honestly — never a silently skipped
+// corrupt record.
+func (s *Store) List() ([]Record, error) {
+	if !s.Enabled() {
+		return nil, ErrStoreDisabled
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list: read %s: %w", s.dir, err)
+	}
+	type dated struct {
+		rec Record
+		mod time.Time
+	}
+	var found []dated
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".json")
+		if !validSessionID(id) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			return nil, fmt.Errorf("list: stat %s: %w", e.Name(), err)
+		}
+		rec, err := s.Load(id)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, dated{rec: rec, mod: info.ModTime()})
+	}
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].mod.Equal(found[j].mod) {
+			return found[i].rec.SessionID < found[j].rec.SessionID
+		}
+		return found[i].mod.After(found[j].mod)
+	})
+	recs := make([]Record, 0, len(found))
+	for _, d := range found {
+		recs = append(recs, d.rec)
+	}
+	return recs, nil
+}
+
+// Discard deletes the session's record file from the state directory — the
+// residue cleanup of a session (S7). The record file is the only per-session
+// artifact the store leaves behind: the atomic write's temp file is renamed
+// over the record (or removed on failure), so there is no other residue to
+// clean.
+//
+// A disabled store fails with the named ErrStoreDisabled; an invalid id
+// with the named ErrInvalidSessionID (the path-traversal guard, the same
+// one Load enforces); an unknown session with the named ErrUnknownSession —
+// honest named failures, never a silent success. Discarding a record whose
+// status is "running" is the store's job to allow: whether a run is actually
+// in flight is the serve run registry's knowledge, and the caller refuses a
+// live run before calling Discard (a stale "running" record of a crashed
+// run is exactly the residue this cleanup exists for).
+func (s *Store) Discard(session string) error {
+	if !s.Enabled() {
+		return ErrStoreDisabled
+	}
+	if !validSessionID(session) {
+		return fmt.Errorf("discard: %w %q", ErrInvalidSessionID, session)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Remove(s.path(session)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("discard: %w %q", ErrUnknownSession, session)
+		}
+		return fmt.Errorf("discard: remove %s: %w", s.path(session), err)
+	}
+	return nil
 }
 
 // Failures returns the number of sink failures counted so far (broken sinks

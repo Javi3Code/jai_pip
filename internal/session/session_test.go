@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testRecord() Record {
@@ -201,6 +202,236 @@ func TestSaveCreatesTheStateDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "pip-test.json")); err != nil {
 		t.Errorf("record not written under the created directory: %v", err)
+	}
+}
+
+// TestListEmptyDir pins the listing contract on a fresh declaration: an
+// empty — or never-written — state directory lists no records: an honest
+// empty list, never an error and never invented records.
+func TestListEmptyDir(t *testing.T) {
+	st := NewStore(t.TempDir())
+	recs, err := st.List()
+	if err != nil {
+		t.Fatalf("List on an empty state dir: %v", err)
+	}
+	if len(recs) != 0 {
+		t.Errorf("List on an empty state dir = %v, want no records", recs)
+	}
+	fresh := NewStore(filepath.Join(t.TempDir(), "fresh"))
+	recs, err = fresh.List()
+	if err != nil {
+		t.Fatalf("List on a never-written state dir: %v", err)
+	}
+	if len(recs) != 0 {
+		t.Errorf("List on a never-written state dir = %v, want no records", recs)
+	}
+}
+
+// TestListMostRecentFirst pins the listing order (S6): records come back
+// most recently active first — the record file's modification time (the
+// last step boundary the run wrote) descending.
+func TestListMostRecentFirst(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	base := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		id  string
+		age time.Duration
+	}{
+		{"sess-old", 2 * time.Hour},
+		{"sess-mid", time.Hour},
+		{"sess-new", 0},
+	} {
+		rec := testRecord()
+		rec.SessionID = tc.id
+		if err := st.Save(rec); err != nil {
+			t.Fatalf("Save(%s): %v", tc.id, err)
+		}
+		mtime := base.Add(-tc.age)
+		if err := os.Chtimes(filepath.Join(dir, tc.id+".json"), mtime, mtime); err != nil {
+			t.Fatalf("chtimes %s: %v", tc.id, err)
+		}
+	}
+	recs, err := st.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	want := []string{"sess-new", "sess-mid", "sess-old"}
+	if len(recs) != len(want) {
+		t.Fatalf("List returned %d records, want %d: %+v", len(recs), len(want), recs)
+	}
+	for i, id := range want {
+		if recs[i].SessionID != id {
+			t.Errorf("List[%d] = %q, want %q (most recently active first)", i, recs[i].SessionID, id)
+		}
+	}
+}
+
+// TestListTieBreakBySessionID pins the deterministic order: records last
+// written at the same time come back ordered by session id.
+func TestListTieBreakBySessionID(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	mtime := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, id := range []string{"sess-b", "sess-a"} {
+		rec := testRecord()
+		rec.SessionID = id
+		if err := st.Save(rec); err != nil {
+			t.Fatalf("Save(%s): %v", id, err)
+		}
+		if err := os.Chtimes(filepath.Join(dir, id+".json"), mtime, mtime); err != nil {
+			t.Fatalf("chtimes %s: %v", id, err)
+		}
+	}
+	recs, err := st.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(recs) != 2 || recs[0].SessionID != "sess-a" || recs[1].SessionID != "sess-b" {
+		t.Errorf("List = %v, want [sess-a sess-b] (id tie-break)", recs)
+	}
+}
+
+// TestListDisabledStore pins the honest failure: a disabled store (no
+// declaration) fails List with the named ErrStoreDisabled — the serve
+// surface turns that into an honest empty list; the store itself never
+// invents records.
+func TestListDisabledStore(t *testing.T) {
+	var st *Store
+	if _, err := st.List(); !errors.Is(err, ErrStoreDisabled) {
+		t.Errorf("List on a nil store = %v, want it to wrap the named ErrStoreDisabled", err)
+	}
+	if _, err := NewStore("").List(); !errors.Is(err, ErrStoreDisabled) {
+		t.Errorf("List on an empty-dir store = %v, want it to wrap the named ErrStoreDisabled", err)
+	}
+}
+
+// TestListCorruptRecordIsHonest pins the honesty rule for the scan: a
+// record file that cannot be parsed fails the listing honestly — never a
+// silently skipped corrupt record.
+func TestListCorruptRecordIsHonest(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("write corrupt record: %v", err)
+	}
+	if _, err := NewStore(dir).List(); err == nil {
+		t.Fatal("List with a corrupt record: expected an honest error, got nil")
+	}
+}
+
+// TestListIgnoresForeignEntries pins the scan rule: only regular <id>.json
+// files whose id names a record file are records. Directories, non-json
+// files, the store's transient write temps and ids that cannot name a
+// record file are foreign and ignored.
+func TestListIgnoresForeignEntries(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	if err := st.Save(testRecord()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "sub.json"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, name := range []string{"notes.txt", ".pip-session-abc.tmp", ".json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	recs, err := st.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(recs) != 1 || recs[0].SessionID != "pip-test" {
+		t.Errorf("List = %v, want exactly the one record file", recs)
+	}
+}
+
+// TestDiscardDeletesRecord pins the S7 residue cleanup: Discard removes the
+// session's record file — the only per-session residue the store leaves —
+// and the session then loads as the named ErrUnknownSession.
+func TestDiscardDeletesRecord(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	if err := st.Save(testRecord()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := st.Discard("pip-test"); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pip-test.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("record file still present after Discard: %v", err)
+	}
+	if _, err := st.Load("pip-test"); !errors.Is(err, ErrUnknownSession) {
+		t.Errorf("Load after Discard = %v, want it to wrap the named ErrUnknownSession", err)
+	}
+}
+
+// TestDiscardUnknownSession pins the honest failure: a session id with no
+// record fails Discard with the named ErrUnknownSession — never a silent
+// success.
+func TestDiscardUnknownSession(t *testing.T) {
+	st := NewStore(t.TempDir())
+	if err := st.Discard("pip-nope"); !errors.Is(err, ErrUnknownSession) {
+		t.Errorf("Discard(unknown) = %v, want it to wrap the named ErrUnknownSession", err)
+	}
+}
+
+// TestDiscardInvalidSessionID pins the path-traversal guard on the delete
+// path: a session id that cannot name a record file fails with the named
+// ErrInvalidSessionID and never deletes anything — inside or outside the
+// state directory.
+func TestDiscardInvalidSessionID(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "state")
+	st := NewStore(dir)
+	if err := st.Save(testRecord()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	// A file one level above the state directory that a traversal id
+	// ("../escape") would resolve to: it must survive the rejected discard.
+	outside := filepath.Join(root, "escape.json")
+	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	for _, id := range []string{"", ".", "..", "../escape", "a/b", "/abs/path"} {
+		if err := st.Discard(id); !errors.Is(err, ErrInvalidSessionID) {
+			t.Errorf("Discard(%q) = %v, want it to wrap the named ErrInvalidSessionID", id, err)
+		}
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("a traversal discard deleted the file outside the state directory: %v", err)
+	}
+	if _, err := st.Load("pip-test"); err != nil {
+		t.Errorf("the state record was touched by a rejected discard: %v", err)
+	}
+}
+
+// TestDiscardDisabledStore pins the honest failure: a disabled store fails
+// Discard with the named ErrStoreDisabled — never a silent success.
+func TestDiscardDisabledStore(t *testing.T) {
+	var st *Store
+	if err := st.Discard("pip-test"); !errors.Is(err, ErrStoreDisabled) {
+		t.Errorf("Discard on a nil store = %v, want it to wrap the named ErrStoreDisabled", err)
+	}
+}
+
+// TestDiscardLeavesOtherRecords pins the scope of the residue cleanup:
+// discarding one session removes only that session's record file.
+func TestDiscardLeavesOtherRecords(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	for _, id := range []string{"keep-me", "discard-me"} {
+		rec := testRecord()
+		rec.SessionID = id
+		if err := st.Save(rec); err != nil {
+			t.Fatalf("Save(%s): %v", id, err)
+		}
+	}
+	if err := st.Discard("discard-me"); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	if _, err := st.Load("keep-me"); err != nil {
+		t.Errorf("the other session's record was touched: %v", err)
 	}
 }
 
