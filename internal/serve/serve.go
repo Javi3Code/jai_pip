@@ -13,10 +13,14 @@
 // fallback (the guard verdict still precedes every command; any sandbox
 // failure fails closed), env PIP_EVENT_LOG=<file> / PIP_EVENTS=1 emit the
 // structured session event stream — silent by default, and a broken sink is
-// counted and ignored: emission never fails a run — and env
-// PIP_SESSION_DIR=<dir> writes the durable session state record (the S3
-// store) under the run's session id, the client's cancel handle, so `pip
-// resume <session>` can continue a serve run. With the trust role resolved
+// counted and ignored: emission never fails a run — and the durable
+// session state record (the S3 store) is written under the run's session
+// id, the client's cancel handle, so `pip resume <session>` can continue a
+// serve run. The state directory is declared by precedence: the
+// -session-dir flag, over env PIP_SESSION_DIR, over the gitignored local
+// default (DefaultSessionDir, under the repo's gitignored tmp/) —
+// sessions persist by default (always-save, S10: local state never enters
+// the repo). With the trust role resolved
 // and env PIP_TRUST_MANIFEST=<manifest> naming a manifest file, every
 // prompt run verifies the working repo against the manifest before
 // executing any command — fail-closed: a mismatch (trust.TrustMismatchError)
@@ -24,21 +28,31 @@
 // surfaces the named error through the frozen honest error path; unset
 // means no manifest was declared — an honest skip (TRUST_VERIFIED outcome
 // skipped), never a silent verification claim. The persistence integration
-// is additive: the frozen response shapes stay exact, default off writes no
-// state, and a broken state sink is counted and ignored — persistence never
-// fails a run.
+// is additive: the frozen response shapes stay exact (the additive
+// "session" field is omitempty), a broken state sink is counted and
+// ignored — persistence never fails a run.
 //
 // The API contract (frozen — do not diverge):
 //
 //	POST /api/prompt, Content-Type application/json, body {"prompt": "<text>"}
-//	  success: {"ok": true, "response": "<text>", "exitCode": 0}  (HTTP 200)
+//	  success: {"ok": true, "response": "<text>", "session": "<id>",
+//	           "exitCode": 0}  (HTTP 200)
 //	  failure: {"ok": false, "error": "<message>", "exitCode": <n>}
 //	  empty/missing prompt or malformed JSON → exitCode 1, HTTP 400
+//	  invalid client-supplied session id → exitCode 1, HTTP 400 (the
+//	  boundary guard, before the run registers — never a silent persistence
+//	  no-op)
 //	  loop failure → the mini loop's honest error, with the exitCode field
 //	  mirroring the mini loop's exit code (2 = loop/transport failure
 //	  naming the component), served as HTTP 502 — the loop is the upstream
 //	  component behind this endpoint. Never a silent fallback, never a fake
 //	  success.
+//
+// The success shape's "session" field is additive (omitempty): the run's
+// session id — the client's cancel/continue/discard handle — so the
+// client can adopt a server-minted id. The frozen
+// {ok, response|error, exitCode} family stays exact: the failure shape
+// carries no "session" key.
 //
 //	GET / and static assets serve the -dist directory; when the dist
 //	directory or its index.html is absent, GET / returns HTTP 503 with an
@@ -97,16 +111,32 @@
 // A /api/prompt run registers itself under its session id in a per-request
 // run registry: the client's optional "session" field in the request body
 // ({"prompt": "...", "session": "..."}) is the run's cancel handle; when
-// absent the server declares a fresh session id and the response shapes
-// stay byte-identical. A second concurrent run declaring a session id that
+// absent the server declares a fresh session id and returns it in the
+// additive "session" field of the success response. The client-supplied
+// id is validated at the boundary (session.IsValid — the store's
+// path-traversal guard) BEFORE the run registers: an invalid id is
+// rejected with an honest 400 / exitCode 1, never a silent persistence
+// no-op. A second concurrent run declaring a session id that
 // already has a running run is refused honestly (400, exitCode 1) — the
 // registry never silently loses a run's cancel handle.
+//
+// Continuing a session: a prompt whose session id already has a durable
+// record continues that session's conversation — the prior conversation
+// (the record's real prompt, plan and results, with the prior run status)
+// is folded into the run's prompt as a delimited context section, so the
+// prior context is preserved instead of silently overwritten (the new
+// prompt drives the new run; the report never claims a resume that did
+// not happen). An unknown session is a fresh run — no context is
+// invented. A record that cannot be read or parsed is a broken-sink
+// condition: S3 neutrality holds — the run proceeds fresh under the same
+// id (persistence never fails a run).
 //
 // The session management surface adds two more routes (additive — the
 // frozen response shapes above stay exact):
 //
-//	GET /api/sessions — lists the durable session records in
-//	PIP_SESSION_DIR (S6: the active-sessions selector).
+//	GET /api/sessions — lists the durable session records in the
+//	declared session state directory (-session-dir > PIP_SESSION_DIR >
+//	the gitignored local default; S6: the active-sessions selector).
 //
 //	  success: {"ok": true, "sessions": [{"id", "status", "prompt",
 //	           "lastCompleted", "repo", "provider", "plan", "results"}
@@ -114,8 +144,8 @@
 //	  failure: {"ok": false, "error": "<message>", "exitCode": <n>}
 //
 //	most recently active first (the record's last write time, descending);
-//	"sessions" is always present on success — an empty array when the
-//	store is disabled (PIP_SESSION_DIR unset: the honest empty signal, never
+//	"sessions" is always present on success — an empty array when no state
+//	directory is declared (the honest empty signal, never
 //	a crash) or holds no records. Optional entry fields are omitted when
 //	empty.
 //
@@ -266,6 +296,27 @@ func (r *runRegistry) running(session string) bool {
 // DefaultAddr is the default listen address: loopback only.
 const DefaultAddr = "127.0.0.1:8798"
 
+// DefaultSessionDir is the durable session state directory `pip serve`
+// falls back to when neither -session-dir nor env PIP_SESSION_DIR
+// declares one: a gitignored local folder (the repo's .gitignore ignores
+// tmp/), so sessions persist by default (always-save, S10: local state
+// never enters the repo).
+var DefaultSessionDir = filepath.Join("tmp", "pip-sessions")
+
+// ResolveSessionDir applies the session state directory precedence: the
+// declared flag value wins over env PIP_SESSION_DIR, which wins over the
+// gitignored local default — sessions persist by default (always-save,
+// S10), and the env declaration keeps its meaning (an explicit location).
+func ResolveSessionDir(flagValue string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	if env := os.Getenv("PIP_SESSION_DIR"); env != "" {
+		return env
+	}
+	return DefaultSessionDir
+}
+
 // DefaultSTTURL is the default STT upstream: the host's omlx audio runtime
 // loopback forwarder (stock local-audio-runtime).
 const DefaultSTTURL = "http://127.0.0.1:8082"
@@ -305,6 +356,13 @@ type Options struct {
 	Dist string
 	// Repo is the working repo the mini loop runs against.
 	Repo string
+	// SessionDir is the declared durable session state directory: the CLI
+	// resolves it by precedence (-session-dir flag > env PIP_SESSION_DIR >
+	// DefaultSessionDir, the gitignored local default — sessions persist by
+	// default). Empty keeps the store's env opt-in semantics (the
+	// programmatic/test wiring): the store is declared by env
+	// PIP_SESSION_DIR alone, and disabled when that is unset.
+	SessionDir string
 	// Provider is the resolved declared provider connector the loop speaks
 	// (the CLI resolves it through the provider registry before wiring).
 	Provider agent.Provider
@@ -455,22 +513,27 @@ func (s *Server) writeMissingBuild(w http.ResponseWriter) {
 
 // promptRequest is the request body: {"prompt": "<text>"} plus the
 // optional "session" field — the client's declaration of the run's session
-// id, its cancel handle for POST /api/cancel. When absent the server
-// declares a fresh session id; the frozen response shapes stay exact either
-// way.
+// id, its cancel handle for POST /api/cancel. A non-empty client id is
+// validated at the boundary (session.IsValid) before the run registers;
+// when absent the server declares a fresh session id and returns it in the
+// additive "session" field of the success response.
 type promptRequest struct {
 	Prompt  string `json:"prompt"`
 	Session string `json:"session"`
 }
 
 // promptResponse is the frozen response shape: success
-// {"ok": true, "response": "<text>", "exitCode": 0}, failure
-// {"ok": false, "error": "<message>", "exitCode": <n>}. The omitempty tags
-// keep each shape exact: a success carries no "error" key, a failure carries
-// no "response" key.
+// {"ok": true, "response": "<text>", "session": "<id>", "exitCode": 0},
+// failure {"ok": false, "error": "<message>", "exitCode": <n>}. The
+// "session" field is additive (omitempty): the run's session id — the
+// client's cancel/continue/discard handle — returned on every success so
+// the client can adopt a server-minted id. The frozen
+// {ok, response|error, exitCode} family stays exact: a success carries no
+// "error" key, a failure carries no "response" or "session" key.
 type promptResponse struct {
 	OK       bool   `json:"ok"`
 	Response string `json:"response,omitempty"`
+	Session  string `json:"session,omitempty"`
 	Error    string `json:"error,omitempty"`
 	ExitCode int    `json:"exitCode"`
 }
@@ -718,6 +781,17 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// The client-supplied session id goes through the store's
+	// path-traversal guard at the boundary (session.IsValid): an invalid
+	// id is rejected honestly (400, exitCode 1) BEFORE the run registers —
+	// it never "succeeds" with a silent persistence no-op.
+	if req.Session != "" && !session.IsValid(req.Session) {
+		writeJSON(w, http.StatusBadRequest, promptResponse{
+			Error:    fmt.Errorf("prompt request: %w %q", session.ErrInvalidSessionID, req.Session).Error(),
+			ExitCode: 1,
+		})
+		return
+	}
 	// The run's session id: the client's declaration when present (its
 	// cancel handle for POST /api/cancel), a fresh one otherwise. The run
 	// registers under it so /api/cancel can cancel it; a second concurrent
@@ -740,15 +814,34 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		cancelRun()
 	}()
 
-	// The durable session state store (S3): opt-in by env PIP_SESSION_DIR.
-	// The run's session id — the client's cancel handle — ties the state
-	// record to the cancel flow, so `pip resume <session>` continues a
-	// serve run. Default off is a no-op; a broken sink is counted and
-	// ignored — persistence never fails a run and the frozen response
-	// shapes stay exact.
-	st := session.FromEnv()
+	// The durable session state store (S3): the declared session state
+	// directory (Options.SessionDir — the CLI resolves -session-dir >
+	// PIP_SESSION_DIR > the gitignored local default, so sessions persist
+	// by default), else the env declaration. The run's session id — the
+	// client's cancel handle — ties the state record to the cancel flow,
+	// so `pip resume <session>` continues a serve run. A broken sink is
+	// counted and ignored — persistence never fails a run and the frozen
+	// response shapes stay exact.
+	st := s.store()
 
-	rep, err := s.runLoop(runCtx, req.Prompt, sessionID, st)
+	// Continuing a session (E1-d): a prompt whose session id already has a
+	// durable record continues that session's conversation — the prior
+	// conversation (the record's real prompt, plan and results, with the
+	// prior run status) is folded into the run's prompt as a delimited
+	// context section, so the prior context is preserved instead of being
+	// silently overwritten. An unknown session is a fresh run — no context
+	// is invented. A record that cannot be read or parsed is a broken-sink
+	// condition: S3 neutrality holds here exactly as for writes — counted
+	// and ignored, the run proceeds fresh under the same id (persistence
+	// never fails a run; the prior conversation was already unreadable).
+	prompt := req.Prompt
+	if req.Session != "" && st.Enabled() {
+		if rec, err := st.Load(req.Session); err == nil {
+			prompt = continuationPrompt(rec, req.Prompt)
+		}
+	}
+
+	rep, err := s.runLoop(runCtx, prompt, sessionID, st)
 	if err != nil {
 		// Loop failure: serve the mini loop's honest error — it names the
 		// failing component (faust, the guard, the transport, the repo) —
@@ -765,8 +858,21 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, promptResponse{
 		OK:       true,
 		Response: rep.Render(),
+		Session:  sessionID,
 		ExitCode: 0,
 	})
+}
+
+// store resolves the durable session state store for a request: the
+// declared SessionDir option (what the CLI resolves from -session-dir >
+// PIP_SESSION_DIR > the gitignored local default, so sessions persist by
+// default) wins over the env declaration; with neither, the store keeps
+// its env opt-in semantics (disabled — the programmatic/test wiring).
+func (s *Server) store() *session.Store {
+	if s.opts.SessionDir != "" {
+		return session.NewStore(s.opts.SessionDir)
+	}
+	return session.FromEnv()
 }
 
 // cancelRequest is the /api/cancel request body: {"session": "<id>"}.
@@ -859,13 +965,14 @@ func writeSessions(w http.ResponseWriter, status int, body sessionsResponse) {
 }
 
 // handleSessionsList lists the durable session records in the declared
-// state directory (S6), most recently active first. The store-disabled case
-// (PIP_SESSION_DIR unset) is the honest empty signal — ok:true with an
+// state directory (S6), most recently active first. The no-state-directory
+// case (neither the SessionDir option nor PIP_SESSION_DIR declared) is
+// the honest empty signal — ok:true with an
 // empty session list, never a crash and never invented records. A record
 // that cannot be read or parsed fails honestly (500, exitCode 2 — the state
 // store is the upstream component behind this endpoint).
 func (s *Server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
-	st := session.FromEnv()
+	st := s.store()
 	recs, err := st.List()
 	if err != nil {
 		if errors.Is(err, session.ErrStoreDisabled) {
@@ -952,7 +1059,7 @@ func (s *Server) handleSessionDiscard(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	st := session.FromEnv()
+	st := s.store()
 	if err := st.Discard(req.Session); err != nil {
 		// Honest named outcomes: invalid id (400), unknown session or
 		// disabled store (404, the message names the real condition) —
@@ -984,7 +1091,10 @@ func (s *Server) handleSessionDiscard(w http.ResponseWriter, r *http.Request) {
 // local shell. The session event stream is built from the
 // environment declarations (events.FromEnv): silent by default, a file sink
 // with PIP_EVENT_LOG=<file>, a stderr sink with PIP_EVENTS=1. The durable
-// session state store (session.FromEnv) is opt-in by env PIP_SESSION_DIR:
+// session state store (s.store()) is the declared state directory — the
+// SessionDir option (the CLI resolves -session-dir > PIP_SESSION_DIR >
+// the gitignored local default, so sessions persist by default), else the
+// env declaration:
 // the record is written under the run's session id (the cancel handle) at
 // step boundaries. Each run is one session; emission and persistence are
 // behavior-neutral — a broken sink is counted and ignored, never a run

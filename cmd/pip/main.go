@@ -7,7 +7,7 @@
 //	pip config -repo <path> [-faust-bin <path>]
 //	pip trust record --out <manifest> [-repo <path>]
 //	pip trust verify --manifest <manifest> [-repo <path>]
-//	pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+//	pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
 //
 // The `serve` subcommand bridges the browser prompt shell
 // to the loop: it serves the built web/dist assets and exposes
@@ -109,7 +109,8 @@
 // semantics, and a cancelled run never reports success.
 //
 // The durable session state store is opt-in by env PIP_SESSION_DIR=<dir>
-// (the PIP_EVENT_LOG precedent): with the declaration on, every run writes
+// for `pip -prompt` and `pip resume` (the PIP_EVENT_LOG precedent): with
+// the declaration on, every run writes
 // a session record — session id, repo, prompt, plan steps, per-step
 // results, last completed index and status — at step boundaries, so a
 // cancelled or crashed run leaves a resumable record. `pip resume
@@ -118,6 +119,18 @@
 // never caches or skips a guard verdict and never reports an old result as
 // new. Default off keeps behavior byte-identical; a broken state sink is
 // counted and ignored and never fails a run.
+//
+// `pip serve` is the exception: sessions persist by default (always-save,
+// S10). Its state directory is declared by precedence — the -session-dir
+// flag, over env PIP_SESSION_DIR, over the gitignored local default
+// (serve.DefaultSessionDir, under the repo's gitignored tmp/) — so every
+// served prompt run persists its record without any declaration, and the
+// success response returns the run's session id (the additive "session"
+// field) so the client can cancel, continue or discard it. Continuing a
+// session whose record exists preserves the prior conversation: the
+// record's real prompt, plan and results are folded into the continued
+// run as a delimited context section — never a fake resume, never a
+// silently dropped conversation.
 //
 // Exit codes:
 //
@@ -193,7 +206,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "       pip resume [flags] <session-id>")
 		fmt.Fprintln(stderr, "       pip trust record --out <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip trust verify --manifest <manifest> [-repo <path>]")
-		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
@@ -236,7 +249,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "`pip resume <session-id>` rehydrates it, skips the completed steps and re-runs the")
 		fmt.Fprintln(stderr, "rest through the faust guard — no guard verdict is ever cached or skipped. Default")
 		fmt.Fprintln(stderr, "off: no state is written and behavior is unchanged; a broken state sink is counted")
-		fmt.Fprintln(stderr, "and ignored — persistence never fails a run.")
+		fmt.Fprintln(stderr, "and ignored — persistence never fails a run. `pip serve` persists by default")
+		fmt.Fprintln(stderr, "(-session-dir > PIP_SESSION_DIR > the gitignored local default tmp/pip-sessions).")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
 		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
 		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
@@ -386,12 +400,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	dist := fs.String("dist", "web/dist", "built web assets directory to serve (default: web/dist)")
 	sttURL := fs.String("stt-url", serve.DefaultSTTURL, "STT upstream base URL the /api/stt bridge forwards to (default: http://127.0.0.1:8082 — the host's omlx forwarder)")
 	ttsURL := fs.String("tts-url", serve.DefaultTTSURL, "TTS upstream base URL the /api/tts bridge forwards to (default: http://127.0.0.1:8082 — the host's omlx forwarder)")
+	sessionDir := fs.String("session-dir", "", "durable session state directory (precedence: this flag > env PIP_SESSION_DIR > the gitignored local default tmp/pip-sessions — sessions persist by default)")
 	repo := fs.String("repo", "", "path to the working repo the prompt loop runs against")
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Serves the built web prompt shell (the -dist directory) and bridges the")
 		fmt.Fprintln(stderr, "browser to the agent loop: POST /api/prompt with body {\"prompt\": \"<text>\"}")
@@ -437,6 +452,17 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "GET / fails with 503 naming the missing build. Only these routes are")
 		fmt.Fprintln(stderr, "exposed; everything else is 404. Binds loopback by default.")
 		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Sessions persist by default (always-save, S10): the durable session state")
+		fmt.Fprintln(stderr, "directory is declared by precedence — -session-dir, over env PIP_SESSION_DIR,")
+		fmt.Fprintln(stderr, "over the gitignored local default tmp/pip-sessions. Every prompt run writes its")
+		fmt.Fprintln(stderr, "record at step boundaries and the success response returns the run's session id")
+		fmt.Fprintln(stderr, "(additive \"session\" field) — the client's cancel/continue/discard handle.")
+		fmt.Fprintln(stderr, "Continuing a session whose record exists preserves the prior conversation:")
+		fmt.Fprintln(stderr, "the record's real prompt, plan and results are folded into the continued run as")
+		fmt.Fprintln(stderr, "a delimited context section — never a fake resume, never a silently dropped")
+		fmt.Fprintln(stderr, "conversation. A client-supplied session id is validated at the boundary: an")
+		fmt.Fprintln(stderr, "invalid id is rejected with an honest 400 before the run registers.")
+		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the server is listening")
 		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter)")
@@ -481,22 +507,23 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	p := resolved.Provider
 
 	handler, err := serve.New(serve.Options{
-		Dist:     *dist,
-		Repo:     *repo,
-		Provider: p,
-		Memory:   resolved.Memory,
-		Trust:    resolved.Trust,
-		Resolver: *resolver,
-		FaustBin: *faustBin,
-		STTURL:   *sttURL,
-		TTSURL:   *ttsURL,
+		Dist:       *dist,
+		Repo:       *repo,
+		SessionDir: serve.ResolveSessionDir(*sessionDir),
+		Provider:   p,
+		Memory:     resolved.Memory,
+		Trust:      resolved.Trust,
+		Resolver:   *resolver,
+		FaustBin:   *faustBin,
+		STTURL:     *sttURL,
+		TTSURL:     *ttsURL,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, resolver: %s, provider: %s, stt-url: %s, tts-url: %s)\n",
-		*addr, *dist, *repo, *resolver, set.Inference, *sttURL, *ttsURL)
+	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, session-dir: %s, resolver: %s, provider: %s, stt-url: %s, tts-url: %s)\n",
+		*addr, *dist, *repo, serve.ResolveSessionDir(*sessionDir), *resolver, set.Inference, *sttURL, *ttsURL)
 	srv := &http.Server{Addr: *addr, Handler: handler}
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)

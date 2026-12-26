@@ -23,8 +23,9 @@ import (
 // TestServePersistsSessionStateUnderCancelHandle pins the additive
 // integration: with PIP_SESSION_DIR declared, a /api/prompt run writes its
 // session record under the run's session id (the cancel handle), completed
-// with every step preserved — and the frozen success shape stays exact
-// (only the ok/response/exitCode keys).
+// with every step preserved — and the success shape stays exact: the
+// frozen {ok, response, exitCode} family plus the additive "session"
+// field (the run's session id), and nothing else.
 func TestServePersistsSessionStateUnderCancelHandle(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv("PIP_SESSION_DIR", stateDir)
@@ -34,13 +35,17 @@ func TestServePersistsSessionStateUnderCancelHandle(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
-	// The frozen success shape stays exact: no extra keys.
+	// The success shape stays exact: the frozen family plus the additive
+	// session field, no other keys.
 	var body map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("response is not valid JSON: %v", err)
 	}
-	if len(body) != 3 {
-		t.Errorf("response keys = %v, want exactly [ok response exitCode] (frozen shape)", body)
+	if len(body) != 4 {
+		t.Errorf("response keys = %v, want exactly [ok response exitCode session] (frozen family + additive session)", body)
+	}
+	if body["session"] != "sess-persist" {
+		t.Errorf("session = %v, want the run's session id", body["session"])
 	}
 	if body["ok"] != true || body["exitCode"] != float64(0) {
 		t.Errorf("response = %v, want ok=true exitCode=0", body)

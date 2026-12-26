@@ -130,6 +130,16 @@ func validSessionID(id string) bool {
 	return filepath.Base(id) == id
 }
 
+// IsValid reports whether id can name a record file inside the state
+// directory: non-empty, a single path component, and not "." or "..". It
+// is the store's path-traversal guard, exported for the serve boundary:
+// a client-supplied session id is validated here before the run
+// registers, so an invalid id is rejected honestly (400, exitCode 1)
+// instead of "succeeding" with a silent persistence no-op. The store's
+// Save, Load and Discard enforce the same guard — one guard, never two
+// that can drift.
+func IsValid(id string) bool { return validSessionID(id) }
+
 // path returns the record file path for session.
 func (s *Store) path(session string) string {
 	return filepath.Join(s.dir, session+".json")

@@ -23,11 +23,12 @@ import (
 const fixtureRepo = "../../internal/agent/testdata/fixture-repo"
 
 // apiResponse decodes the frozen API contract's JSON shape:
-// success {"ok": true, "response": "<text>", "exitCode": 0}, failure
+// success {"ok": true, "response": "<text>", "session": "<id>", "exitCode": 0} (the "session" field is additive — the run's session id), failure
 // {"ok": false, "error": "<message>", "exitCode": <n>}.
 type apiResponse struct {
 	OK       bool   `json:"ok"`
 	Response string `json:"response"`
+	Session  string `json:"session"`
 	Error    string `json:"error"`
 	ExitCode int    `json:"exitCode"`
 }
