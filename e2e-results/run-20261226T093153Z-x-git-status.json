@@ -6,7 +6,7 @@
     "git status --short"
   ],
   "prompt": "Execute the declared command \"git status --short\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: git status --short",
-  "timestamp_utc": "2026-12-26T09:08:28Z",
+  "timestamp_utc": "2026-12-26T09:32:06Z",
   "pip": {
     "exit_code": 0,
     "status": "ok"
@@ -25,29 +25,29 @@
       "guard": {
         "event": "GUARD_ALLOWED",
         "seq": 7,
-        "ts": "2026-12-26T10:08:28.975462+01:00",
+        "ts": "2026-12-26T10:32:07.201801+01:00",
         "outcome": "allow",
         "cmdline": "git status --short",
-        "duration_ms": 13
+        "duration_ms": 10
       },
       "executed": {
         "event": "TOOL_EXECUTED",
         "seq": 8,
-        "ts": "2026-12-26T10:08:28.993706+01:00",
+        "ts": "2026-12-26T10:32:07.219622+01:00",
         "index": 0,
         "step": "git status --short",
         "outcome": "ok",
-        "duration_ms": 31
+        "duration_ms": 27
       },
-      "output": " M .gitignore\n M README.md\n M docs/versions-policy.md\n M internal/memory/rhizoma_test.go\n M internal/version/version.go\n M internal/version/version_test.go\n?? e2e-results/\n",
-      "duration_ms": 31
+      "output": " D e2e-results/run-20261226T090816Z-build.json\n D e2e-results/run-20261226T090816Z-lint.json\n D e2e-results/run-20261226T090816Z-test.json\n D e2e-results/run-20261226T090816Z-x-git-diff.json\n D e2e-results/run-20261226T090816Z-x-git-status.json\n D e2e-results/run-20261226T090816Z-x-gofmt.json\n D e2e-results/summary.json\n?? e2e-results/run-20261226T093153Z-build.json\n?? e2e-results/run-20261226T093153Z-lint.json\n?? e2e-results/run-20261226T093153Z-test.json\n?? e2e-results/run-20261226T093153Z-x-git-diff.json\n",
+      "duration_ms": 27
     }
   ],
   "latency": {
-    "wall_ms": 704,
-    "loop_ms": 696
+    "wall_ms": 642,
+    "loop_ms": 635
   },
   "report_status": "ok",
   "loop_outcome": "ok",
-  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T090816Z-x-git-status.jsonl"
+  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T093153Z-x-git-status.jsonl"
 }

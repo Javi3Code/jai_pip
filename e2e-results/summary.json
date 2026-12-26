@@ -1,6 +1,6 @@
 {
   "schema": "pip-e2e/v1-summary",
-  "timestamp_utc": "20261226T090816Z",
+  "timestamp_utc": "2026-12-26T09:31:53Z",
   "repo": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip",
   "faust_bin": "/tmp/jai_faust_v212.W9pxiq/jai_faust",
   "tasks": [
@@ -9,50 +9,50 @@
       "command": "go build ./...",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 1062,
-      "artifact": "run-20261226T090816Z-build.json"
+      "wall_ms": 1361,
+      "artifact": "run-20261226T093153Z-build.json"
     },
     {
       "task": "lint",
       "command": "go vet ./...",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 741,
-      "artifact": "run-20261226T090816Z-lint.json"
+      "wall_ms": 1143,
+      "artifact": "run-20261226T093153Z-lint.json"
     },
     {
       "task": "test",
       "command": "go test ./... -count=1",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 9172,
-      "artifact": "run-20261226T090816Z-test.json"
+      "wall_ms": 10246,
+      "artifact": "run-20261226T093153Z-test.json"
     },
     {
       "task": "x-git-diff",
       "command": "git diff --stat",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 647,
-      "artifact": "run-20261226T090816Z-x-git-diff.json"
+      "wall_ms": 716,
+      "artifact": "run-20261226T093153Z-x-git-diff.json"
     },
     {
       "task": "x-git-status",
       "command": "git status --short",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 704,
-      "artifact": "run-20261226T090816Z-x-git-status.json"
+      "wall_ms": 642,
+      "artifact": "run-20261226T093153Z-x-git-status.json"
     },
     {
       "task": "x-gofmt",
       "command": "gofmt -l .",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 692,
-      "artifact": "run-20261226T090816Z-x-gofmt.json"
+      "wall_ms": 1475,
+      "artifact": "run-20261226T093153Z-x-gofmt.json"
     }
   ],
-  "total_wall_ms": 13018,
+  "total_wall_ms": 15583,
   "all_ok": true
 }

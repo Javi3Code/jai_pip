@@ -83,7 +83,7 @@ The harness owns `run-*.json` and `summary.json` in this directory:
 regeneration replaces them (this README is left untouched). Latency
 numbers depend on cache warmth: a cold run (first `go build`/`go test`
 of the session, cold omlx model) takes tens of seconds per task; the
-committed run is warm (total 14.02s across 6 tasks).
+committed run is warm (total 15.58s across 6 tasks).
 
 ## Task set
 

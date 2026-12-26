@@ -6,7 +6,7 @@
     "gofmt -l ."
   ],
   "prompt": "Execute the declared command \"gofmt -l .\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: gofmt -l .",
-  "timestamp_utc": "2026-12-26T09:08:28Z",
+  "timestamp_utc": "2026-12-26T09:32:07Z",
   "pip": {
     "exit_code": 0,
     "status": "ok"
@@ -25,29 +25,29 @@
       "guard": {
         "event": "GUARD_ALLOWED",
         "seq": 7,
-        "ts": "2026-12-26T10:08:29.637897+01:00",
+        "ts": "2026-12-26T10:32:08.647027+01:00",
         "outcome": "allow",
         "cmdline": "gofmt -l .",
-        "duration_ms": 11
+        "duration_ms": 12
       },
       "executed": {
         "event": "TOOL_EXECUTED",
         "seq": 8,
-        "ts": "2026-12-26T10:08:29.687288+01:00",
+        "ts": "2026-12-26T10:32:08.695527+01:00",
         "index": 0,
         "step": "gofmt -l .",
         "outcome": "ok",
-        "duration_ms": 61
+        "duration_ms": 60
       },
       "output": "cmd/pip/cancel_test.go\ncmd/pip/events_test.go\ncmd/pip/memory_test.go\ncmd/pip/resume_test.go\ninternal/agent/cancel_test.go\ninternal/agent/events_test.go\ninternal/agent/memory_test.go\ninternal/agent/persist_test.go\ninternal/agent/resume.go\ninternal/events/events.go\ninternal/events/events_test.go\ninternal/provider/memory_prompt_test.go\ninternal/serve/cancel_test.go\ninternal/serve/memory_test.go\ninternal/serve/persist_test.go\ninternal/serve/wiring_test.go\ninternal/session/session.go\ninternal/session/session_test.go\ninternal/trust/istari.go\ninternal/trust/istari_test.go\ninternal/trust/registry.go\ninternal/trust/registry_test.go\ninternal/trust/trust.go\n",
-      "duration_ms": 61
+      "duration_ms": 60
     }
   ],
   "latency": {
-    "wall_ms": 692,
-    "loop_ms": 684
+    "wall_ms": 1475,
+    "loop_ms": 1466
   },
   "report_status": "ok",
   "loop_outcome": "ok",
-  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T090816Z-x-gofmt.jsonl"
+  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T093153Z-x-gofmt.jsonl"
 }
