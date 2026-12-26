@@ -1,8 +1,9 @@
 # PIP mascot — visual and interaction contract
 
-This document specifies what PIP looks like and how it is operated. It is a
-contract for future implementation: everything here is specified, nothing is
-built yet (see "Specified vs built" at the end).
+This document specifies what PIP looks like and how it is operated. It is the
+contract for the implementation: the desktop-pet shell and the core interaction
+are built; the progression and meta layers are still specified (see "Specified
+vs built" at the end).
 
 **Visual authority.** Two reference images are the authority for the look:
 one rest/idle pose and one prompt-open pose. They are not stored in this
@@ -56,9 +57,10 @@ session model:
 
 Follow-up clarifications to the parent's questions:
 
-- «Luego lo coma de forma realista» means the ball must look and move
-  realistically — 3D, physics, breathing — reinforcing the realistic 3D ball
-  requirement (roadmap PIP-06).
+- «Luego lo coma de forma realista» means the ball EATS the prompt on send —
+  a realistic eating animation — and, more broadly, that the ball must look
+  and move realistically (3D, physics, breathing), reinforcing the realistic
+  3D ball requirement (roadmap PIP-06).
 - Multi-session presentation: ONE ball plus a session selector/tabs that
   switches which session is active.
 
@@ -80,15 +82,17 @@ two cyan pill eyes, headphones, boom mic, two little feet.
   the prompt panel beside the ball.
 - **Eyes:** exactly two. Glowing cyan vertical pills (roughly 1:2.2 aspect),
   slightly tilted outward, with soft bloom halos and no pupils. When the
-  prompt panel is open they move up to the top of the sphere and narrow into
-  small tilted glowing slits (alert).
+  prompt panel is open they widen with excited anticipation (about 1.22×),
+  staying in place — the eyes never narrow into slits.
 - **Mouth:** at rest, a small pink/lilac smile below and centred on the visor —
   a rounded smile shape, softly glowing, warm pink-white. When the prompt
   panel is open, the mouth opens wide into a huge dark cavity covering the
   front of the sphere, with a bright cyan glowing rim around the opening and a
   soft blue glow inside its bottom — the prompt-open reaction pose from the
   second reference. The prompt itself is typed in the panel beside the ball,
-  not in the mouth.
+  not in the mouth. On send the ball EATS the prompt: a realistic eating
+  animation (anticipation, chews, swallow) that absorbs the prompt into the
+  mouth.
 - **Headphones:** a dark charcoal headband arcing over the top of the sphere
   with a thin cyan light strip, and two dark rounded ear cups clamped on the
   sides. The visible ear cup carries a bright cyan glowing ring around a dark
@@ -131,8 +135,8 @@ The mascot lives in 3D and behaves with physics, not sprites:
 
 | Input | Effect |
 |---|---|
-| Press the visor / eyes | The prompt panel opens beside the ball; the mouth opens wide as the prompt-open reaction (dark cavity, cyan rim) and the eyes narrow to slits |
-| Type in the prompt panel | Typed text enters the panel; the agent loop consumes it on send |
+| Press the visor / eyes | The prompt panel opens beside the ball; the mouth opens wide as the prompt-open reaction (dark cavity, cyan rim) and the eyes widen with excited anticipation |
+| Type in the prompt panel | Typed text enters the panel; on send the ball eats the prompt (realistic eating animation) and the agent loop consumes it |
 | Press the STT gadget | Captures speech and converts it to text, delivered to the prompt panel |
 | Toggle the TTS gadget | Switches speak mode: PIP speaks its responses |
 | Press an extensible slot | Activates whatever gadget occupies that slot |
@@ -151,8 +155,10 @@ cyan glowing border and a glow halo. It contains, left to right, a 4-point
 sparkle icon, the placeholder "Escribe tu prompt..." in light grey/white, and
 a cyan send arrow glyph. The panel takes typed text and STT-delivered text.
 While the panel is open the ball keeps its prompt-open reaction (mouth wide
-open, eyes as narrow slits), but the text is typed in the panel, not in the
-mouth. Closing the panel returns the ball to rest.
+open, eyes widened with excited anticipation), but the text is typed in the
+panel, not in the mouth. On send, the ball eats the prompt — a realistic
+eating animation that absorbs the prompt into the mouth — while the send
+submits. Closing the panel returns the ball to rest.
 
 ### Gadget rack
 
@@ -160,6 +166,9 @@ mouth. Closing the panel returns the ball to rest.
   capture speech — the capture becomes text and lands in the prompt panel.
 - **TTS mode toggle:** when on, PIP speaks its responses and the mouth
   animates with speech.
+- **Session gadgets:** the new-session "+" icon and the active-sessions icon
+  (count badge, opening the simplified selector) mount on the rack like any
+  other gadget.
 - **Extensible slots:** the rack keeps free slots for gadgets to come. A
   gadget is anything that mounts on a slot and presses as one element.
 
@@ -172,13 +181,20 @@ contexts — no shared prompt, memory or state between sessions. Switching
 sessions switches the active task; the ball's states (state table below)
 apply to the active session.
 
+Session affordances: a small "+" icon creates a new session. An
+active-sessions icon shows the count of active sessions; pressing it opens a
+simplified session selector showing each session's current state (stopped /
+running / completed / failed / cancelled). A completed session can be
+continued with more prompts or discarded (which deletes that session's
+residues/data).
+
 ## State table
 
 | State | Meaning | Visor, eyes and mouth | Gadgets and prompt panel | Transitions to |
 |---|---|---|---|---|
 | `idle` | At rest, nothing pending | Visor dark with cyan rim; two cyan pill eyes open, blinking; small pink smile | Ticks float upper-left; STT pill idle (dot steady) | `focused` (task activity), `prompt-open` (visor press) |
 | `focused` | The agent is working on a task | Eyes steady and bright, posture leans slightly toward the work; breathing reduced | Ticks hidden; STT pill idle | `idle` (done), `prompt-open` (visor press), `error` |
-| `prompt-open` | Prompt panel open beside the ball | Mouth wide open as the prompt-open reaction: dark cavity, cyan rim, soft blue glow inside its bottom; eyes up top as narrow slits | Prompt panel open beside the ball, focused, taking typed/STT text; ticks visible | `listening` (STT pressed), `idle` (panel closed), `speaking` (TTS on, response spoken) |
+| `prompt-open` | Prompt panel open beside the ball | Mouth wide open as the prompt-open reaction: dark cavity, cyan rim, soft blue glow inside its bottom; eyes widened with excited anticipation (about 1.22×) | Prompt panel open beside the ball, focused, taking typed/STT text; ticks visible | `listening` (STT pressed), `idle` (panel closed), `speaking` (TTS on, response spoken) |
 | `listening` | STT gadget capturing speech | Eyes alert; mouth open as in `prompt-open` | STT pill active: waveform bars animate, status dot pulses; mic capsule bar brightens; capture lands in the prompt panel | `prompt-open` (text captured), `error` (capture failed) |
 | `speaking` | TTS mode speaking a response | Mouth animates open/closed with speech rhythm; eyes relaxed | TTS gadget active indicator lit; prompt panel shows the spoken text | `idle`, `focused`, `prompt-open` |
 | `error` | Something failed (capture, provider, guard) | Cyan accents shift to a warning amber/red; a warning glyph appears in the visor | Whatever failed stays marked; the recovery path stays available | `idle` (acknowledged / recovered) |
@@ -204,9 +220,19 @@ amber/red, and a warning glyph appears in the visor.
 
 ## Specified vs built
 
-Everything in this document is specified. Nothing is implemented: no 3D scene,
-no physics, no gadgets, no state machine exists yet. A visual design
-direction — a self-contained living-3D artboard — lives at
+Built: the desktop-pet shell (a transparent, frameless, always-on-top Electron
+window rendering this app) and the core interaction — the side prompt panel
+opened by pressing the visor, the eat-the-prompt animation on send, and the
+session model (client-held session ids, the "+" new-session icon, the
+active-sessions icon with its simplified selector, and continue/discard for
+completed sessions). The 3D scene, physics, gadgets and state machine of this
+contract exist in `web/`.
+
+Still specified, not built: the progression layer (XP/levels, mood/emotional
+state, evolution, juice, bonding, persistent local save) and the meta layer
+(achievements/badges, daily loop/streaks/quests, skins/unlockables).
+
+A visual design direction — a self-contained living-3D artboard — lives at
 `design/pip-mascot-3d/01-living-ball.html`; it is a design reference, not an
 implementation. The build order is tracked in the project's internal
 roadmap, which is not part of this published repository.
