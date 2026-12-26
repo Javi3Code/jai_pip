@@ -1,0 +1,53 @@
+{
+  "schema": "pip-e2e/v1",
+  "task": "test",
+  "command": "go test ./... -count=1",
+  "expected": [
+    "go test ./... -count=1"
+  ],
+  "prompt": "Execute the declared command \"go test ./... -count=1\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: go test ./... -count=1",
+  "timestamp_utc": "2026-12-26T09:08:18Z",
+  "pip": {
+    "exit_code": 0,
+    "status": "ok"
+  },
+  "wiring": {
+    "resolver": "faust",
+    "provider": "jai_inference",
+    "faust_bin": "/tmp/jai_faust_v212.W9pxiq/jai_faust",
+    "exec_sandbox": "off",
+    "omlx_server": "http://127.0.0.1:8082"
+  },
+  "steps": [
+    {
+      "index": 0,
+      "step": "go test ./... -count=1",
+      "guard": {
+        "event": "GUARD_ALLOWED",
+        "seq": 7,
+        "ts": "2026-12-26T10:08:19.173896+01:00",
+        "outcome": "allow",
+        "cmdline": "go test ./... -count=1",
+        "duration_ms": 14
+      },
+      "executed": {
+        "event": "TOOL_EXECUTED",
+        "seq": 8,
+        "ts": "2026-12-26T10:08:27.64026+01:00",
+        "index": 0,
+        "step": "go test ./... -count=1",
+        "outcome": "ok",
+        "duration_ms": 8481
+      },
+      "output": "ok  \tgithub.com/Javi3Code/jai_pip/cmd/pip\t8.117s\nok  \tgithub.com/Javi3Code/jai_pip/internal/agent\t2.113s\nok  \tgithub.com/Javi3Code/jai_pip/internal/config\t0.504s\nok  \tgithub.com/Javi3Code/jai_pip/internal/events\t0.075s\nok  \tgithub.com/Javi3Code/jai_pip/internal/faust\t0.418s\n?   \tgithub.com/Javi3Code/jai_pip/internal/faust/fausttest\t[no test files]\nok  \tgithub.com/Javi3Code/jai_pip/internal/memory\t0.739s\nok  \tgithub.com/Javi3Code/jai_pip/internal/provider\t0.885s\nok  \tgithub.com/Javi3Code/jai_pip/internal/sandboxmcp\t0.473s\nok  \tgithub.com/Javi3Code/jai_pip/internal/serve\t4.394s\nok  \tgithub.com/Javi3Code/jai_pip/internal/session\t0.078s\nok  \tgithub.com/Javi3Code/jai_pip/internal/trust\t0.759s\nok  \tgithub.com/Javi3Code/jai_pip/internal/version\t0.072s\nok  \tgithub.com/Javi3Code/jai_pip/spikes/voice-channel\t0.864s\n",
+      "duration_ms": 8481
+    }
+  ],
+  "latency": {
+    "wall_ms": 9172,
+    "loop_ms": 9165
+  },
+  "report_status": "ok",
+  "loop_outcome": "ok",
+  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T090816Z-test.jsonl"
+}

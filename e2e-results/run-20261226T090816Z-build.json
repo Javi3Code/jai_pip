@@ -1,0 +1,52 @@
+{
+  "schema": "pip-e2e/v1",
+  "task": "build",
+  "command": "go build ./...",
+  "expected": [
+    "go build ./..."
+  ],
+  "prompt": "Execute the declared command \"go build ./...\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: go build ./...",
+  "timestamp_utc": "2026-12-26T09:08:16Z",
+  "pip": {
+    "exit_code": 0,
+    "status": "ok"
+  },
+  "wiring": {
+    "resolver": "faust",
+    "provider": "jai_inference",
+    "faust_bin": "/tmp/jai_faust_v212.W9pxiq/jai_faust",
+    "exec_sandbox": "off",
+    "omlx_server": "http://127.0.0.1:8082"
+  },
+  "steps": [
+    {
+      "index": 0,
+      "step": "go build ./...",
+      "guard": {
+        "event": "GUARD_ALLOWED",
+        "seq": 7,
+        "ts": "2026-12-26T10:08:17.342733+01:00",
+        "outcome": "allow",
+        "cmdline": "go build ./...",
+        "duration_ms": 16
+      },
+      "executed": {
+        "event": "TOOL_EXECUTED",
+        "seq": 8,
+        "ts": "2026-12-26T10:08:17.725425+01:00",
+        "index": 0,
+        "step": "go build ./...",
+        "outcome": "ok",
+        "duration_ms": 399
+      },
+      "duration_ms": 399
+    }
+  ],
+  "latency": {
+    "wall_ms": 1062,
+    "loop_ms": 976
+  },
+  "report_status": "ok",
+  "loop_outcome": "ok",
+  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T090816Z-build.jsonl"
+}

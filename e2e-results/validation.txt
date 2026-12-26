@@ -1,0 +1,7 @@
+PASS build (go build ./...): wall=1.06s loop=976ms
+PASS lint (go vet ./...): wall=741ms loop=735ms
+PASS test (go test ./... -count=1): wall=9.17s loop=9.16s
+PASS x-git-diff (git diff --stat): wall=647ms loop=639ms
+PASS x-git-status (git status --short): wall=704ms loop=696ms
+PASS x-gofmt (gofmt -l .): wall=692ms loop=684ms
+summary: 6 passed, 0 failed, total wall=13.02s

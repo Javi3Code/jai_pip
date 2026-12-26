@@ -7,6 +7,12 @@
 odd/
 .atl/
 
+# The e2e test harness is local-only scaffolding (pip-e2e-harness S3:
+# «necesitamos pruebas con PiP (gitignoradas , salvo resultados)»): the
+# harness itself never enters the repo. Only its result artifacts are
+# committed — e2e-results/ stays tracked (no ignore rule for it here).
+e2e/
+
 # Design work (directions, artboards, promo) stays local-only: no new design
 # file ever enters the repo. The design files already committed before this
 # rule stay tracked and keep working (git keeps tracking committed files).
