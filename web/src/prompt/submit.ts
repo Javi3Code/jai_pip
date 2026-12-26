@@ -2,7 +2,11 @@
  * Network wiring for the prompt shell.
  *
  * Thin same-origin client for `POST /api/prompt` with body
- * `{"prompt": "<text>"}`. The server answers
+ * `{"prompt": "<text>"}` plus the additive optional `"session"` field: when
+ * the UI holds a session id it is sent as `{"prompt","session"}` so the run
+ * registers under that id (Slice B); without one the body is exactly the
+ * original `{"prompt"}` and the server mints a fresh session, as before.
+ * The server answers
  * `{"ok": true, "response": "...", "exitCode": 0}` on success or
  * `{"ok": false, "error": "...", "exitCode": n}` on failure; this helper
  * normalises both shapes and never fabricates a success — anything that is
@@ -31,14 +35,21 @@ function asNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-/** Submit `prompt` to the agent loop; resolves to the server's honest result. */
-export async function submitPrompt(prompt: string): Promise<PromptResult> {
+/**
+ * Submit `prompt` to the agent loop; resolves to the server's honest result.
+ * When `session` is given (a valid, non-empty id held by the UI), the body
+ * carries it additively as `{"prompt","session"}`; the server validates it
+ * and refuses a concurrent run on the same id honestly.
+ */
+export async function submitPrompt(prompt: string, session?: string): Promise<PromptResult> {
+  const payload: Record<string, unknown> = { prompt };
+  if (session !== undefined && session.length > 0) payload.session = session;
   let res: Response;
   try {
     res = await fetch('/api/prompt', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify(payload),
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);

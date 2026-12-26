@@ -4,9 +4,14 @@ import { Canvas } from '@react-three/fiber';
 import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
 import { createCopyGadget } from './gadgets/copy.ts';
+import { createNewSessionGadget, createSessionsGadget } from './gadgets/sessions.ts';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
 import { submitPrompt } from './prompt/submit.ts';
 import { listGadgets, pressGadget, registerGadget, subscribe } from './rack/registry.ts';
+import { discardSession, listSessions, statusLabel } from './session/client.ts';
+import { mintSessionId } from './session/id.ts';
+import { initialSelectorState, selectorReducer } from './session/selector.ts';
+import { currentDraft, initialSessionState, sessionReducer } from './session/store.ts';
 import { captureReducer, createDeliveryGuard, initialCaptureState } from './stt/capture.ts';
 import { deliverWav } from './stt/client.ts';
 import { startMicCapture, type MicSession } from './stt/mic.ts';
@@ -28,10 +33,20 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * result.
  *
  * The rack is the slot contract behind the pills: the surface renders exactly
- * the gadgets registered in ./rack/ (STT, TTS and the copy gadget in
- * ./gadgets/copy.ts) through `useSyncExternalStore`, so future gadgets mount
+ * the gadgets registered in ./rack/ (STT, TTS, the copy gadget in
+ * ./gadgets/copy.ts and the session gadgets in ./gadgets/sessions.ts)
+ * through `useSyncExternalStore`, so future gadgets mount
  * without core changes. A failing gadget action reports honestly in the shell
  * (`gadgetError`) — never a fake success.
+ *
+ * Sessions (Slice B, B3–B5/B7): the UI holds/adopts the current session id
+ * (the pure store in ./session/) and sends it additively with every prompt
+ * (`{"prompt","session"}`); the "+" gadget mints and adopts a fresh id and
+ * the sessions gadget opens a simplified selector listing the durable
+ * sessions (GET /api/sessions) with their state, where a completed session
+ * can be continued (adopted as current) or discarded (its residues deleted).
+ * Sessions are independent — switching never mixes context — and each keeps
+ * its own draft so typing is never lost when switching.
  *
  * The STT gadget is the HUD callout pill at the upper right — the only STT
  * affordance on the surface. Press starts a capture (listening), press again
@@ -67,6 +82,15 @@ export default function App() {
   const [tts, dispatchTts] = useReducer(speakingReducer, initialSpeakingState);
   const ttsRef = useRef(tts);
   ttsRef.current = tts;
+  // The session store: the current session id + per-session drafts (B3/B7).
+  const [sessionStore, dispatchSessionStore] = useReducer(sessionReducer, initialSessionState);
+  const sessionStoreRef = useRef(sessionStore);
+  sessionStoreRef.current = sessionStore;
+  // The session selector state (B4/B5): the list, its honest errors and the
+  // in-flight discard.
+  const [selector, dispatchSelector] = useReducer(selectorReducer, initialSelectorState);
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
   // Live-utterance guard: a new utterance or a toggle off stops all
   // live handles; an orphan can never touch the current one.
   const guardRef = useRef(createUtteranceGuard());
@@ -123,6 +147,98 @@ export default function App() {
     });
   }, []);
 
+  /**
+   * Refresh the session list from GET /api/sessions. The honest result is
+   * recorded in the selector state: the list on success (empty when the
+   * store is disabled — never a fabricated one), the named error on failure.
+   */
+  const refreshSessions = useCallback(async () => {
+    const result = await listSessions();
+    if (result.ok) {
+      dispatchSelector({ type: 'listLoaded', sessions: result.sessions });
+    } else {
+      dispatchSelector({ type: 'listFailed', error: result.error });
+    }
+  }, []);
+
+  /**
+   * Adopt a freshly minted id (the "+" gadget): the new session becomes
+   * current and the shell loads its (empty) draft — the previous session's
+   * draft is kept by the store, contexts never mix.
+   */
+  const adoptNewSession = useCallback((id: string) => {
+    const next = sessionReducer(sessionStoreRef.current, { type: 'newSession', id });
+    dispatchSessionStore({ type: 'newSession', id });
+    dispatch({ type: 'draft', text: currentDraft(next) });
+  }, []);
+
+  /**
+   * Continue a session from the selector (B5): adopt its id as current so
+   * the next prompt resumes it, load its draft and close the selector.
+   */
+  const continueSession = useCallback((id: string) => {
+    const next = sessionReducer(sessionStoreRef.current, { type: 'adoptSession', id });
+    dispatchSessionStore({ type: 'adoptSession', id });
+    dispatch({ type: 'draft', text: currentDraft(next) });
+    dispatchSelector({ type: 'close' });
+  }, []);
+
+  /**
+   * Discard a session from the selector (B5): POST /api/sessions/discard
+   * deletes its residues; on success the session leaves the list and, if it
+   * was the current one, the store falls back to no session. Any refusal
+   * (409 still running, 404 unknown, 400 invalid) is surfaced honestly.
+   */
+  const handleDiscard = useCallback(
+    (id: string) => {
+      dispatchSelector({ type: 'discardStarted', id });
+      void discardSession(id).then((result) => {
+        if (!result.ok) {
+          dispatchSelector({ type: 'discardFailed', id, error: result.error });
+          return;
+        }
+        dispatchSelector({ type: 'discardSucceeded', id });
+        const before = sessionStoreRef.current;
+        const next = sessionReducer(before, { type: 'discardSession', id });
+        dispatchSessionStore({ type: 'discardSession', id });
+        // The discarded session was current: the shell loads the draft of
+        // whatever the store now holds (the no-session draft).
+        if (next.currentId !== before.currentId) {
+          dispatch({ type: 'draft', text: currentDraft(next) });
+        }
+        void refreshSessions();
+      });
+    },
+    [refreshSessions],
+  );
+
+  /**
+   * The sessions gadget press: toggle the selector. Opening starts a fresh
+   * list fetch; closing returns to rest.
+   */
+  const handleOpenSelector = useCallback(() => {
+    if (selectorRef.current.open) {
+      dispatchSelector({ type: 'close' });
+      return;
+    }
+    dispatchSelector({ type: 'open' });
+    void refreshSessions();
+  }, [refreshSessions]);
+
+  /**
+   * Eye press: open the prompt panel (loading the current session's draft
+   * into the shell) or close it back to rest.
+   */
+  const handleTogglePanel = useCallback(() => {
+    const wasOpen = stateRef.current.open;
+    dispatch({ type: 'toggle' });
+    if (!wasOpen) {
+      // Opening: the shell starts from rest, so the current session's draft
+      // is loaded into it (B7: typing is never lost when switching).
+      dispatch({ type: 'draft', text: currentDraft(sessionStoreRef.current) });
+    }
+  }, []);
+
   const submit = useCallback(() => {
     const s = stateRef.current;
     if (!canSubmit(s) || s.status === 'submitting') return;
@@ -130,19 +246,27 @@ export default function App() {
     // Cosmetic: the ball eats the prompt it just sent. The POST below and
     // its honest result are unaffected by the animation.
     setEatToken((t) => t + 1);
-    void submitPrompt(s.draft.trim()).then((result) => {
+    // The held session id travels additively with the prompt; without one
+    // the body is exactly the original {prompt} and the server mints a
+    // fresh session.
+    const session = sessionStoreRef.current.currentId ?? undefined;
+    void submitPrompt(s.draft.trim(), session).then((result) => {
       dispatch(
         result.ok
           ? { type: 'submitSuccess', response: result.response, exitCode: result.exitCode }
           : { type: 'submitFailure', error: result.error, exitCode: result.exitCode },
       );
+      // The run just registered/updated a session record: refresh the list
+      // so the sessions count stays honest (an honest empty list when the
+      // store is disabled — never a fabricated one).
+      void refreshSessions();
       // Speak mode on: the response is spoken after it renders. An
       // empty response has nothing to say and stays silent.
       if (result.ok && ttsRef.current.mode === 'on' && result.response.trim().length > 0) {
         void speak(result.response);
       }
     });
-  }, [speak]);
+  }, [speak, refreshSessions]);
 
   /** Honest failure: mascot `error` + the shell carries the message. */
   const failCapture = useCallback(
@@ -203,8 +327,11 @@ export default function App() {
             if (result.ok) {
               dispatchCapture({ type: 'success' });
               // The transcript lands in the shell draft; an empty transcript
-              // still opens the shell (the bridge stays honest).
+              // still opens the shell (the bridge stays honest). The session
+              // store keeps the same draft so switching sessions never loses
+              // it.
               dispatch({ type: 'sttDelivered', text: result.text });
+              dispatchSessionStore({ type: 'draft', text: result.text });
             } else {
               failCapture('stt', result.error, result.exitCode);
             }
@@ -261,9 +388,9 @@ export default function App() {
     });
   }, []);
 
-  // Mount the gadgets through the slot contract: STT, TTS and
-  // the copy gadget register on free slots; the cleanup unregisters them, so
-  // a remount (StrictMode) re-registers cleanly.
+  // Mount the gadgets through the slot contract: STT, TTS, the copy gadget
+  // and the session gadgets register on free slots; the cleanup unregisters
+  // them, so a remount (StrictMode) re-registers cleanly.
   useEffect(() => {
     const unregisters = [
       registerGadget({ id: 'stt', label: 'STT', icon: 'wave', onPress: handleSttPress }),
@@ -275,11 +402,30 @@ export default function App() {
           getClipboard: () => navigator.clipboard ?? null,
         }),
       ),
+      registerGadget(
+        createNewSessionGadget({
+          mintId: mintSessionId,
+          adopt: adoptNewSession,
+          reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
+        }),
+      ),
+      registerGadget(
+        createSessionsGadget({
+          openSelector: handleOpenSelector,
+          reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
+        }),
+      ),
     ];
     return () => {
       for (const unregister of unregisters) unregister();
     };
-  }, [handleSttPress, handleTtsToggle]);
+  }, [handleSttPress, handleTtsToggle, adoptNewSession, handleOpenSelector]);
+
+  // First mount: fetch the session list once so the sessions count badge is
+  // honest from the start (an honest empty list when the store is disabled).
+  useEffect(() => {
+    void refreshSessions();
+  }, [refreshSessions]);
 
   const pillClass = [
     'stt-pill',
@@ -316,7 +462,7 @@ export default function App() {
               : null
           }
           eatToken={eatToken}
-          onEyePress={() => dispatch({ type: 'toggle' })}
+          onEyePress={handleTogglePanel}
         />
       </Canvas>
 
@@ -434,8 +580,178 @@ export default function App() {
             </button>
           );
         }
+        if (gadget.id === 'new-session') {
+          return (
+            <button
+              key={gadget.id}
+              type="button"
+              className="new-session-gadget"
+              aria-label={gadget.label}
+              title={gadget.label}
+              onClick={() => handleGadgetPress(gadget.id)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M12 5v14M5 12h14"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          );
+        }
+        if (gadget.id === 'sessions') {
+          // The count badge shows the last honest list: "…" until a list has
+          // landed (never a fabricated count), the length once it has.
+          const count = selector.loaded ? String(selector.sessions.length) : '…';
+          return (
+            <button
+              key={gadget.id}
+              type="button"
+              className="sessions-gadget"
+              aria-label={`Sessions (${count})`}
+              aria-expanded={selector.open}
+              onClick={() => handleGadgetPress(gadget.id)}
+            >
+              <svg className="sessions-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M12 3.5 3.5 8 12 12.5 20.5 8 12 3.5z"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="m3.5 12.5 8.5 4.5 8.5-4.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="m3.5 16.5 8.5 4.5 8.5-4.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity="0.55"
+                />
+              </svg>
+              <span className="sessions-label">{gadget.label}</span>
+              <span className="sessions-count">{count}</span>
+            </button>
+          );
+        }
         return null;
       })}
+
+      {/* The session selector (B4/B5): a simplified glassy panel listing the
+          durable sessions with their current state. Opened by the sessions
+          gadget; a completed session can be continued (adopted as current)
+          or discarded (its residues deleted). Every state is honest: the
+          loading row, the named list/action errors, and the empty state when
+          the store holds no records — never a fabricated list. */}
+      {selector.open && (
+        <section
+          className="session-selector"
+          aria-label="Sessions"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') dispatchSelector({ type: 'close' });
+          }}
+        >
+          <header className="session-selector-head">
+            <span className="session-selector-title">Sessions</span>
+            <button
+              className="session-selector-close"
+              type="button"
+              aria-label="Close sessions"
+              onClick={() => dispatchSelector({ type: 'close' })}
+            >
+              ×
+            </button>
+          </header>
+          {selector.loading && (
+            <div className="session-selector-busy" aria-live="polite">
+              Loading sessions…
+            </div>
+          )}
+          {selector.error !== null && (
+            <div className="session-selector-error" role="alert">
+              {selector.error}
+            </div>
+          )}
+          {selector.actionError !== null && (
+            <div className="session-selector-error" role="alert">
+              {selector.actionError}
+            </div>
+          )}
+          {!selector.loading && selector.error === null && selector.sessions.length === 0 && (
+            <div className="session-selector-empty">
+              No sessions yet — press + to start one.
+            </div>
+          )}
+          <ul className="session-selector-list">
+            {selector.sessions.map((session) => (
+              <li
+                key={session.id}
+                className={
+                  sessionStore.currentId === session.id
+                    ? 'session-entry session-entry-current'
+                    : 'session-entry'
+                }
+              >
+                <span
+                  className={`session-state-dot session-state-${session.status}`}
+                  aria-hidden="true"
+                />
+                <div className="session-entry-body">
+                  <div className="session-entry-head">
+                    <span className="session-entry-id" title={session.id}>
+                      {session.id}
+                    </span>
+                    <span className="session-entry-state">{statusLabel(session.status)}</span>
+                    {sessionStore.currentId === session.id && (
+                      <span className="session-entry-current-badge">current</span>
+                    )}
+                  </div>
+                  {session.prompt !== undefined && (
+                    <div className="session-entry-prompt">{session.prompt}</div>
+                  )}
+                  <div className="session-entry-meta">
+                    {session.lastCompleted >= 0
+                      ? `${session.lastCompleted + 1} step${session.lastCompleted === 0 ? '' : 's'} completed`
+                      : 'no steps completed'}
+                  </div>
+                </div>
+                {session.status === 'completed' && (
+                  <div className="session-entry-actions">
+                    <button
+                      className="session-action session-action-continue"
+                      type="button"
+                      disabled={selector.busyId === session.id}
+                      onClick={() => continueSession(session.id)}
+                    >
+                      Continue
+                    </button>
+                    <button
+                      className="session-action session-action-discard"
+                      type="button"
+                      disabled={selector.busyId === session.id}
+                      onClick={() => handleDiscard(session.id)}
+                    >
+                      Discard
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* The prompt panel beside the ball (design/pip-mascot.md, "Prompt
           panel"): a wide glassy rounded rectangle — deep blue translucent,
@@ -467,7 +783,13 @@ export default function App() {
               autoFocus
               disabled={state.status === 'submitting'}
               aria-label="Prompt"
-              onChange={(e) => dispatch({ type: 'draft', text: e.target.value })}
+              onChange={(e) => {
+                const text = e.target.value;
+                dispatch({ type: 'draft', text });
+                // The session store keeps the same draft under the current
+                // session id, so switching sessions never loses it (B7).
+                dispatchSessionStore({ type: 'draft', text });
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();

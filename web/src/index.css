@@ -485,3 +485,363 @@ html[data-desktop-pet] body {
   word-break: break-word;
   color: #ffb020;
 }
+
+/* Session gadgets (Slice B): the new-session "+" icon and the
+ * active-sessions icon with its count badge — the same glassy charcoal pill
+ * family as the STT/TTS/copy pills, stacked under the STT callout at the
+ * upper right. One element, one press each; no chrome (surface rule). */
+.new-session-gadget {
+  position: fixed;
+  top: 9.6rem;
+  right: 2.2rem;
+  z-index: 2;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 50%;
+  border: 1px solid rgba(159, 199, 255, 0.55);
+  background: rgba(11, 14, 20, 0.55);
+  box-shadow:
+    0 0 18px rgba(63, 217, 255, 0.18),
+    inset 0 0 10px rgba(63, 217, 255, 0.06);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  color: rgba(159, 199, 255, 0.85);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.new-session-gadget:hover {
+  border-color: rgba(159, 199, 255, 0.85);
+  color: #3fd9ff;
+  box-shadow:
+    0 0 24px rgba(63, 217, 255, 0.3),
+    inset 0 0 12px rgba(63, 217, 255, 0.1);
+}
+
+.new-session-gadget svg {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.new-session-gadget:focus-visible,
+.sessions-gadget:focus-visible {
+  outline: 2px solid #3fd9ff;
+  outline-offset: 2px;
+}
+
+.sessions-gadget {
+  position: fixed;
+  top: 5.6rem;
+  right: 2.2rem;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.95rem;
+  border-radius: 999px;
+  border: 1px solid rgba(159, 199, 255, 0.55);
+  background: rgba(11, 14, 20, 0.55);
+  box-shadow:
+    0 0 18px rgba(63, 217, 255, 0.18),
+    inset 0 0 10px rgba(63, 217, 255, 0.06);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  cursor: pointer;
+}
+
+.sessions-gadget:hover {
+  border-color: rgba(159, 199, 255, 0.85);
+  box-shadow:
+    0 0 24px rgba(63, 217, 255, 0.3),
+    inset 0 0 12px rgba(63, 217, 255, 0.1);
+}
+
+/* Stacked-layers icon: light blue at rest, cyan glow on hover. */
+.sessions-icon {
+  width: 16px;
+  height: 16px;
+  color: rgba(159, 199, 255, 0.75);
+}
+
+.sessions-gadget:hover .sessions-icon {
+  color: #3fd9ff;
+  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
+}
+
+.sessions-label {
+  font-family: inherit;
+  font-weight: 300;
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  color: rgba(245, 248, 252, 0.92);
+}
+
+/* The count badge: the honest session count — "…" until a list has landed,
+ * the length once it has. Never a fabricated count. */
+.sessions-count {
+  min-width: 1.35rem;
+  padding: 0.1rem 0.35rem;
+  border-radius: 999px;
+  border: 1px solid rgba(63, 217, 255, 0.45);
+  background: rgba(63, 217, 255, 0.12);
+  color: #3fd9ff;
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-align: center;
+}
+
+/* Session selector (B4/B5): a simplified glassy panel at the upper left —
+ * the same family as the prompt panel. Lists the durable sessions with their
+ * state; completed sessions offer Continue / Discard. */
+.session-selector {
+  position: fixed;
+  top: 5.6rem;
+  left: 2.2rem;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  width: min(22rem, 92vw);
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 0.85rem 0.95rem;
+  border-radius: 1.4rem;
+  background: linear-gradient(160deg, rgba(17, 36, 70, 0.62), rgba(9, 16, 34, 0.68));
+  border: 1px solid rgba(63, 217, 255, 0.85);
+  box-shadow:
+    0 0 34px rgba(63, 217, 255, 0.35),
+    0 0 90px rgba(63, 217, 255, 0.16),
+    inset 0 0 18px rgba(63, 217, 255, 0.1);
+  backdrop-filter: blur(16px) saturate(1.25);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+}
+
+.session-selector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.session-selector-title {
+  font-family: inherit;
+  font-weight: 300;
+  font-size: 0.85rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(245, 248, 252, 0.92);
+}
+
+.session-selector-close {
+  flex: none;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 185, 205, 0.5);
+  background: rgba(20, 26, 40, 0.85);
+  color: #ffb9cd;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.session-selector-close:hover {
+  background: rgba(255, 185, 205, 0.25);
+  box-shadow: 0 0 12px rgba(255, 185, 205, 0.4);
+}
+
+.session-selector-close:focus-visible,
+.session-action:focus-visible {
+  outline: 2px solid #3fd9ff;
+  outline-offset: 2px;
+}
+
+.session-selector-busy,
+.session-selector-empty {
+  padding: 0 0.25rem;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  color: rgba(63, 217, 255, 0.8);
+}
+
+.session-selector-empty {
+  color: rgba(245, 248, 252, 0.65);
+}
+
+/* Honest errors (list failure, refused discard): warning amber, named. */
+.session-selector-error {
+  padding: 0 0.25rem;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #ffb020;
+}
+
+.session-selector-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.session-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.55rem 0.6rem;
+  border-radius: 0.9rem;
+  border: 1px solid rgba(159, 199, 255, 0.22);
+  background: rgba(11, 14, 20, 0.45);
+}
+
+.session-entry-current {
+  border-color: rgba(63, 217, 255, 0.65);
+  box-shadow: inset 0 0 12px rgba(63, 217, 255, 0.08);
+}
+
+/* State dot: one colour per server status; running pulses gently. */
+.session-state-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 0.35rem;
+  border-radius: 50%;
+  background: rgba(159, 199, 255, 0.4);
+}
+
+.session-state-running {
+  background: #3fd9ff;
+  box-shadow: 0 0 8px rgba(63, 217, 255, 0.8);
+  animation: session-state-pulse 1.2s ease-in-out infinite;
+}
+
+.session-state-completed {
+  background: #8affc1;
+  box-shadow: 0 0 8px rgba(138, 255, 193, 0.6);
+}
+
+.session-state-failed {
+  background: #ffb020;
+  box-shadow: 0 0 8px rgba(255, 176, 32, 0.7);
+}
+
+.session-state-cancelled {
+  background: #ffb9cd;
+  box-shadow: 0 0 8px rgba(255, 185, 205, 0.6);
+}
+
+@keyframes session-state-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* prefers-reduced-motion: the running pulse becomes a steady dot — the
+ * state is still legible, the motion is gone. */
+@media (prefers-reduced-motion: reduce) {
+  .session-state-running {
+    animation: none;
+  }
+}
+
+.session-entry-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.session-entry-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.session-entry-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  color: #f5f8fc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-entry-state {
+  flex: none;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(63, 217, 255, 0.85);
+}
+
+.session-entry-current-badge {
+  flex: none;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  border: 1px solid rgba(63, 217, 255, 0.45);
+  font-size: 0.66rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #3fd9ff;
+}
+
+.session-entry-prompt {
+  font-size: 0.8rem;
+  line-height: 1.3;
+  color: rgba(245, 248, 252, 0.75);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.session-entry-meta {
+  font-size: 0.7rem;
+  color: rgba(245, 248, 252, 0.5);
+}
+
+.session-entry-actions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.session-action {
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid rgba(63, 217, 255, 0.5);
+  background: rgba(63, 217, 255, 0.12);
+  color: #3fd9ff;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.session-action:hover:not(:disabled) {
+  background: rgba(63, 217, 255, 0.28);
+  box-shadow: 0 0 12px rgba(63, 217, 255, 0.45);
+}
+
+.session-action:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.session-action-discard {
+  border-color: rgba(255, 185, 205, 0.5);
+  background: rgba(255, 185, 205, 0.1);
+  color: #ffb9cd;
+}
+
+.session-action-discard:hover:not(:disabled) {
+  background: rgba(255, 185, 205, 0.25);
+  box-shadow: 0 0 12px rgba(255, 185, 205, 0.4);
+}
