@@ -266,6 +266,28 @@ html[data-desktop-pet] body {
   box-shadow: 0 0 8px rgba(63, 217, 255, 0.8);
 }
 
+/* Session-link indicator (S4/B6): the headphones (cascos) are the STT gadget
+ * and are linked to the session model — a small link glyph that lights cyan
+ * when the voice input feeds the current session and stays dim when none is
+ * held (speaking starts one). Static (no animation), so prefers-reduced-motion
+ * is respected trivially; the accessible label on the pill carries the same
+ * state for screen readers. */
+.stt-session-link {
+  display: flex;
+  align-items: center;
+  color: rgba(159, 199, 255, 0.3); /* dim: no session held yet */
+}
+
+.stt-session-link svg {
+  width: 13px;
+  height: 13px;
+}
+
+.stt-session-link-on {
+  color: #3fd9ff; /* lit: the voice input is linked to the current session */
+  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
+}
+
 /* Thin curved cyan leader line to the right ear cup (SVG, fixed overlay). */
 .stt-leader {
   position: fixed;

@@ -15,6 +15,7 @@ import { currentDraft, initialSessionState, sessionReducer } from './session/sto
 import { captureReducer, createDeliveryGuard, initialCaptureState } from './stt/capture.ts';
 import { deliverWav } from './stt/client.ts';
 import { startMicCapture, type MicSession } from './stt/mic.ts';
+import { resolveVoiceSession, voiceSessionLink } from './stt/session-link.ts';
 import { encodeWav } from './stt/wav.ts';
 import { requestSpeech } from './tts/client.ts';
 import { createUtteranceGuard } from './tts/guard.ts';
@@ -49,11 +50,15 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * its own draft so typing is never lost when switching.
  *
  * The STT gadget is the HUD callout pill at the upper right — the only STT
- * affordance on the surface. Press starts a capture (listening), press again
- * stops it (capturing → delivering); the wav is POSTed to same-origin
- * `POST /api/stt` and the transcript lands in the prompt shell draft. Any
- * failure lands the mascot in `error` with a message naming the failing
- * component — never fake text, never a silent fallback.
+ * affordance on the surface, and the headphones (cascos) of S4: it is linked
+ * to the session model. Press starts a capture (listening), press again stops
+ * it (capturing → delivering); the wav is POSTed to same-origin `POST
+ * /api/stt` and the transcript lands in the prompt shell draft AND in the
+ * current session's draft — when no session is held the voice input starts a
+ * fresh one, so the headphones are tied to getting/creating sessions. A pill
+ * session-link indicator and the accessible label reflect the held session.
+ * Any failure lands the mascot in `error` with a message naming the failing
+ * component — never fake text, never a silent fallback, never a fake session.
  *
  * The TTS gadget is the matching pill at the upper left: pressing it
  * switches speak mode. When on, a prompt response is POSTed to same-origin
@@ -325,11 +330,29 @@ export default function App() {
           void deliverWav(wav).then((result) => {
             if (!deliveryRef.current.isCurrent(delivery)) return;
             if (result.ok) {
+              // The headphones are linked to the session model (S4): the
+              // transcript lands in the CURRENT session's draft, and when no
+              // session is held the voice input starts a fresh one. A
+              // resolution failure is honest — never a fake session, never a
+              // fabricated transcript.
+              const link = resolveVoiceSession(
+                sessionStoreRef.current.currentId,
+                mintSessionId,
+              );
+              if (!link.ok) {
+                failCapture('stt', link.error);
+                return;
+              }
               dispatchCapture({ type: 'success' });
+              if (link.created) {
+                // Voice started a session: adopt the fresh id so the
+                // transcript (and the next prompt) belong to it.
+                dispatchSessionStore({ type: 'newSession', id: link.sessionId });
+              }
               // The transcript lands in the shell draft; an empty transcript
               // still opens the shell (the bridge stays honest). The session
-              // store keeps the same draft so switching sessions never loses
-              // it.
+              // store keeps the same draft under the current session so
+              // switching sessions never loses it.
               dispatch({ type: 'sttDelivered', text: result.text });
               dispatchSessionStore({ type: 'draft', text: result.text });
             } else {
@@ -427,6 +450,11 @@ export default function App() {
     void refreshSessions();
   }, [refreshSessions]);
 
+  // The session-linked state of the headphones (S4/B6): which session the
+  // voice input is tied to, surfaced in the pill's accessible label and the
+  // session-link indicator.
+  const sessionLink = voiceSessionLink(sessionStore.currentId);
+
   const pillClass = [
     'stt-pill',
     capture.status === 'listening' ? 'stt-pill-listening' : '',
@@ -498,7 +526,7 @@ export default function App() {
               <button
                 type="button"
                 className={pillClass}
-                aria-label="STT capture"
+                aria-label={sessionLink.label}
                 aria-pressed={capture.status === 'listening'}
                 onClick={() => handleGadgetPress(gadget.id)}
               >
@@ -510,6 +538,36 @@ export default function App() {
                   <span />
                 </span>
                 <span className="stt-label">{gadget.label}</span>
+                {/* Session-link indicator (S4/B6): the headphones are tied to
+                    the session model — lit cyan when the voice input feeds the
+                    current session, dim when none is held (speaking starts
+                    one). Static, so prefers-reduced-motion is respected. */}
+                <span
+                  className={
+                    sessionLink.sessionHeld
+                      ? 'stt-session-link stt-session-link-on'
+                      : 'stt-session-link'
+                  }
+                  aria-hidden="true"
+                  title={sessionLink.label}
+                >
+                  <svg viewBox="0 0 24 24">
+                    <path
+                      d="M10.5 13.5a4 4 0 0 0 5.66 0l2.83-2.83a4 4 0 1 0-5.66-5.66l-1.41 1.41"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M13.5 10.5a4 4 0 0 0-5.66 0l-2.83 2.83a4 4 0 1 0 5.66 5.66l1.41-1.41"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </span>
                 <span className="stt-dot" aria-hidden="true" />
               </button>
             </Fragment>
