@@ -5,4 +5,4 @@ PASS x-git-diff (git diff --stat): wall=1.06s loop=1.05s
 PASS x-git-status (git status --short): wall=1.89s loop=1.89s
 PASS x-gofmt (gofmt -l .): wall=911ms loop=904ms
 PASS summary.json: schema pip-e2e/v2-summary
-summary: 6 passed, 0 failed, total wall=51.20s
+summary: 7 checks passed (6 task artifacts + 1 summary schema check), 0 failed, total wall=51.20s

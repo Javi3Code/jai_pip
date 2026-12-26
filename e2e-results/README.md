@@ -56,11 +56,17 @@ expected set); latency recorded; and for the gofmt task, the recorded
 `gofmt -l` output is empty — the command ran AND the check is clean
 (exit status alone is not a clean verdict, since `gofmt -l` exits 0
 while listing unformatted files). A directory's `summary.json` is
-checked separately for its schema id (`pip-e2e/v2-summary`; v2 carries
-the separated ISO 8601 `timestamp_utc` form — the id bumps when the
-timestamp format changes). It prints PASS/FAIL per task and a summary,
-and exits non-zero on any FAIL. The committed `validation.txt` is its
-output over these artifacts: 6 passed, 0 failed.
+checked separately for its schema id (`pip-e2e/v2-summary`). The id
+marks the artifact family's evolution in commit b6f4565: the artifacts
+gained the `git_snapshot` field and the validator gained the gofmt-clean
+and summary-schema checks. (The separated ISO 8601 `timestamp_utc` form
+was a separate earlier fix — commit 179fda0 — and the v1-summary
+artifacts already carry it.) It prints PASS/FAIL per task and per
+summary-schema check, and a closing tally that counts every visible
+verdict (task artifacts + summary schema checks), and exits non-zero on
+any FAIL. The committed `validation.txt` is its output over these
+artifacts: 7 checks passed (6 task artifacts + 1 summary schema check),
+0 failed.
 
 The validator logic is unit-tested in the harness (`e2e/validate_test.go`,
 `e2e/filter_test.go`; run `go test ./...` inside `e2e/`).
