@@ -8,9 +8,10 @@ built yet (see "Specified vs built" at the end).
 one rest/idle pose and one prompt-open pose. They are not stored in this
 repository; the Visual contract below is their exact description. This
 contract supersedes the earlier "one eye" and "square robot mouth" concept:
-the face is now a dark visor with two cyan pill eyes plus a mouth, and the
-prompt shell is the mouth opening wide while a floating glassy prompt bar
-takes the text.
+the face is now a dark visor with two cyan pill eyes plus a mouth. It also
+supersedes the earlier mouth-shell prompt model (mouth opening wide while a
+floating glassy prompt bar takes the text): clicking the visor now opens a
+separate prompt panel beside the ball — see "Clarified UI" and "Prompt panel".
 
 ## Concept
 
@@ -18,25 +19,54 @@ A glossy white sphere with a face — clean, smooth, alive. Not a character in
 a costume: one rounded body wearing a dark visor faceplate, headphones and a
 boom mic, standing on two little feet. The ball is the product; the hardware
 and the gadgets are what you can do with it. It lives in 3D and moves with
-physics: it breathes, blinks, sways and settles.
+physics: it breathes, blinks, sways and settles. This is a requirement, not a
+nice-to-have: the ball must look and move realistically — a true 3D glossy
+sphere with physics, never a flat illustration (see "3D and physics").
 
 ## The surface
 
 PIP's surface is ONLY the mascot and its gadgets. There is no page, no window
 chrome, no title bar, no state panel, no button panel, no legend or explanatory
 text around it: the mascot on its dark stage, its gadget rack mounted on the
-body, the floating prompt bar in front of the mouth when the shell is open. The
-whole user interface is the ball and its gadgets — everything the user can do
-is an interaction with the mascot's own elements (press the visor, press a
-gadget, press a free slot, type in the prompt bar), never a control panel beside
-it. States are reached by those interactions, not by buttons: press the visor
-opens the shell; the STT gadget puts it in listening; the TTS gadget toggles
+body, and — when the prompt is open — the prompt panel beside the ball. The
+whole user interface is the ball, its gadgets and the prompt panel — everything
+the user can do is an interaction with the mascot's own elements (press the
+visor, press a gadget, press a free slot) or with the prompt panel. Beyond
+those, nothing sits beside the ball as chrome: the prompt panel is the one
+sanctioned exception — it is the prompt-entry surface opened by pressing the
+visor, not a general control panel. States
+are reached by those interactions, not by buttons: press the visor opens the
+prompt panel; the STT gadget puts it in listening; the TTS gadget toggles
 speaking; error has no visible control.
 
 The human's words (verbatim, Spanish):
 
 > "tiene algun defecto la mascota y que tiene que ser la superficie solo el
 > robotillo y los gadget osea su ui es eso"
+
+## Clarified UI (human words)
+
+The human's words (verbatim, Spanish), clarifying the prompt entry and the
+session model:
+
+> "Aclaremos la UI, debe ser como la bola que dijimos, pero que cuando le
+> clickemos aparezca panel separado (a su lado) para escribir prompt. Luego lo
+> coma de forma realista. A parte debe poder gestionar independientemente
+> múltiples sesiones (principal tasks independientes). No se mezclan contextos."
+
+Follow-up clarifications to the parent's questions:
+
+- «Luego lo coma de forma realista» means the ball must look and move
+  realistically — 3D, physics, breathing — reinforcing the realistic 3D ball
+  requirement (roadmap PIP-06).
+- Multi-session presentation: ONE ball plus a session selector/tabs that
+  switches which session is active.
+
+This clarification supersedes the earlier mouth-shell prompt model (mouth
+opens wide + floating glassy prompt bar in front of the mouth): the prompt is
+now typed in a separate panel beside the ball, opened by clicking the visor.
+The ball itself is unchanged — glossy white sphere, dark visor faceplate with
+two cyan pill eyes, headphones, boom mic, two little feet.
 
 ## Visual contract
 
@@ -47,16 +77,18 @@ The human's words (verbatim, Spanish):
   sphere — a wide rounded rectangle, corner radius about 40% of its height —
   with a thin cyan rim light along its edge. The visor is the face, the
   attention indicator, and the primary input: pressing it (or the eyes) opens
-  the prompt shell.
+  the prompt panel beside the ball.
 - **Eyes:** exactly two. Glowing cyan vertical pills (roughly 1:2.2 aspect),
   slightly tilted outward, with soft bloom halos and no pupils. When the
-  prompt shell is open they move up to the top of the sphere and narrow into
+  prompt panel is open they move up to the top of the sphere and narrow into
   small tilted glowing slits (alert).
 - **Mouth:** at rest, a small pink/lilac smile below and centred on the visor —
   a rounded smile shape, softly glowing, warm pink-white. When the prompt
-  shell is open, the mouth becomes a huge open dark cavity covering the front
-  of the sphere, with a bright cyan glowing rim around the opening and a soft
-  blue glow inside its bottom.
+  panel is open, the mouth opens wide into a huge dark cavity covering the
+  front of the sphere, with a bright cyan glowing rim around the opening and a
+  soft blue glow inside its bottom — the prompt-open reaction pose from the
+  second reference. The prompt itself is typed in the panel beside the ball,
+  not in the mouth.
 - **Headphones:** a dark charcoal headband arcing over the top of the sphere
   with a thin cyan light strip, and two dark rounded ear cups clamped on the
   sides. The visible ear cup carries a bright cyan glowing ring around a dark
@@ -88,6 +120,10 @@ The mascot lives in 3D and behaves with physics, not sprites:
   has mass and carries motion.
 - **Damped settle:** inertia decays — a push or a roll does not stop
   instantly; damping brings it to rest.
+- **Realistic render (requirement):** the ball must look and move
+  realistically — a true 3D glossy sphere with physics, breathing, blinking,
+  swaying and settling; never a flat illustration or sprite (user
+  clarification, reinforces roadmap PIP-06).
 - **Prompt-open camera:** in the prompt-open pose the camera sits closer and
   turned slightly, per the second reference.
 
@@ -95,45 +131,56 @@ The mascot lives in 3D and behaves with physics, not sprites:
 
 | Input | Effect |
 |---|---|
-| Press the visor / eyes | The mouth opens wide (dark cavity, cyan rim) and the floating glassy prompt bar appears |
-| Type in the prompt bar | Typed text enters the shell; the agent loop consumes it on send |
-| Press the STT gadget | Captures speech and converts it to text, delivered to the prompt bar |
+| Press the visor / eyes | The prompt panel opens beside the ball; the mouth opens wide as the prompt-open reaction (dark cavity, cyan rim) and the eyes narrow to slits |
+| Type in the prompt panel | Typed text enters the panel; the agent loop consumes it on send |
+| Press the STT gadget | Captures speech and converts it to text, delivered to the prompt panel |
 | Toggle the TTS gadget | Switches speak mode: PIP speaks its responses |
 | Press an extensible slot | Activates whatever gadget occupies that slot |
 
 No panel or chrome exists around the mascot (see "The surface"): no window
 frame, no title bar, no state panel, no button panel, no legend. Every
-interaction is a press on the mascot's own elements. The prompt bar is part of
-the shell — it floats in front of the open mouth, not a separate window.
+interaction is a press on the mascot's own elements. The prompt panel beside
+the ball is the single exception: it is the prompt-entry surface, opened by
+pressing the visor — not chrome, and not a floating bar in front of the mouth.
 
-### Prompt shell (visor → mouth → prompt bar)
+### Prompt panel (visor press → panel beside the ball)
 
-Pressing the visor (or the eyes) opens the mouth into the prompt shell. In
-front of the mouth floats the prompt bar: a wide glassy rounded rectangle,
-deep blue translucent, with a bright cyan glowing border, angled in
-perspective and carrying a glow halo. It contains, left to right, a 4-point
+Pressing the visor (or the eyes) opens the prompt panel beside the ball. The
+panel is a wide glassy rounded rectangle, deep blue translucent, with a bright
+cyan glowing border and a glow halo. It contains, left to right, a 4-point
 sparkle icon, the placeholder "Escribe tu prompt..." in light grey/white, and
-a cyan send arrow glyph. The prompt bar takes typed text and STT-delivered
-text. Closing the shell returns the ball to rest.
+a cyan send arrow glyph. The panel takes typed text and STT-delivered text.
+While the panel is open the ball keeps its prompt-open reaction (mouth wide
+open, eyes as narrow slits), but the text is typed in the panel, not in the
+mouth. Closing the panel returns the ball to rest.
 
 ### Gadget rack
 
 - **STT gadget:** the HUD callout pill and ear-cup affordance; press to
-  capture speech — the capture becomes text and lands in the prompt bar.
+  capture speech — the capture becomes text and lands in the prompt panel.
 - **TTS mode toggle:** when on, PIP speaks its responses and the mouth
   animates with speech.
 - **Extensible slots:** the rack keeps free slots for gadgets to come. A
   gadget is anything that mounts on a slot and presses as one element.
 
+## Multi-session
+
+The UI manages multiple independent sessions — each one a principal task.
+Presentation: ONE ball plus a session selector/tabs that switches which
+session is active. Each session is an independent task: sessions never mix
+contexts — no shared prompt, memory or state between sessions. Switching
+sessions switches the active task; the ball's states (state table below)
+apply to the active session.
+
 ## State table
 
-| State | Meaning | Visor, eyes and mouth | Gadgets and prompt bar | Transitions to |
+| State | Meaning | Visor, eyes and mouth | Gadgets and prompt panel | Transitions to |
 |---|---|---|---|---|
 | `idle` | At rest, nothing pending | Visor dark with cyan rim; two cyan pill eyes open, blinking; small pink smile | Ticks float upper-left; STT pill idle (dot steady) | `focused` (task activity), `prompt-open` (visor press) |
 | `focused` | The agent is working on a task | Eyes steady and bright, posture leans slightly toward the work; breathing reduced | Ticks hidden; STT pill idle | `idle` (done), `prompt-open` (visor press), `error` |
-| `prompt-open` | Mouth open as prompt shell | Mouth wide open: dark cavity, cyan rim, soft blue glow inside its bottom; eyes up top as narrow slits | Prompt bar floats in front of the mouth, focused, taking typed/STT text; ticks visible | `listening` (STT pressed), `idle` (shell closed), `speaking` (TTS on, response spoken) |
-| `listening` | STT gadget capturing speech | Eyes alert; mouth open as in `prompt-open` | STT pill active: waveform bars animate, status dot pulses; mic capsule bar brightens; capture lands in the prompt bar | `prompt-open` (text captured), `error` (capture failed) |
-| `speaking` | TTS mode speaking a response | Mouth animates open/closed with speech rhythm; eyes relaxed | TTS gadget active indicator lit; prompt bar shows the spoken text | `idle`, `focused`, `prompt-open` |
+| `prompt-open` | Prompt panel open beside the ball | Mouth wide open as the prompt-open reaction: dark cavity, cyan rim, soft blue glow inside its bottom; eyes up top as narrow slits | Prompt panel open beside the ball, focused, taking typed/STT text; ticks visible | `listening` (STT pressed), `idle` (panel closed), `speaking` (TTS on, response spoken) |
+| `listening` | STT gadget capturing speech | Eyes alert; mouth open as in `prompt-open` | STT pill active: waveform bars animate, status dot pulses; mic capsule bar brightens; capture lands in the prompt panel | `prompt-open` (text captured), `error` (capture failed) |
+| `speaking` | TTS mode speaking a response | Mouth animates open/closed with speech rhythm; eyes relaxed | TTS gadget active indicator lit; prompt panel shows the spoken text | `idle`, `focused`, `prompt-open` |
 | `error` | Something failed (capture, provider, guard) | Cyan accents shift to a warning amber/red; a warning glyph appears in the visor | Whatever failed stays marked; the recovery path stays available | `idle` (acknowledged / recovered) |
 
 The ball never sits in `error` without a path back to `idle`: pressing the
@@ -152,7 +199,7 @@ amber/red, and a warning glyph appears in the visor.
 - Animation state maps 1:1 to the state table above; physics parameters
   (breath amplitude, blink cadence, damping, restitution) are tunable
   constants, not baked-in behavior.
-- Input is press/toggle on body elements; the prompt shell receives text from
+- Input is press/toggle on body elements; the prompt panel receives text from
   the keyboard or from STT.
 
 ## Specified vs built
