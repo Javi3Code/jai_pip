@@ -27,8 +27,9 @@ const fakeRhizScriptRel = "testdata/fake_rhiz.sh"
 // is docs/versions-policy.md): PIP returns the document verbatim and
 // checks only exit code + non-empty stdout, so the fixtures carry the
 // observed top-level members. The shape itself is executable-pinned by
-// rhizoma_surface_test.go (fixture shape assertions plus an opt-in live
-// probe), so a fixture that drifts from the real CLI fails a test.
+// rhizoma_surface_test.go (fixture shape assertions plus a live probe that
+// runs only when explicitly opted in with PIP_RHIZ_LIVE=1), so a fixture
+// that drifts from the real CLI fails a test.
 const searchDoc = `{"abstain_reason":null,"abstained":false,"degraded_reason":null,"degraded_reasons":[],"explanations":[],"features":{},"plan_trace":{},"results":[{"id":"m1","title":"Deployment","content":"The product ships as a zero-dependency wheel.","tier":"note","fusion_score":0.91}]}`
 const contextDoc = `{"command":"context","query":"deployment","text":"The product ships as a zero-dependency wheel.","items":[{"id":"m1"}],"dropped":[],"tokens_used":12,"max_tokens":2000,"truncated":false,"store":"store.sqlite3","plan_id":"plan-v1-R8","semantic_provider":true}`
 
