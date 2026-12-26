@@ -25,8 +25,12 @@ const (
 	// RhizomaVersion is the pinned Rhizoma version. The memory adapter
 	// (internal/memory) consumes Rhizoma through its public `rhiz` CLI; this
 	// pin is the version that consumption surface was verified against.
-	// Tag v0.9.0 = b50a565.
-	RhizomaVersion = "v0.9.0"
+	// Since v2.1.0 Rhizoma is a Rust workspace (rhizoma-cli builds the
+	// `rhiz` binary); the consumed surface (`rhiz search --query`,
+	// `rhiz context --query --max-tokens`, one JSON document on stdout,
+	// exit codes 0/1/2) is unchanged.
+	// Tag v2.1.0 = 58287d1.
+	RhizomaVersion = "v2.1.0"
 
 	// IstariVersion is the pinned jai_istari version. The trust adapter
 	// (internal/trust) consumes jai_istari through its public CLI

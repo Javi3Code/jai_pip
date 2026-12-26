@@ -22,8 +22,12 @@ const fakeRhizScriptRel = "testdata/fake_rhiz.sh"
 // `search --query <q>` ranks the wiki's notes and `context --query <q>
 // --max-tokens <n>` emits a token-budgeted bundle — each emitting the one
 // stable JSON document on stdout, exit codes 0/1/2 (ok/runtime/usage).
-const searchDoc = `{"results":[{"id":"m1","title":"Deployment","content":"The product ships as a zero-dependency wheel.","score":0.91}]}`
-const contextDoc = `{"text":"The product ships as a zero-dependency wheel.","items":[{"id":"m1"}],"dropped":[],"tokens_used":12,"max_tokens":2000}`
+// The fixtures below mirror the envelope shape observed against the
+// installed v2.1.0 Rust CLI (the surface PIP is pinned to): PIP returns the
+// document verbatim and checks only exit code + non-empty stdout, so the
+// fixtures carry the observed top-level members, not a parsed contract.
+const searchDoc = `{"abstained":false,"degraded_reason":null,"results":[{"id":"m1","title":"Deployment","content":"The product ships as a zero-dependency wheel.","tier":"note","fusion_score":0.91}]}`
+const contextDoc = `{"command":"context","query":"deployment","text":"The product ships as a zero-dependency wheel.","items":[{"id":"m1"}],"dropped":[],"tokens_used":12,"max_tokens":2000,"truncated":false}`
 
 // fakeRhiz prepares the fake rhiz binary with the given search/context
 // responses and returns its path. The fixture is copied into the temp dir

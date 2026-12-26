@@ -81,7 +81,7 @@ PIP is built on pinned base versions:
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
 | jai_faust | `v2.1.2` | a separate binary; PIP reads its contract only through the public interfaces (`faust/v1` envelopes, exit codes 0-5, `guard --stage pre-tool` verdicts) |
-| Rhizoma | `v0.9.0` | a separate CLI (`rhiz`); the default memory adapter consumes only its public CLI surface (`rhiz search`, `rhiz context`), never its Python modules — the pin is the version that surface was verified against |
+| Rhizoma | `v2.1.0` | a separate CLI (`rhiz`, built from the Rust workspace `rhizoma-cli` since v2.x); the default memory adapter consumes only its public CLI surface (`rhiz search`, `rhiz context`), never its internal modules — the pin is the version that surface was verified against |
 | jai_istari | `v1.3.0` | a stdlib-only Python package with no binary; the default trust adapter consumes only its public CLI surface (`python3 -m istari.saruman sbom` / `verify`), never its Python modules — the pin is the version that surface was verified against (unchanged: the latest tag equals the pin and the saruman CLI is unchanged since it) |
 | jai_sandbox | commit `6dc57e0` | pre-tag (0.1.0, no remote); the sandbox adapter consumes the MCP server the repo builds (`cmd/jai-sandbox-mcp`) over stdio — protocol `2025-06-18`, `sandbox_exec` — the pin is the commit that surface was verified against |
 | jai-inference (`omlx-client`) | `v0.4.0` | a separate CLI (`omlx-client`); the default provider adapter consumes only its public CLI surface (`chat --envelope`), and the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port — the pin is the version that surface was verified against |
@@ -106,7 +106,7 @@ adapter set:
 | Role | Declared adapter | Backend | Declaration |
 | --- | --- | --- | --- |
 | inference | `jai_inference` | jai-inference's `omlx-client` CLI | `-provider` / env `PIP_PROVIDER` |
-| memory | `rhizoma` | Rhizoma's public `rhiz` CLI (`v0.9.0`, pinned in `internal/version`) | env `PIP_MEMORY_ADAPTER` |
+| memory | `rhizoma` | Rhizoma's public `rhiz` CLI (`v2.1.0`, pinned in `internal/version`) | env `PIP_MEMORY_ADAPTER` |
 | trust / provenance | `jai_istari` | jai_istari's public CLI (`python3 -m istari.saruman sbom` / `verify`) | env `PIP_TRUST_ADAPTER` |
 
 Every adapter is replaceable by declaration alone — a declared name, never
@@ -114,7 +114,7 @@ a code change in the agent loop, which keeps speaking only its interfaces.
 A declaration naming an unknown adapter fails naming that name (exit 1, a
 usage error). The memory role carries a real transport and feeds the loop:
 the declared adapter `rhizoma` consumes Rhizoma only through its
-public `rhiz` CLI (`rhiz search` / `rhiz context`), never its Python
+public `rhiz` CLI (`rhiz search` / `rhiz context`), never its internal
 modules. Before the first model call the loop retrieves a memory context
 bundle for the prompt (`rhiz context --query <the request> --max-tokens
 2048`, the documented `agent.MemoryMaxTokens` budget) and folds it into the
@@ -208,7 +208,7 @@ The core is implemented on `main` (commits through the hardening units):
   Record/Verify (never fabricating a manifest).
 - **Memory adapter**: memory access through the declared memory adapter — Rhizoma as the
   default backend, consumed only through its public `rhiz` CLI (`rhiz
-  search` / `rhiz context`), never its Python modules; a missing `rhiz`
+  search` / `rhiz context`), never its internal modules; a missing `rhiz`
   fails honestly naming the backend and the missing binary, a failed call
   never returns a partial or invented answer, and a different backend
   plugs in by declaration alone (`PIP_MEMORY_ADAPTER`) with no change to

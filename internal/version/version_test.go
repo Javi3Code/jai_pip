@@ -15,7 +15,7 @@ func TestPinnedBaseVersions(t *testing.T) {
 		}
 	})
 	t.Run("Rhizoma", func(t *testing.T) {
-		if got, want := RhizomaVersion, "v0.9.0"; got != want {
+		if got, want := RhizomaVersion, "v2.1.0"; got != want {
 			t.Errorf("RhizomaVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})

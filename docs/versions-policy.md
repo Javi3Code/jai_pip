@@ -12,7 +12,7 @@ pinned by `internal/version/version_test.go`.
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
 | jai_faust | `v2.1.2` | separate binary; PIP reads the contract only through its public interfaces (`faust/v1` envelopes for `show`/`session`/`plan`/`validate`/`grant --propose`, exit codes 0-5, `guard --stage pre-tool --json` verdicts) |
-| Rhizoma (jai_rizhoma) | `v0.9.0` | the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search --query`, `rhiz context --query --max-tokens`), never its Python modules |
+| Rhizoma (jai_rizhoma) | `v2.1.0` | the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search --query`, `rhiz context --query --max-tokens`), never its internal modules; since v2.x Rhizoma is a Rust workspace (`rhizoma-cli` builds the `rhiz` binary) |
 | jai_istari | `v1.3.0` (unchanged: the latest tag equals the pin and the `saruman sbom\|verify` CLI is unchanged since it) | the trust adapter (`internal/trust`) consumes it through the public CLI (`python3 -m istari.saruman sbom` / `verify`), never its Python modules |
 | jai_sandbox | commit `6dc57e0` (0.1.0, pre-tag, no remote) | the sandbox adapter (`internal/sandboxmcp`) consumes the MCP server the repo builds (`cmd/jai-sandbox-mcp`) over stdio: protocol `2025-06-18`, `sandbox_exec` |
 | jai-inference (`omlx-client`) | `v0.4.0` | the provider adapter (`internal/provider`) consumes its public `omlx-client` CLI (`chat --envelope`); the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port |
@@ -156,6 +156,41 @@ and the consumed contracts were re-verified against the pinned local code.
   `main` is ahead with blue-wizard/radagast work; the only
   `istari/saruman` diff is a `capabilities.md` doc edit). No
   readaptation; the pin stands.
+
+Verified (2026-12-26): Rhizoma `v2.1.0` (tag → `58287d1`), the version
+actually installed on this machine — the pin moves from `v0.9.0` to the
+installed Rust release (odd/tasks/pip-e2e-harness.md, S2). jai_faust stays
+`v2.1.2`, jai_istari stays `v1.3.0`, jai_sandbox stays `6dc57e0`,
+jai-inference stays `v0.4.0`.
+
+- Rhizoma v2.1.0: verified against the installed binary
+  (`/Users/javitxy/.local/bin/rhiz`, resolves from PATH) and the tag tree
+  (`git rev-list -1 v2.1.0` → `58287d1`). The consumption contract is
+  unchanged: the verbs PIP invokes exist with exactly the flags PIP's
+  adapter uses (`search --query`, `context --query --max-tokens <n>`), each
+  emits one JSON document on stdout, and the exit codes are 0 (success) /
+  1 (runtime or validation error) / 2 (usage) — the CLI's own epilog states
+  the same contract (`rhizoma-cli/src/parser.rs`: "one JSON document on
+  stdout, exit codes 0/1/2"). Live read-only runs: `rhiz doctor` exits 0
+  with `ok: true`; `rhiz search --query "pip agent"` exits 0 with one JSON
+  document (top-level `abstained`, `degraded_reason(s)`, `explanations`,
+  `features`, `plan_trace`, `results`); `rhiz context --query "pip agent"
+  --max-tokens 500` exits 0 with the bundle document (`command`, `query`,
+  `text`, `items`, `dropped`, `tokens_used`, `max_tokens`, `truncated`,
+  `store`, `plan_id`, `semantic_provider`); usage errors exit 2 (`rhiz
+  --version` is not a verb, `rhiz search` without `--query`, unknown verb).
+  Field-level drift only: the document envelopes gained members relative to
+  the v0.9.0 shapes (`results[].score` → per-signal scores + `tier`;
+  context gained `command`/`query`/`store`/`truncated` etc.) — PIP's adapter
+  returns the document verbatim and checks only exit code + non-empty
+  stdout, so no field-level contract exists to drift; no adapter code
+  change. The test fixtures in `internal/memory/rhizoma_test.go` were
+  refreshed to the observed v2.1.0 envelope so the documented surface stays
+  honest. Note: `rhiz context --max-tokens 0` exits 0 on the real CLI;
+  PIP still refuses a non-positive budget before invoking (its own stricter
+  policy, unchanged). The honest-failure behavior (missing binary, non-zero
+  exit, empty document, timeout) is unchanged and pinned by the memory
+  tests.
 
 ## The rule: the pin is a deliberate request, never silent
 
