@@ -6,7 +6,7 @@
     "go vet ./..."
   ],
   "prompt": "Execute the declared command \"go vet ./...\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: go vet ./...",
-  "timestamp_utc": "2026-12-26T09:31:54Z",
+  "timestamp_utc": "2026-12-26T09:48:47Z",
   "pip": {
     "exit_code": 0,
     "status": "ok"
@@ -14,7 +14,7 @@
   "wiring": {
     "resolver": "faust",
     "provider": "jai_inference",
-    "faust_bin": "/tmp/jai_faust_v212.W9pxiq/jai_faust",
+    "faust_bin": "/tmp/jai_faust_v212.Os9BVB/jai_faust",
     "exec_sandbox": "off",
     "omlx_server": "http://127.0.0.1:8082"
   },
@@ -25,28 +25,28 @@
       "guard": {
         "event": "GUARD_ALLOWED",
         "seq": 7,
-        "ts": "2026-12-26T10:31:55.453821+01:00",
+        "ts": "2026-12-26T10:48:48.212515+01:00",
         "outcome": "allow",
         "cmdline": "go vet ./...",
-        "duration_ms": 8
+        "duration_ms": 9
       },
       "executed": {
         "event": "TOOL_EXECUTED",
         "seq": 8,
-        "ts": "2026-12-26T10:31:55.612706+01:00",
+        "ts": "2026-12-26T10:48:48.380498+01:00",
         "index": 0,
         "step": "go vet ./...",
         "outcome": "ok",
-        "duration_ms": 167
+        "duration_ms": 177
       },
-      "duration_ms": 167
+      "duration_ms": 177
     }
   ],
   "latency": {
-    "wall_ms": 1143,
-    "loop_ms": 1137
+    "wall_ms": 1074,
+    "loop_ms": 1067
   },
   "report_status": "ok",
   "loop_outcome": "ok",
-  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T093153Z-lint.jsonl"
+  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T094845Z-lint.jsonl"
 }

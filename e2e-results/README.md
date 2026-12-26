@@ -34,6 +34,14 @@ their captured outputs, and the explicit latency numbers (S1 «super
 agil»: harness-measured wall clock per task, the loop's own duration,
 per-step and guard durations — measured, never implied).
 
+**Mid-run git snapshots:** the artifacts whose task is a git
+working-tree command (`git status --short`, `git diff --stat`) carry
+`"git_snapshot": "mid-run"`. Their recorded outputs capture the
+transient working tree at capture time — including this directory's own
+churn from the run (the previous artifacts deleted, the new ones
+untracked, `summary.json` not yet written) — and must not be read as
+the final committed state.
+
 `summary.json` carries the per-task outcomes and the total wall clock
 across all tasks. `validation.txt` is the validator verdict over the
 committed artifacts (see below).
@@ -44,9 +52,15 @@ committed artifacts (see below).
 checks: run status ok; a guard verdict precedes every executed command
 (same command line, allow outcome, sequence number before the
 execution); the expected commands executed (and nothing outside the
-expected set); latency recorded. It prints PASS/FAIL per task and a
-summary, and exits non-zero on any FAIL. The committed `validation.txt`
-is its output over these artifacts: 6 passed, 0 failed.
+expected set); latency recorded; and for the gofmt task, the recorded
+`gofmt -l` output is empty — the command ran AND the check is clean
+(exit status alone is not a clean verdict, since `gofmt -l` exits 0
+while listing unformatted files). A directory's `summary.json` is
+checked separately for its schema id (`pip-e2e/v2-summary`; v2 carries
+the separated ISO 8601 `timestamp_utc` form — the id bumps when the
+timestamp format changes). It prints PASS/FAIL per task and a summary,
+and exits non-zero on any FAIL. The committed `validation.txt` is its
+output over these artifacts: 6 passed, 0 failed.
 
 The validator logic is unit-tested in the harness (`e2e/validate_test.go`,
 `e2e/filter_test.go`; run `go test ./...` inside `e2e/`).
@@ -82,8 +96,10 @@ go run ./cmd/pip-e2e-validate | tee ../e2e-results/validation.txt
 The harness owns `run-*.json` and `summary.json` in this directory:
 regeneration replaces them (this README is left untouched). Latency
 numbers depend on cache warmth: a cold run (first `go build`/`go test`
-of the session, cold omlx model) takes tens of seconds per task; the
-committed run is warm (total 15.58s across 6 tasks).
+of the session, cold omlx model) takes tens of seconds per task. The
+committed run's `test` task ran against a cold build/test cache
+(44.75s of the 51.20s total); the remaining tasks were warm (total
+51.20s across 6 tasks).
 
 ## Task set
 

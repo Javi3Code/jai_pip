@@ -1,0 +1,54 @@
+{
+  "schema": "pip-e2e/v1",
+  "task": "x-git-status",
+  "command": "git status --short",
+  "expected": [
+    "git status --short"
+  ],
+  "prompt": "Execute the declared command \"git status --short\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: git status --short",
+  "timestamp_utc": "2026-12-26T09:49:34Z",
+  "pip": {
+    "exit_code": 0,
+    "status": "ok"
+  },
+  "wiring": {
+    "resolver": "faust",
+    "provider": "jai_inference",
+    "faust_bin": "/tmp/jai_faust_v212.Os9BVB/jai_faust",
+    "exec_sandbox": "off",
+    "omlx_server": "http://127.0.0.1:8082"
+  },
+  "steps": [
+    {
+      "index": 0,
+      "step": "git status --short",
+      "guard": {
+        "event": "GUARD_ALLOWED",
+        "seq": 7,
+        "ts": "2026-12-26T10:49:36.075481+01:00",
+        "outcome": "allow",
+        "cmdline": "git status --short",
+        "duration_ms": 8
+      },
+      "executed": {
+        "event": "TOOL_EXECUTED",
+        "seq": 8,
+        "ts": "2026-12-26T10:49:36.091523+01:00",
+        "index": 0,
+        "step": "git status --short",
+        "outcome": "ok",
+        "duration_ms": 24
+      },
+      "output": " M cmd/pip/cancel_test.go\n M cmd/pip/events_test.go\n M cmd/pip/memory_test.go\n M cmd/pip/resume_test.go\n M docs/versions-policy.md\n D e2e-results/run-20261226T093153Z-build.json\n D e2e-results/run-20261226T093153Z-lint.json\n D e2e-results/run-20261226T093153Z-test.json\n D e2e-results/run-20261226T093153Z-x-git-diff.json\n D e2e-results/run-20261226T093153Z-x-git-status.json\n D e2e-results/run-20261226T093153Z-x-gofmt.json\n D e2e-results/summary.json\n M internal/agent/cancel_test.go\n M internal/agent/events_test.go\n M internal/agent/memory_test.go\n M internal/agent/persist_test.go\n M internal/agent/resume.go\n M internal/events/events.go\n M internal/events/events_test.go\n M internal/memory/rhizoma_test.go\n M internal/provider/memory_prompt_test.go\n M internal/serve/cancel_test.go\n M internal/serve/memory_test.go\n M internal/serve/persist_test.go\n M internal/serve/wiring_test.go\n M internal/session/session.go\n M internal/session/session_test.go\n M internal/trust/istari.go\n M internal/trust/istari_test.go\n M internal/trust/registry.go\n M internal/trust/registry_test.go\n M internal/trust/trust.go\n?? e2e-results/run-20261226T094845Z-build.json\n?? e2e-results/run-20261226T094845Z-lint.json\n?? e2e-results/run-20261226T094845Z-test.json\n?? e2e-results/run-20261226T094845Z-x-git-diff.json\n?? internal/memory/rhizoma_surface_test.go\n",
+      "duration_ms": 24
+    }
+  ],
+  "latency": {
+    "wall_ms": 1894,
+    "loop_ms": 1887
+  },
+  "report_status": "ok",
+  "loop_outcome": "ok",
+  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T094845Z-x-git-status.jsonl",
+  "git_snapshot": "mid-run"
+}

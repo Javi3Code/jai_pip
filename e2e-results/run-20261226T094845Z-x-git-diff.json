@@ -1,0 +1,54 @@
+{
+  "schema": "pip-e2e/v1",
+  "task": "x-git-diff",
+  "command": "git diff --stat",
+  "expected": [
+    "git diff --stat"
+  ],
+  "prompt": "Execute the declared command \"git diff --stat\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: git diff --stat",
+  "timestamp_utc": "2026-12-26T09:49:33Z",
+  "pip": {
+    "exit_code": 0,
+    "status": "ok"
+  },
+  "wiring": {
+    "resolver": "faust",
+    "provider": "jai_inference",
+    "faust_bin": "/tmp/jai_faust_v212.Os9BVB/jai_faust",
+    "exec_sandbox": "off",
+    "omlx_server": "http://127.0.0.1:8082"
+  },
+  "steps": [
+    {
+      "index": 0,
+      "step": "git diff --stat",
+      "guard": {
+        "event": "GUARD_ALLOWED",
+        "seq": 7,
+        "ts": "2026-12-26T10:49:34.171843+01:00",
+        "outcome": "allow",
+        "cmdline": "git diff --stat",
+        "duration_ms": 9
+      },
+      "executed": {
+        "event": "TOOL_EXECUTED",
+        "seq": 8,
+        "ts": "2026-12-26T10:49:34.196889+01:00",
+        "index": 0,
+        "step": "git diff --stat",
+        "outcome": "ok",
+        "duration_ms": 34
+      },
+      "output": " cmd/pip/cancel_test.go                             |  2 +-\n cmd/pip/events_test.go                             |  2 +-\n cmd/pip/memory_test.go                             |  2 +-\n cmd/pip/resume_test.go                             |  2 +-\n docs/versions-policy.md                            | 68 +++++++++++++---------\n e2e-results/run-20261226T093153Z-build.json        | 52 -----------------\n e2e-results/run-20261226T093153Z-lint.json         | 52 -----------------\n e2e-results/run-20261226T093153Z-test.json         | 53 -----------------\n e2e-results/run-20261226T093153Z-x-git-diff.json   | 53 -----------------\n e2e-results/run-20261226T093153Z-x-git-status.json | 53 -----------------\n e2e-results/run-20261226T093153Z-x-gofmt.json      | 53 -----------------\n e2e-results/summary.json                           | 58 ------------------\n internal/agent/cancel_test.go                      |  2 +-\n internal/agent/events_test.go                      |  2 +-\n internal/agent/memory_test.go                      |  2 +-\n internal/agent/persist_test.go                     |  2 +-\n internal/agent/resume.go                           |  2 +-\n internal/events/events.go                          |  2 +-\n internal/events/events_test.go                     |  2 +-\n internal/memory/rhizoma_test.go                    | 13 +++--\n internal/provider/memory_prompt_test.go            |  2 +-\n internal/serve/cancel_test.go                      |  2 +-\n internal/serve/memory_test.go                      |  2 +-\n internal/serve/persist_test.go                     |  2 +-\n internal/serve/wiring_test.go                      |  2 +-\n internal/session/session.go                        |  2 +-\n internal/session/session_test.go                   |  2 +-\n internal/trust/istari.go                           |  2 +-\n internal/trust/istari_test.go                      |  2 +-\n internal/trust/registry.go                         |  2 +-\n internal/trust/registry_test.go                    |  2 +-\n internal/trust/trust.go                            |  2 +-\n 32 files changed, 73 insertions(+), 428 deletions(-)\n",
+      "duration_ms": 34
+    }
+  ],
+  "latency": {
+    "wall_ms": 1063,
+    "loop_ms": 1055
+  },
+  "report_status": "ok",
+  "loop_outcome": "ok",
+  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T094845Z-x-git-diff.jsonl",
+  "git_snapshot": "mid-run"
+}

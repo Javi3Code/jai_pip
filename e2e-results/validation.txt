@@ -1,7 +1,8 @@
-PASS build (go build ./...): wall=1.36s loop=1.07s
-PASS lint (go vet ./...): wall=1.14s loop=1.14s
-PASS test (go test ./... -count=1): wall=10.25s loop=10.24s
-PASS x-git-diff (git diff --stat): wall=716ms loop=708ms
-PASS x-git-status (git status --short): wall=642ms loop=635ms
-PASS x-gofmt (gofmt -l .): wall=1.48s loop=1.47s
-summary: 6 passed, 0 failed, total wall=15.58s
+PASS build (go build ./...): wall=1.51s loop=1.27s
+PASS lint (go vet ./...): wall=1.07s loop=1.07s
+PASS test (go test ./... -count=1): wall=44.75s loop=44.74s
+PASS x-git-diff (git diff --stat): wall=1.06s loop=1.05s
+PASS x-git-status (git status --short): wall=1.89s loop=1.89s
+PASS x-gofmt (gofmt -l .): wall=911ms loop=904ms
+PASS summary.json: schema pip-e2e/v2-summary
+summary: 6 passed, 0 failed, total wall=51.20s
