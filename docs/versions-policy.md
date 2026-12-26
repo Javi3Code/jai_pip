@@ -167,7 +167,10 @@ jai-inference stays `v0.4.0`.
   The `rhiz` binary itself is installed separately by the user — it is not
   built from this repo and go.mod has zero Rhizoma dependencies — so the
   record below is what was observed on this machine against that installed
-  binary; it cites no path or note outside the repo, and the observed
+  binary; it cites no machine-local paths and no gitignored task notes — the
+  one citation to a source path outside this repo (`rhizoma-cli/src/parser.rs`)
+  is the dependency's own source at the pinned tag (`v2.1.0` = `58287d1`),
+  intentional and checkable against that tag — and the observed
   envelope is executable-pinned in-repo (see below). The consumption
   contract is unchanged: the verbs PIP invokes exist with exactly the flags
   PIP's adapter uses (`search --query`, `context --query --max-tokens <n>`),
