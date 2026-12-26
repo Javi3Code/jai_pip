@@ -380,3 +380,45 @@ test('reopening after a completed run starts fresh', () => {
   assert.equal(reopened.error, null);
   assert.equal(reopened.draft, '');
 });
+
+// E1-e: the voice send command — the spoken "enviar" sends the panel's
+// content instead of just landing the transcript.
+test('voiceSend opens the panel with the prompt and starts the submit lifecycle', () => {
+  const sent = apply(initialShellState, { type: 'voiceSend', text: 'fix the build' });
+  assert.equal(sent.open, true);
+  assert.equal(sent.draft, 'fix the build');
+  assert.equal(sent.status, 'submitting');
+  assert.equal(sent.response, null);
+  assert.equal(sent.error, null);
+});
+
+test('voiceSend resets a previous lifecycle (response/error cleared)', () => {
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'old' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'old response', exitCode: 0 },
+  );
+  const sent = apply(done, { type: 'voiceSend', text: 'new' });
+  assert.equal(sent.status, 'submitting');
+  assert.equal(sent.response, null);
+  assert.equal(sent.draft, 'new');
+});
+
+test('voiceSend is ignored while a submit is in flight — never a double send', () => {
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'x' },
+    { type: 'submit' },
+  );
+  assert.deepEqual(apply(submitting, { type: 'voiceSend', text: 'y' }), submitting);
+});
+
+test('the voiceSend lifecycle settles honestly (submitSuccess applies)', () => {
+  const sent = apply(initialShellState, { type: 'voiceSend', text: 'x' });
+  const done = apply(sent, { type: 'submitSuccess', response: 'ok', exitCode: 0 });
+  assert.equal(done.status, 'done');
+  assert.equal(done.response, 'ok');
+});

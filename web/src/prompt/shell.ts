@@ -94,6 +94,13 @@ export type ShellAction =
    */
   | { type: 'sttDelivered'; text: string }
   /**
+   * Voice send command (E1-e): the spoken "enviar" sends the panel's
+   * content instead of just landing the transcript. Opens the panel with
+   * the prompt as the draft and starts the submit lifecycle in one step.
+   * Ignored while a submit is already in flight — never a double send.
+   */
+  | { type: 'voiceSend'; text: string }
+  /**
    * STT capture failed: open the shell with the honest
    * error message naming the failing component; never fake text.
    */
@@ -141,6 +148,13 @@ export function shellReducer(state: ShellState, action: ShellAction): ShellState
     case 'sttDelivered':
       // Always opens fresh with the transcript as the draft, even when empty.
       return { ...initialShellState, open: true, draft: action.text };
+    case 'voiceSend':
+      // Voice send command: open with the prompt as the draft and start the
+      // submit lifecycle; ignored while a submit is in flight (never a
+      // double send).
+      return state.status === 'submitting'
+        ? state
+        : { ...initialShellState, open: true, draft: action.text, status: 'submitting', exitCode: null };
     case 'sttFailed':
       return {
         ...initialShellState,

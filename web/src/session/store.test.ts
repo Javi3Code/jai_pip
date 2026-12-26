@@ -103,3 +103,35 @@ test('discardSession of an unknown session is a no-op', () => {
   const state = apply(initialSessionState, { type: 'newSession', id: 'sess-a' });
   assert.deepEqual(apply(state, { type: 'discardSession', id: 'never-existed' }), state);
 });
+
+// E1-b: adopting the server-minted session id returned by POST /api/prompt.
+test('adoptServerSession adopts a server-minted id with the sent draft', () => {
+  const typed = apply(initialSessionState, { type: 'draft', text: 'fix the build' });
+  const next = apply(typed, { type: 'adoptServerSession', id: 'sess-minted', draft: 'fix the build' });
+  assert.equal(next.currentId, 'sess-minted');
+  assert.equal(currentDraft(next), 'fix the build', 'the draft moves to the adopted session');
+  assert.equal(next.drafts[''], undefined, 'the no-session draft is not left behind');
+});
+
+test('adoptServerSession rejects an invalid id and changes nothing', () => {
+  const typed = apply(initialSessionState, { type: 'draft', text: 'x' });
+  for (const bad of ['', '.', '..', 'a/b', 'a\\b']) {
+    assert.deepEqual(
+      apply(typed, { type: 'adoptServerSession', id: bad, draft: 'x' }),
+      typed,
+      `invalid id ${JSON.stringify(bad)} must never be adopted`,
+    );
+  }
+});
+
+test('adoptServerSession with the id already current is a no-op', () => {
+  const held = apply(initialSessionState, { type: 'newSession', id: 'sess-a' });
+  assert.deepEqual(apply(held, { type: 'adoptServerSession', id: 'sess-a', draft: 'x' }), held);
+});
+
+test('adoptServerSession never swaps a held session out from under the UI', () => {
+  const held = apply(initialSessionState, { type: 'newSession', id: 'sess-a' });
+  const next = apply(held, { type: 'adoptServerSession', id: 'sess-b', draft: 'x' });
+  assert.equal(next.currentId, 'sess-a', 'the held session is never replaced');
+  assert.equal(currentDraft(next), '');
+});

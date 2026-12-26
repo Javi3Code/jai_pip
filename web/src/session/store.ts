@@ -43,6 +43,14 @@ export type SessionStoreAction =
   | { type: 'newSession'; id: string }
   /** Adopt an existing session id as the current one (continue). */
   | { type: 'adoptSession'; id: string }
+  /**
+   * Adopt a server-minted session id (E1-b) with the draft that was sent:
+   * the UI held no session, a prompt run returned one (the additive
+   * "session" field), and the run's session becomes current so the user can
+   * cancel/continue/discard it. The draft typed while no session was held
+   * moves to the adopted session.
+   */
+  | { type: 'adoptServerSession'; id: string; draft: string }
   /** Set the draft of the CURRENT session (the no-session draft when none). */
   | { type: 'draft'; text: string }
   /** Forget a session and its draft (its residues were discarded). */
@@ -71,6 +79,20 @@ export function sessionReducer(state: SessionStoreState, action: SessionStoreAct
       if (!isValidSessionId(action.id)) return state;
       if (state.currentId === action.id) return state;
       return { ...state, currentId: action.id };
+    }
+    case 'adoptServerSession': {
+      // Only a real, valid returned id is adopted (the guard in ./id.ts);
+      // a held session is never swapped out from under the UI — the server
+      // echoes the client's id when one was sent, so adoption only happens
+      // while no session is held.
+      if (!isValidSessionId(action.id)) return state;
+      if (state.currentId === action.id) return state;
+      if (state.currentId !== null) return state;
+      const drafts = { ...state.drafts, [action.id]: action.draft };
+      // The draft typed while no session was held moves to the adopted
+      // session — it is not left behind under the no-session key.
+      delete drafts[NO_SESSION_KEY];
+      return { ...state, currentId: action.id, drafts };
     }
     case 'draft': {
       const key = draftKey(state);

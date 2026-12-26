@@ -25,6 +25,7 @@ import { captureReducer, createDeliveryGuard, initialCaptureState } from './stt/
 import { deliverWav } from './stt/client.ts';
 import { startMicCapture, type MicSession } from './stt/mic.ts';
 import { resolveVoiceSession, voiceSessionLink } from './stt/session-link.ts';
+import { isSendCommand, resolveVoiceSendText } from './stt/voice-send.ts';
 import { encodeWav } from './stt/wav.ts';
 import { requestSpeech } from './tts/client.ts';
 import { createUtteranceGuard } from './tts/guard.ts';
@@ -49,14 +50,17 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * without core changes. A failing gadget action reports honestly in the shell
  * (`gadgetError`) — never a fake success.
  *
- * Sessions (Slice B, B3–B5/B7): the UI holds/adopts the current session id
- * (the pure store in ./session/) and sends it additively with every prompt
- * (`{"prompt","session"}`); the "+" gadget mints and adopts a fresh id and
+ * Sessions (Slice B, B3–B5/B7 + Slice E): the UI holds/adopts the current
+ * session id (the pure store in ./session/) and sends it additively with
+ * every prompt (`{"prompt","session"}`); the "+" gadget mints and adopts a
+ * fresh id, a run that returns a server-minted id (the additive "session"
+ * field, E1-b) is adopted so the user can cancel/continue/discard it, and
  * the sessions gadget opens a simplified selector listing the durable
  * sessions (GET /api/sessions) with their state, where a completed session
- * can be continued (adopted as current) or discarded (its residues deleted).
- * Sessions are independent — switching never mixes context — and each keeps
- * its own draft so typing is never lost when switching.
+ * can be continued — the next prompt runs under the same id and the backend
+ * preserves the prior conversation (E1-d) — or discarded (its residues
+ * deleted). Sessions are independent — switching never mixes context — and
+ * each keeps its own draft so typing is never lost when switching.
  *
  * The STT gadget is the HUD callout pill at the upper right — the only STT
  * affordance on the surface, and the headphones (cascos) of S4: it is linked
@@ -64,10 +68,13 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * it (capturing → delivering); the wav is POSTed to same-origin `POST
  * /api/stt` and the transcript lands in the prompt shell draft AND in the
  * current session's draft — when no session is held the voice input starts a
- * fresh one, so the headphones are tied to getting/creating sessions. A pill
- * session-link indicator and the accessible label reflect the held session.
+ * fresh one, so the headphones are tied to getting/creating sessions. A
+ * spoken send command («enviar», E1-e) instead SENDS the panel's content —
+ * the transcript is the command, not the prompt. A pill session-link
+ * indicator and the accessible label reflect the held session.
  * Any failure lands the mascot in `error` with a message naming the failing
- * component — never fake text, never a silent fallback, never a fake session.
+ * component — never fake text, never a silent fallback, never a fake session,
+ * never a fake send.
  *
  * The TTS gadget is the matching pill at the upper left: pressing it
  * switches speak mode. When on, a prompt response is POSTed to same-origin
@@ -208,8 +215,11 @@ export default function App() {
   }, []);
 
   /**
-   * Continue a session from the selector (B5): adopt its id as current so
-   * the next prompt resumes it, load its draft and close the selector.
+   * Continue a session from the selector (B5/E1-d): adopt its id as current
+   * so the next prompt runs under it — the backend's continue preserves the
+   * prior conversation (a fresh run under the same id with the real prior
+   * conversation as delimited context, b4feab0) — load its draft and close
+   * the selector.
    */
   const continueSession = useCallback((id: string) => {
     const next = sessionReducer(sessionStoreRef.current, { type: 'adoptSession', id });
@@ -283,42 +293,85 @@ export default function App() {
     }
   }, []);
 
+  /**
+   * The send core, shared by the panel submit and the voice send command
+   * (E1-e) so both paths behave identically: the cosmetic eat animation,
+   * the POST with the held session id, and the honest result handling —
+   * including the E1-b adoption of the server's session id when the UI held
+   * none and the run returned one (a real returned id only, never
+   * fabricated; the store's guard refuses anything invalid).
+   */
+  const runSend = useCallback(
+    (text: string) => {
+      // Cosmetic: the ball eats the prompt it just sent. The POST below and
+      // its honest result are unaffected by the animation.
+      setEatToken((t) => t + 1);
+      // The held session id travels additively with the prompt; without one
+      // the body is exactly the original {prompt} and the server mints a
+      // fresh session and returns its id.
+      const session = sessionStoreRef.current.currentId ?? undefined;
+      void submitPrompt(text, session).then((result) => {
+        dispatch(
+          result.ok
+            ? { type: 'submitSuccess', response: result.response, exitCode: result.exitCode }
+            : { type: 'submitFailure', error: result.error, exitCode: result.exitCode },
+        );
+        // E1-b: adopt the run's session id when the UI held none and the
+        // server returned one (the additive "session" field — the
+        // client-supplied id echoed back, or the server-minted id). The sent
+        // prompt travels with it as the session's draft, so the user can
+        // cancel/continue/discard the run's session.
+        if (
+          result.ok &&
+          result.session !== undefined &&
+          sessionStoreRef.current.currentId !== result.session
+        ) {
+          dispatchSessionStore({ type: 'adoptServerSession', id: result.session, draft: text });
+        }
+        // The run just registered/updated a session record: refresh the list
+        // so the sessions count stays honest (an honest empty list when the
+        // store is disabled — never a fabricated one).
+        void refreshSessions();
+        // Completed work feeds the progression (C1/C8): the real XP award
+        // lands in the save, and the juice burst celebrates it — a level-up
+        // gets the big burst, a plain run the small one. Never fabricated:
+        // the outcome is the core's honest report.
+        if (result.ok) {
+          const outcome = progressionRef.current.completedWork();
+          fireJuice(outcome.leveledUp ? 'levelUp' : 'xpGain');
+        }
+        // Speak mode on: the response is spoken after it renders. An
+        // empty response has nothing to say and stays silent.
+        if (result.ok && ttsRef.current.mode === 'on' && result.response.trim().length > 0) {
+          void speak(result.response);
+        }
+      });
+    },
+    [speak, refreshSessions, fireJuice],
+  );
+
   const submit = useCallback(() => {
     const s = stateRef.current;
     if (!canSubmit(s) || s.status === 'submitting') return;
     dispatch({ type: 'submit' });
-    // Cosmetic: the ball eats the prompt it just sent. The POST below and
-    // its honest result are unaffected by the animation.
-    setEatToken((t) => t + 1);
-    // The held session id travels additively with the prompt; without one
-    // the body is exactly the original {prompt} and the server mints a
-    // fresh session.
-    const session = sessionStoreRef.current.currentId ?? undefined;
-    void submitPrompt(s.draft.trim(), session).then((result) => {
-      dispatch(
-        result.ok
-          ? { type: 'submitSuccess', response: result.response, exitCode: result.exitCode }
-          : { type: 'submitFailure', error: result.error, exitCode: result.exitCode },
-      );
-      // The run just registered/updated a session record: refresh the list
-      // so the sessions count stays honest (an honest empty list when the
-      // store is disabled — never a fabricated one).
-      void refreshSessions();
-      // Completed work feeds the progression (C1/C8): the real XP award
-      // lands in the save, and the juice burst celebrates it — a level-up
-      // gets the big burst, a plain run the small one. Never fabricated:
-      // the outcome is the core's honest report.
-      if (result.ok) {
-        const outcome = progressionRef.current.completedWork();
-        fireJuice(outcome.leveledUp ? 'levelUp' : 'xpGain');
-      }
-      // Speak mode on: the response is spoken after it renders. An
-      // empty response has nothing to say and stays silent.
-      if (result.ok && ttsRef.current.mode === 'on' && result.response.trim().length > 0) {
-        void speak(result.response);
-      }
-    });
-  }, [speak, refreshSessions, fireJuice]);
+    runSend(s.draft.trim());
+  }, [runSend]);
+
+  /**
+   * Voice send command (E1-e): the spoken «enviar» sends the panel's content
+   * instead of just landing the transcript. The panel opens with the prompt
+   * as the draft, the session store keeps the same draft, and the submit
+   * lifecycle starts; a submit already in flight is never sent twice (the
+   * caller checks before dispatching).
+   */
+  const voiceSend = useCallback(
+    (text: string) => {
+      dispatchSessionStore({ type: 'draft', text });
+      dispatch({ type: 'voiceSend', text });
+      runSend(text);
+    },
+    [runSend],
+  );
 
   /** Honest failure: mascot `error` + the shell carries the message. */
   const failCapture = useCallback(
@@ -377,6 +430,29 @@ export default function App() {
           void deliverWav(wav).then((result) => {
             if (!deliveryRef.current.isCurrent(delivery)) return;
             if (result.ok) {
+              // Voice send command (E1-e, product decision 2026-12-26): the
+              // transcript lands in the panel (not auto-send), BUT a spoken
+              // send command («enviar») SENDS the panel's content instead of
+              // just landing it. Nothing to send is an honest failure —
+              // never a fake send; a submit in flight is never sent twice.
+              if (isSendCommand(result.text)) {
+                const target = resolveVoiceSendText(
+                  stateRef.current.open,
+                  stateRef.current.draft,
+                  currentDraft(sessionStoreRef.current),
+                );
+                if (target === null) {
+                  failCapture('stt', 'voice send: nothing to send — the prompt panel has no prompt');
+                  return;
+                }
+                if (stateRef.current.status === 'submitting') {
+                  failCapture('stt', 'voice send: a prompt is already being submitted');
+                  return;
+                }
+                dispatchCapture({ type: 'success' });
+                voiceSend(target);
+                return;
+              }
               // The headphones are linked to the session model (S4): the
               // transcript lands in the CURRENT session's draft, and when no
               // session is held the voice input starts a fresh one. A
@@ -413,7 +489,7 @@ export default function App() {
           failCapture('mic', `microphone capture failed: ${detail}`);
         });
     }
-  }, [failCapture]);
+  }, [failCapture, voiceSend]);
 
   // After a submit settles, focus returns to the panel textarea so the next
   // prompt can be typed without reaching for the mouse.
@@ -933,6 +1009,8 @@ export default function App() {
                     <button
                       className="session-action session-action-continue"
                       type="button"
+                      title="Continue — the next prompt preserves this conversation"
+                      aria-label={`Continue ${session.id} — the next prompt preserves this conversation`}
                       disabled={selector.busyId === session.id}
                       onClick={() => continueSession(session.id)}
                     >
