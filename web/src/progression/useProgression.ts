@@ -56,9 +56,10 @@ export interface ProgressionView {
 /**
  * In-memory fallback storage for when localStorage is unavailable (private
  * mode, restricted contexts). The progression still runs; `persisted`
- * reports false so the UI never claims a save that does not exist.
+ * reports false so the UI never claims a save that does not exist. Shared
+ * with the meta hook (./useMeta.ts) so both layers fall back identically.
  */
-function createMemoryStorage(): ProgressStorage {
+export function createMemoryStorage(): ProgressStorage {
   const map = new Map<string, string>();
   return {
     getItem: (key) => map.get(key) ?? null,

@@ -191,6 +191,52 @@ export const EXPRESSION = {
 } as const;
 
 /**
+ * How a skin is unlocked (D3, S1). A skin is a palette/accent variant
+ * ORTHOGONAL to the evolution form — the composition is evolution form x
+ * skin palette. Unlock state persists in the meta save (../progression/
+ * meta.ts); the pure resolution lives in ./skins.ts.
+ */
+export type SkinUnlock =
+  /** Always available (the contract palette). */
+  | { kind: 'default' }
+  /** Unlocked when the named achievement (../progression/achievements.ts) is. */
+  | { kind: 'achievement'; achievementId: string }
+  /** Unlocked at a best-streak threshold (days). */
+  | { kind: 'streak'; days: number }
+  /** Unlocked at a cumulative completed-quests threshold. */
+  | { kind: 'quests'; count: number };
+
+/**
+ * Skin tunables (D3, S1): the unlockable palette/accent variants, built
+ * index-aligned from these arrays by the pure table in ./skins.ts — the
+ * same pattern as EVOLUTION/JUICE. Every colour a skin uses lives here; the
+ * composition stays evolution form x skin palette (a skin never replaces
+ * the form). The `classic` entry IS the contract palette (PALETTE above).
+ */
+export const SKINS = {
+  /** Stable skin ids, index-aligned. */
+  ids: ['classic', 'mint', 'sunset', 'midnight', 'aurora'] as readonly string[],
+  /** Display names, index-aligned. */
+  names: ['Classic', 'Mint', 'Sunset', 'Midnight', 'Aurora'] as readonly string[],
+  /** Body colour per skin, index-aligned. */
+  body: ['#f5f8fc', '#eafaf1', '#fff3e8', '#1b2233', '#f2ecff'] as readonly string[],
+  /** Visor colour per skin, index-aligned. */
+  visor: ['#0b0e14', '#0b1410', '#1a0f0a', '#05070d', '#120b1c'] as readonly string[],
+  /** Accent glow colour per skin, index-aligned. */
+  accent: ['#3fd9ff', '#4dffb0', '#ff9a3f', '#7f8cff', '#c07fff'] as readonly string[],
+  /** Mouth colour per skin, index-aligned. */
+  mouth: ['#ffb9cd', '#b9ffd9', '#ffc4b9', '#b9c4ff', '#e3b9ff'] as readonly string[],
+  /** Unlock rule per skin, index-aligned. */
+  unlocks: [
+    { kind: 'default' },
+    { kind: 'achievement', achievementId: 'first-steps' },
+    { kind: 'achievement', achievementId: 'century' },
+    { kind: 'streak', days: 3 },
+    { kind: 'quests', count: 5 },
+  ] as readonly SkinUnlock[],
+} as const;
+
+/**
  * Tunable parameters of the eat-the-prompt animation (spec S3: «el comerse el
  * prompt cuando vamos a enviar realista»). The pure state machine in ./eat.ts
  * consumes these constants — durations, chew count and mouth targets are

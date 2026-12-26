@@ -5,8 +5,10 @@ import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
 import { evolutionStageForLevel } from './mascot/evolution.ts';
 import type { JuiceKind } from './mascot/juice.ts';
+import { SKINS, skinById } from './mascot/skins.ts';
 import { createCopyGadget } from './gadgets/copy.ts';
 import { createNewSessionGadget, createSessionsGadget } from './gadgets/sessions.ts';
+import { createSkinsGadget, SKINS_GADGET_ID } from './gadgets/skins.ts';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
 import { submitPrompt } from './prompt/submit.ts';
 import { listGadgets, pressGadget, registerGadget, subscribe } from './rack/registry.ts';
@@ -16,7 +18,9 @@ import {
   indicatorView,
 } from './progression/indicator.ts';
 import { playSfx } from './progression/sfx.ts';
+import { ACHIEVEMENT_TABLE } from './progression/achievements.ts';
 import { useProgression } from './progression/useProgression.ts';
+import { useMeta } from './progression/useMeta.ts';
 import { discardSession, listSessions, statusLabel } from './session/client.ts';
 import { mintSessionId } from './session/id.ts';
 import { initialSelectorState, selectorReducer } from './session/selector.ts';
@@ -117,6 +121,12 @@ export default function App() {
   const progression = useProgression();
   const progressionRef = useRef(progression);
   progressionRef.current = progression;
+  // Meta (Slice D): the persistent achievements/daily-loop/skins state, in
+  // its own save (pip-meta). The two award sites record through it with the
+  // core's honest outcome — never fabricated progression.
+  const meta = useMeta();
+  const metaRef = useRef(meta);
+  metaRef.current = meta;
   // The progression detail popover (bond / mood / form / save honesty).
   const [progressOpen, setProgressOpen] = useState(false);
   // Juice trigger (C4): a kind plus an incremented token, the same pattern
@@ -273,9 +283,12 @@ export default function App() {
   /**
    * A body tap on the mascot is a pet (the care interaction, C2/C6): the
    * mood lifts to love, the bond grows, and the care juice burst lands.
+   * The meta layer (D2) records the care award with the core's honest
+   * outcome — quest progress, streak and badges derive from it.
    */
   const handlePet = useCallback(() => {
-    progressionRef.current.care();
+    const outcome = progressionRef.current.care();
+    metaRef.current.recordCare(outcome.state, outcome);
     fireJuice('care');
   }, [fireJuice]);
 
@@ -335,9 +348,12 @@ export default function App() {
         // Completed work feeds the progression (C1/C8): the real XP award
         // lands in the save, and the juice burst celebrates it — a level-up
         // gets the big burst, a plain run the small one. Never fabricated:
-        // the outcome is the core's honest report.
+        // the outcome is the core's honest report. The meta layer (D2) also
+        // records the award — quest progress, streak and badges derive from
+        // the same honest outcome.
         if (result.ok) {
           const outcome = progressionRef.current.completedWork();
+          metaRef.current.recordWork(outcome.state, outcome);
           fireJuice(outcome.leveledUp ? 'levelUp' : 'xpGain');
         }
         // Speak mode on: the response is spoken after it renders. An
@@ -567,6 +583,17 @@ export default function App() {
           reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
         }),
       ),
+      registerGadget(
+        createSkinsGadget({
+          getSelection: () => ({
+            selected: metaRef.current.state.selectedSkin,
+            unlocked: metaRef.current.state.unlockedSkins,
+          }),
+          getOrder: () => SKINS.ids,
+          select: (id) => metaRef.current.selectSkin(id),
+          reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
+        }),
+      ),
     ];
     return () => {
       for (const unregister of unregisters) unregister();
@@ -622,6 +649,7 @@ export default function App() {
           onEyePress={handleTogglePanel}
           mood={progression.mood}
           evolution={evolutionStageForLevel(progression.level.level)}
+          skin={meta.state.selectedSkin !== null ? skinById(meta.state.selectedSkin) : null}
           juice={juice}
           onPetPress={handlePet}
         />
@@ -872,9 +900,11 @@ export default function App() {
                 <span className="progression-xp">{view.xpLabel}</span>
               </button>
               {/* The progression detail popover: the honest picture behind
-                  the indicator — mood, bond tier, evolution form, total XP
-                  and the save state (a missing/corrupt save says so; an
-                  unavailable storage says the progression is not saved). */}
+                  the indicator — mood, bond tier, evolution form, total XP,
+                  the save state, and the meta layer (D): streak, today's
+                  quests, unlocked badges and the selected skin. A missing
+                  or corrupt save says so; an unavailable storage says the
+                  progression is not saved — never a fake "saved". */}
               {progressOpen && (
                 <section className="progression-details" aria-label="Progression details">
                   <div className="progression-detail-row">
@@ -901,6 +931,45 @@ export default function App() {
                       {progression.state.progression.xp}
                     </span>
                   </div>
+                  {/* The meta layer (Slice D): the REAL daily streak, today's
+                      quest progress, the unlocked badges and the selected
+                      skin — all from the meta save, never fabricated. */}
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Streak</span>
+                    <span className="progression-detail-value">
+                      {meta.state.daily.streak > 0
+                        ? `${meta.state.daily.streak} day${meta.state.daily.streak === 1 ? '' : 's'}`
+                        : 'no active streak'}
+                    </span>
+                  </div>
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Quests</span>
+                    <span className="progression-detail-value">
+                      {meta.quests.runs}/{meta.quests.runTarget} runs ·{' '}
+                      {meta.quests.pets}/{meta.quests.petTarget} pets
+                      {meta.quests.allComplete ? ' · complete!' : ''}
+                    </span>
+                  </div>
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Badges</span>
+                    <span className="progression-detail-value">
+                      {meta.state.unlockedAchievements.length === 0
+                        ? 'none yet'
+                        : ACHIEVEMENT_TABLE.filter((achievement) =>
+                            meta.state.unlockedAchievements.includes(achievement.id),
+                          )
+                          .map((achievement) => achievement.name)
+                          .join(' · ')}
+                    </span>
+                  </div>
+                  <div className="progression-detail-row">
+                    <span className="progression-detail-key">Skin</span>
+                    <span className="progression-detail-value">
+                      {meta.state.selectedSkin !== null
+                        ? (skinById(meta.state.selectedSkin)?.name ?? meta.state.selectedSkin)
+                        : 'none'}
+                    </span>
+                  </div>
                   <div className="progression-detail-row">
                     <span className="progression-detail-key">Save</span>
                     <span
@@ -921,6 +990,32 @@ export default function App() {
                 </section>
               )}
             </Fragment>
+          );
+        }
+        if (gadget.id === SKINS_GADGET_ID) {
+          // The skins gadget (D3): the swatch shows the SELECTED skin's
+          // accent colour and the count is the honest number of unlocked
+          // skins. Pressing cycles to the next unlocked skin; with nothing
+          // to switch to the press reports an honest failure (the gadget
+          // factory) — never a fake switch.
+          const selected =
+            meta.state.selectedSkin !== null ? skinById(meta.state.selectedSkin) : null;
+          return (
+            <button
+              key={gadget.id}
+              type="button"
+              className="skins-gadget"
+              aria-label={`Skins — current: ${selected?.name ?? 'none'}; press to switch to the next unlocked skin`}
+              onClick={() => handleGadgetPress(gadget.id)}
+            >
+              <span
+                className="skins-swatch"
+                aria-hidden="true"
+                style={{ background: selected?.palette.accent ?? '#3fd9ff' }}
+              />
+              <span className="skins-label">{gadget.label}</span>
+              <span className="skins-count">{meta.state.unlockedSkins.length}</span>
+            </button>
           );
         }
         return null;

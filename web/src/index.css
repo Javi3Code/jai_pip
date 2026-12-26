@@ -1007,3 +1007,71 @@ html[data-desktop-pet] body {
 .progression-detail-warning {
   color: #ffb020;
 }
+
+/* Skins gadget (D3): the palette switcher pill at the lower right — the
+ * same glassy charcoal pill family as the rack pills. The swatch shows the
+ * SELECTED skin's accent colour and the count is the honest number of
+ * unlocked skins; pressing cycles to the next unlocked skin (a press with
+ * nothing to switch to reports an honest failure, never a fake switch).
+ * Static — no animation — so prefers-reduced-motion is respected
+ * trivially. */
+.skins-gadget {
+  position: fixed;
+  bottom: 2rem;
+  right: 2.2rem;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.95rem;
+  border-radius: 999px;
+  border: 1px solid rgba(159, 199, 255, 0.55);
+  background: rgba(11, 14, 20, 0.55);
+  box-shadow:
+    0 0 18px rgba(63, 217, 255, 0.18),
+    inset 0 0 10px rgba(63, 217, 255, 0.06);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  cursor: pointer;
+}
+
+.skins-gadget:hover {
+  border-color: rgba(159, 199, 255, 0.85);
+  box-shadow:
+    0 0 24px rgba(63, 217, 255, 0.3),
+    inset 0 0 12px rgba(63, 217, 255, 0.1);
+}
+
+.skins-gadget:focus-visible {
+  outline: 2px solid #3fd9ff;
+  outline-offset: 2px;
+}
+
+/* The swatch: the selected skin's accent colour (inline background). */
+.skins-swatch {
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 248, 252, 0.4);
+}
+
+.skins-label {
+  font-family: inherit;
+  font-weight: 300;
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  color: rgba(245, 248, 252, 0.92);
+}
+
+/* The count badge: the honest number of unlocked skins. */
+.skins-count {
+  min-width: 1.35rem;
+  padding: 0.1rem 0.35rem;
+  border-radius: 999px;
+  border: 1px solid rgba(63, 217, 255, 0.45);
+  background: rgba(63, 217, 255, 0.12);
+  color: #3fd9ff;
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-align: center;
+}

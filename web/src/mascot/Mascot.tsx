@@ -11,6 +11,7 @@ import {
   type MoodExpression,
 } from './expression.ts';
 import { EVOLUTION_STAGES, type EvolutionStage } from './evolution.ts';
+import { type Skin } from './skins.ts';
 import {
   createJuiceState,
   juicePose,
@@ -205,6 +206,13 @@ export interface MascotProps {
    */
   evolution?: EvolutionStage;
   /**
+   * The active skin (D3): a palette/accent variant ORTHOGONAL to the
+   * evolution form — the composition is evolution form x skin palette, a
+   * skin never replaces the form. Feeds the accent material and the
+   * body/visor/mouth colours; omitted or null keeps the contract palette.
+   */
+  skin?: Skin | null;
+  /**
    * Incremented to trigger a juice burst (C4): the kind plus a token, the
    * same pattern as `eatToken`. Cosmetic feedback only — glow, ring and
    * particles; the reduced-motion path keeps the glow pulse and drops the
@@ -238,6 +246,7 @@ export function Mascot({
   eatToken = 0,
   mood = 'neutral',
   evolution = EVOLUTION_STAGES[0],
+  skin = null,
   juice = null,
   onPetPress,
 }: MascotProps = {}) {
@@ -339,6 +348,14 @@ export function Mascot({
     [],
   );
 
+  // Skin (D3): the shared particle material tints with the skin's accent
+  // too, so the sparks read as part of the palette, never a stray cyan.
+  useEffect(() => {
+    const accent = skin?.palette.accent ?? PALETTE.cyanGlow;
+    particleMaterial.color.set(accent);
+    particleMaterial.emissive.set(accent);
+  }, [skin, particleMaterial]);
+
   // --- Eat-the-prompt wiring: the pure machine in ./eat.ts is stepped
   // every frame while an eat runs and its pose applied to the scene here.
   const eatRef = useRef(createEatState());
@@ -394,8 +411,11 @@ export function Mascot({
     const jp = juicePose(juiceRef.current);
 
     // Accent glow: mood x evolution x juice boost; the error state shifts
-    // cyan to warning amber (state table).
-    accentMaterial.color.set(error ? WARNING_AMBER : PALETTE.cyanGlow);
+    // the accent to warning amber (state table), and the active skin (D3)
+    // tints the accent everywhere at once.
+    accentMaterial.color.set(
+      error ? WARNING_AMBER : (skin?.palette.accent ?? PALETTE.cyanGlow),
+    );
     accentMaterial.emissive.copy(accentMaterial.color);
     accentMaterial.emissiveIntensity = 2.4 * expr.glow * evolution.glow + jp.glowBoost;
 
@@ -595,7 +615,7 @@ export function Mascot({
       <mesh castShadow receiveShadow>
         <sphereGeometry args={[R, 64, 64]} />
         <meshPhysicalMaterial
-          color={PALETTE.bodyWhite}
+          color={skin?.palette.body ?? PALETTE.bodyWhite}
           roughness={0.18}
           metalness={0.05}
           clearcoat={0.9}
@@ -607,7 +627,7 @@ export function Mascot({
       <mesh geometry={visorRimGeo} material={accentMaterial} />
       <mesh geometry={visorGeo} castShadow>
         <meshPhysicalMaterial
-          color={PALETTE.visorDark}
+          color={skin?.palette.visor ?? PALETTE.visorDark}
           roughness={0.12}
           metalness={0.1}
           clearcoat={1}
@@ -682,8 +702,8 @@ export function Mascot({
         <mesh ref={mouthMeshRef} rotation-x={-0.2} rotation-z={Math.PI * 1.12}>
           <torusGeometry args={[0.14, 0.032, 12, 40, Math.PI * 0.76]} />
           <meshStandardMaterial
-            color={PALETTE.smilePink}
-            emissive={PALETTE.smilePink}
+            color={skin?.palette.mouth ?? PALETTE.smilePink}
+            emissive={skin?.palette.mouth ?? PALETTE.smilePink}
             emissiveIntensity={1.4}
             toneMapped={false}
           />
