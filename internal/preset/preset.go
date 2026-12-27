@@ -8,17 +8,20 @@
 //
 // The schema is strict and honest: {"version":1,"user":{...},"updated_at"?}
 // — unknown fields are rejected, string lengths are capped (short fields
-// 64 characters, notes 500), and version must be 1. `user` must be a JSON
-// object and every declared string a JSON string: a JSON null is corrupt,
-// never read as empty or absent (R1-001/R3-001), and a present `updated_at`
-// is validated as an RFC 3339 timestamp (R2-003). The honest states are
-// named, never invented: an absent file means no preset instanced (never a
-// fabricated default); a corrupt file, an unsupported version or an
-// unreadable location surface named errors — never a silent fresh preset.
-// Writes are atomic (temp file + rename in the same directory), so a reader
-// never observes a half-written preset and a crash leaves either the
-// previous or the new one. SaveNew instances without ever clobbering: its
-// link fails when the destination already exists (R1-002).
+// 64 characters, notes 500), the provider's reserved reflection marker
+// sequences are rejected in any field value (a marker-carrying value could
+// break out of the delimited "User reflection" data block), and version must
+// be 1. `user` must be a JSON object and every declared string a JSON
+// string: a JSON null is corrupt, never read as empty or absent
+// (R1-001/R3-001), and a present `updated_at` is validated as an RFC 3339
+// timestamp (R2-003). The honest states are named, never invented: an absent
+// file means no preset instanced (never a fabricated default); a corrupt
+// file, an unsupported version or an unreadable location surface named errors
+// — never a silent fresh preset. Writes are atomic (temp file + rename in the
+// same directory), so a reader never observes a half-written preset and a
+// crash leaves either the previous or the new one. SaveNew instances without
+// ever clobbering: its link fails when the destination already exists
+// (R1-002).
 //
 // The preset is data, never authority: it carries no capability, enables
 // nothing and grants nothing (S3); it is delivered into prompts as a
@@ -34,6 +37,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -54,6 +58,17 @@ const FileEnvVar = "PIP_PRESET_FILE"
 const (
 	MaxShortFieldLen = 64
 	MaxNotesLen      = 500
+)
+
+// The provider's reserved reflection marker sequences: the "User
+// reflection" data block T2 folds into the provider prompt is delimited by
+// them, so a preset field value carrying either sequence could break out of
+// the block and smuggle structure into the prompt. Strict validation
+// rejects them in any preset field value — at write (Validate, which the CLI
+// inherits) and at read (Load, so a file on disk can never smuggle them in).
+const (
+	ReflectionMarkerOpen  = "<<<USER_REFLECTION"
+	ReflectionMarkerClose = "USER_REFLECTION>>>"
 )
 
 // DefaultPath is the preset file location the CLI falls back to when
@@ -87,6 +102,11 @@ var (
 	// ErrFieldTooLong names a preset string over its length cap (short
 	// fields 64 characters, notes 500).
 	ErrFieldTooLong = errors.New("preset field exceeds its length cap")
+	// ErrReservedMarker names a preset field value carrying one of the
+	// provider's reserved reflection marker sequences: it could break out of
+	// the delimited "User reflection" data block — rejected honestly, never
+	// stored, never delivered.
+	ErrReservedMarker = errors.New("preset field contains a reserved reflection marker")
 	// ErrPresetExists names the state a preset is already instanced at the
 	// declared location: the no-clobber SaveNew refuses — it never
 	// overwrites, so a concurrent init can never clobber the winner
@@ -97,7 +117,10 @@ var (
 // User is the owner reflection the preset carries. Every field is
 // optional and stays absent when not declared — PIP never guesses user
 // data. Name, ReplyLanguage and Address cap at MaxShortFieldLen
-// characters; Notes caps at MaxNotesLen.
+// characters; Notes caps at MaxNotesLen. No field may carry a reserved
+// reflection marker sequence (ReflectionMarkerOpen/Close): the values ride
+// into the provider prompt as a delimited data block and a marker could
+// break out of it.
 type User struct {
 	Name          string `json:"name,omitempty"`
 	ReplyLanguage string `json:"reply_language,omitempty"`
@@ -162,10 +185,12 @@ func (s *Store) Exists() (bool, error) {
 // string over its cap fails with the named ErrFieldTooLong; a JSON null
 // where the schema requires a value fails with the named ErrCorruptPreset
 // (null is never accepted as empty or absent — R1-001/R3-001); an
-// unparseable updated_at fails with the named ErrCorruptPreset (R2-003) —
-// every failure named, never a silent fresh preset. Decoded maps are
-// validated in sorted key order (R3-002), so the same malformed document
-// always yields the same sentinel error and names the same offending field.
+// unparseable updated_at fails with the named ErrCorruptPreset (R2-003); a
+// field value carrying a reserved reflection marker fails with the named
+// ErrReservedMarker; every failure named, never a silent fresh preset.
+// Decoded maps are validated in sorted key order (R3-002), so the same
+// malformed document always yields the same sentinel error and names the
+// same offending field.
 func (s *Store) Load() (Preset, error) {
 	data, err := os.ReadFile(s.path)
 	if err != nil {
@@ -246,6 +271,9 @@ func (s *Store) Load() (Preset, error) {
 		if utf8.RuneCountInString(val) > cap {
 			return Preset{}, fmt.Errorf("load: %w %s: user.%s exceeds %d characters", ErrFieldTooLong, s.path, k, cap)
 		}
+		if err := checkReservedMarker("user."+k, val); err != nil {
+			return Preset{}, fmt.Errorf("load: %s: %w", s.path, err)
+		}
 		switch k {
 		case "name":
 			user.Name = val
@@ -270,6 +298,9 @@ func (s *Store) Load() (Preset, error) {
 		}
 		if utf8.RuneCountInString(updatedAt) > MaxShortFieldLen {
 			return Preset{}, fmt.Errorf("load: %w %s: %q exceeds %d characters", ErrFieldTooLong, s.path, "updated_at", MaxShortFieldLen)
+		}
+		if err := checkReservedMarker("updated_at", updatedAt); err != nil {
+			return Preset{}, fmt.Errorf("load: %s: %w", s.path, err)
 		}
 		if _, err := time.Parse(time.RFC3339, updatedAt); err != nil {
 			return Preset{}, fmt.Errorf("load: %w %s: %q is not a valid RFC 3339 timestamp", ErrCorruptPreset, s.path, updatedAt)
@@ -297,6 +328,17 @@ func sortedKeys(m map[string]json.RawMessage) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// checkReservedMarker rejects a reserved reflection marker sequence in a
+// preset field value — the single source of the delimiter hardening, reached
+// from validateUser and Validate (write side) and from Load (read side), so
+// the rule never drifts between them.
+func checkReservedMarker(field, val string) error {
+	if strings.Contains(val, ReflectionMarkerOpen) || strings.Contains(val, ReflectionMarkerClose) {
+		return fmt.Errorf("%w: %s", ErrReservedMarker, field)
+	}
+	return nil
 }
 
 // Save writes the preset atomically, replacing any preset already instanced
@@ -382,8 +424,9 @@ func writeTempPreset(dir string, p Preset) (string, error) {
 }
 
 // Validate is the single source of the write-side schema validation
-// (R2-004): the version must be Version, every owner string within its cap,
-// and a present updated_at an RFC 3339 timestamp within the short cap.
+// (R2-004): the version must be Version, every owner string within its cap
+// and free of reserved reflection markers, and a present updated_at an RFC
+// 3339 timestamp within the short cap, free of markers too.
 // Store.Save, Store.SaveNew and the CLI all route through it — the caps and
 // the rules never drift between the store and the CLI.
 func Validate(p Preset) error {
@@ -396,6 +439,9 @@ func Validate(p Preset) error {
 	if p.UpdatedAt != "" {
 		if utf8.RuneCountInString(p.UpdatedAt) > MaxShortFieldLen {
 			return fmt.Errorf("%w: updated_at exceeds %d characters", ErrFieldTooLong, MaxShortFieldLen)
+		}
+		if err := checkReservedMarker("updated_at", p.UpdatedAt); err != nil {
+			return err
 		}
 		if _, err := time.Parse(time.RFC3339, p.UpdatedAt); err != nil {
 			return fmt.Errorf("%w: updated_at %q is not a valid RFC 3339 timestamp", ErrCorruptPreset, p.UpdatedAt)
@@ -432,6 +478,9 @@ func validateUser(u User) error {
 	} {
 		if utf8.RuneCountInString(f.val) > f.cap {
 			return fmt.Errorf("%w: %s exceeds %d characters", ErrFieldTooLong, f.name, f.cap)
+		}
+		if err := checkReservedMarker(f.name, f.val); err != nil {
+			return err
 		}
 	}
 	return nil

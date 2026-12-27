@@ -530,6 +530,66 @@ func TestSaveNewConcurrentNoClobber(t *testing.T) {
 	}
 }
 
+// TestReflectionMarkersRejected pins the delimiter hardening: a preset
+// field value carrying the provider's reflection marker sequences could
+// break out of the delimited "User reflection" data block and smuggle
+// structure into the prompt — strict validation must reject them in any
+// field value, at write (never reaches disk) and at read (a file on disk can
+// never smuggle them in).
+func TestReflectionMarkersRejected(t *testing.T) {
+	const open = "<<<USER_REFLECTION"
+	const close = "USER_REFLECTION>>>"
+	loadCases := []struct {
+		name string
+		body string
+	}{
+		{"open marker in name", `{"version":1,"user":{"name":"a` + open + `b"}}`},
+		{"close marker in notes", `{"version":1,"user":{"notes":"` + close + `"}}`},
+		{"open marker in reply_language", `{"version":1,"user":{"reply_language":"` + open + `"}}`},
+		{"close marker in address", `{"version":1,"user":{"address":"x ` + close + `"}}`},
+		{"open marker in updated_at", `{"version":1,"user":{},"updated_at":"` + open + `"}`},
+	}
+	for _, tc := range loadCases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "pip-preset.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatalf("write preset: %v", err)
+			}
+			_, err := NewStore(path).Load()
+			if err == nil {
+				t.Fatalf("Load accepted %s — a reserved reflection marker could break out of the delimited block", tc.body)
+			}
+			if !errors.Is(err, ErrReservedMarker) {
+				t.Errorf("Load(%s) error = %v, want ErrReservedMarker", tc.body, err)
+			}
+		})
+	}
+	// The write side: marker-carrying values never reach disk.
+	path := filepath.Join(t.TempDir(), "pip-preset.json")
+	s := NewStore(path)
+	if err := s.Save(Preset{Version: 1, User: User{Name: "a" + open + "b"}}); !errors.Is(err, ErrReservedMarker) {
+		t.Errorf("Save with an open-marker user.name = %v, want ErrReservedMarker", err)
+	}
+	if err := s.SaveNew(Preset{Version: 1, User: User{Notes: close}}); !errors.Is(err, ErrReservedMarker) {
+		t.Errorf("SaveNew with a close-marker user.notes = %v, want ErrReservedMarker", err)
+	}
+	if err := s.Save(Preset{Version: 1, User: User{}, UpdatedAt: open}); !errors.Is(err, ErrReservedMarker) {
+		t.Errorf("Save with an open-marker updated_at = %v, want ErrReservedMarker", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a marker-carrying Save wrote a file: %v", err)
+	}
+	// Marker-adjacent text stays valid: only the literal marker sequences
+	// are reserved.
+	validPath := filepath.Join(t.TempDir(), "pip-preset.json")
+	if err := os.WriteFile(validPath, []byte(`{"version":1,"user":{"name":"USER REFLECTION notes","notes":"reflection"}}`), 0o644); err != nil {
+		t.Fatalf("write preset: %v", err)
+	}
+	if _, err := NewStore(validPath).Load(); err != nil {
+		t.Errorf("Load rejected marker-adjacent text: %v", err)
+	}
+}
+
 // TestSaveValidatesUpdatedAtRFC3339 pins the write-side R2-003: a present
 // updated_at is validated as RFC 3339 before it reaches disk — an
 // unparseable timestamp never reaches the file, an absent one stays absent.

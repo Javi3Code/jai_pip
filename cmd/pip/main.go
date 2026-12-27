@@ -232,8 +232,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
+	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip resume [flags] <session-id>")
 		fmt.Fprintln(stderr, "       pip preset show [-preset <path>]")
@@ -241,7 +242,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "       pip preset clear [-preset <path>] --force")
 		fmt.Fprintln(stderr, "       pip trust record --out <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip trust verify --manifest <manifest> [-repo <path>]")
-		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
@@ -295,9 +296,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--force. The file resolves by precedence: -preset > env PIP_PRESET_FILE > the")
 		fmt.Fprintln(stderr, "gitignored local default tmp/pip-preset.json (relative to the working directory")
 		fmt.Fprintln(stderr, "at runtime). The schema is strict (unknown")
-		fmt.Fprintln(stderr, "fields rejected, string caps, version must be 1); absent never fabricates a")
+		fmt.Fprintln(stderr, "fields rejected, string caps, reserved reflection markers, version must be 1); absent never fabricates a")
 		fmt.Fprintln(stderr, "default and corrupt/unsupported/unreadable surface named errors. The preset is")
-		fmt.Fprintln(stderr, "data, never authority — it grants nothing and enables nothing.")
+		fmt.Fprintln(stderr, "data, never authority — it grants nothing and enables nothing. The run and")
+		fmt.Fprintln(stderr, "serve paths resolve the same declaration (-preset > env PIP_PRESET_FILE > the")
+		fmt.Fprintln(stderr, "default): an instanced preset rides into the prompts as the delimited")
+		fmt.Fprintln(stderr, "reflection data block; no preset instanced keeps the prompts byte-identical;")
+		fmt.Fprintln(stderr, "a corrupt, unsupported or unreadable preset fails the run (or the server")
+		fmt.Fprintln(stderr, "start) honestly with the store's named error — never a silent skip.")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
 		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
 		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
@@ -314,7 +320,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter,")
 		fmt.Fprintln(stderr, "     or an invalid PIP_EXEC_SANDBOX value)")
 		fmt.Fprintln(stderr, "  2  loop failure (including a guard deny, an unavailable transport, a trust")
-		fmt.Fprintln(stderr, "     verification failure, or a cancelled run)")
+		fmt.Fprintln(stderr, "     verification failure, a cancelled run, or a corrupt/unsupported declared")
+		fmt.Fprintln(stderr, "     preset)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -357,6 +364,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	p := resolved.Provider
+
+	// The machine-scoped preset (PIP-13, S2): the same declaration as the
+	// `pip preset` family — the -preset flag, over env PIP_PRESET_FILE, over
+	// the gitignored local default. No preset instanced is the empty path
+	// (prompts byte-identical); a corrupt, unsupported or unreadable preset
+	// fails the run honestly with the store's named error — never a silent
+	// skip.
+	declaredPresetPath, perr := resolveRunPresetPath(*declaredPreset)
+	if perr != nil {
+		fmt.Fprintf(stderr, "pip: %v\n", perr)
+		return 2
+	}
+	applyRunPreset(p, declaredPresetPath)
 
 	// The trust verification declaration (S4): the resolved trust adapter
 	// plus the manifest declared by env PIP_TRUST_MANIFEST — read at run
@@ -454,8 +474,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
+	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]")
+		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Serves the built web prompt shell (the -dist directory) and bridges the")
 		fmt.Fprintln(stderr, "browser to the agent loop: POST /api/prompt with body {\"prompt\": \"<text>\"}")
@@ -519,6 +540,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "conversation. A client-supplied session id is validated at the boundary: an")
 		fmt.Fprintln(stderr, "invalid id is rejected with an honest 400 before the run registers.")
 		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "The machine-scoped preset resolves by declaration (-preset > env")
+		fmt.Fprintln(stderr, "PIP_PRESET_FILE > the gitignored local default): an instanced preset rides")
+		fmt.Fprintln(stderr, "into every prompt run's prompts as the delimited reflection data block; no")
+		fmt.Fprintln(stderr, "preset instanced keeps the prompts byte-identical; a corrupt, unsupported")
+		fmt.Fprintln(stderr, "or unreadable preset fails the server start honestly (exit 2) — never a")
+		fmt.Fprintln(stderr, "silent skip.")
+		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the server is listening")
 		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter)")
@@ -561,6 +589,18 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	p := resolved.Provider
+
+	// The machine-scoped preset (PIP-13, S2): the same declaration and the
+	// same honesty as `pip -prompt` — no preset instanced is the empty path
+	// (prompts byte-identical); a corrupt, unsupported or unreadable preset
+	// fails the server start honestly with the store's named error — never a
+	// silent skip.
+	declaredPresetPath, perr := resolveRunPresetPath(*declaredPreset)
+	if perr != nil {
+		fmt.Fprintf(stderr, "pip serve: %v\n", perr)
+		return 2
+	}
+	applyRunPreset(p, declaredPresetPath)
 
 	handler, err := serve.New(serve.Options{
 		Dist:       *dist,
@@ -797,7 +837,8 @@ func presetUsage(stderr io.Writer) {
 	fmt.Fprintln(stderr, "(destructive).")
 	fmt.Fprintln(stderr, "")
 	fmt.Fprintln(stderr, "The schema is strict: unknown fields are rejected, string lengths are capped")
-	fmt.Fprintf(stderr, "(short fields %d characters, notes %d), and version must be 1. A corrupt file,", preset.MaxShortFieldLen, preset.MaxNotesLen)
+	fmt.Fprintf(stderr, "(short fields %d characters, notes %d), the reserved reflection markers are", preset.MaxShortFieldLen, preset.MaxNotesLen)
+	fmt.Fprintln(stderr, "rejected, and version must be 1. A corrupt file,")
 	fmt.Fprintln(stderr, "an unsupported version or an unreadable location are named errors — never a")
 	fmt.Fprintln(stderr, "silent fresh preset. The preset is data, never authority: it grants nothing and")
 	fmt.Fprintln(stderr, "enables nothing.")
@@ -816,6 +857,39 @@ func presetUsage(stderr io.Writer) {
 // working directory at runtime).
 func presetFlag(fs *flag.FlagSet) *string {
 	return fs.String("preset", "", "preset file path (precedence: this flag > env PIP_PRESET_FILE > the gitignored local default tmp/pip-preset.json — cwd-relative at runtime)")
+}
+
+// resolveRunPresetPath resolves the preset declaration for the run and serve
+// paths, in parity with the session flags: the -preset flag, over env
+// PIP_PRESET_FILE, over the gitignored local default (preset.ResolvePath).
+// No preset instanced at the resolved location is the empty path — the
+// provider prompts stay byte-identical to a run without a preset. An
+// instanced preset is validated here: a corrupt, unsupported-version or
+// unreadable preset fails honestly with the store's named error — never a
+// silent skip that pretends there is no preset.
+func resolveRunPresetPath(flagValue string) (string, error) {
+	store := preset.NewStore(preset.ResolvePath(flagValue))
+	exists, err := store.Exists()
+	if err != nil {
+		return "", fmt.Errorf("preset: %w", err)
+	}
+	if !exists {
+		return "", nil
+	}
+	if _, err := store.Load(); err != nil {
+		return "", fmt.Errorf("preset: %w", err)
+	}
+	return store.Path(), nil
+}
+
+// applyRunPreset wires the resolved preset declaration into the provider's
+// injectable seam: the jai_inference adapter carries PresetPath; any other
+// declared connector has no preset seam and the declaration stays inert —
+// never a silent substitution.
+func applyRunPreset(p agent.Provider, presetPath string) {
+	if jp, ok := p.(*provider.JaiInferenceProvider); ok {
+		jp.PresetPath = presetPath
+	}
 }
 
 // runPresetShow runs `pip preset show [-preset <path>]`: prints the
@@ -930,7 +1004,7 @@ func runPresetInit(args []string, stdout, stderr io.Writer) int {
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := preset.Validate(p); err != nil {
-		if errors.Is(err, preset.ErrFieldTooLong) {
+		if errors.Is(err, preset.ErrFieldTooLong) || errors.Is(err, preset.ErrReservedMarker) {
 			fmt.Fprintf(stderr, "pip preset init: %v\n", err)
 			fs.Usage()
 			return 1

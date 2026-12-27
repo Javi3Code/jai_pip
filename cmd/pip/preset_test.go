@@ -12,11 +12,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Javi3Code/jai_pip/internal/agent"
+	"github.com/Javi3Code/jai_pip/internal/preset"
+	"github.com/Javi3Code/jai_pip/internal/provider"
 )
 
 // presetTestPath returns a fresh preset file path inside t.TempDir().
@@ -242,6 +248,272 @@ func TestRunPresetInitConcurrentNoClobber(t *testing.T) {
 			t.Errorf("stored preset holds a loser's name %q: %s", other, out.String())
 		}
 	}
+}
+
+// TestRunPresetInitRejectsReflectionMarkers pins the CLI boundary: init with
+// an owner flag value carrying a reserved reflection marker is a usage error
+// (exit 1) and writes nothing — the value could break out of the provider's
+// delimited "User reflection" data block.
+func TestRunPresetInitRejectsReflectionMarkers(t *testing.T) {
+	path := presetTestPath(t)
+	var out, errBuf bytes.Buffer
+	code := run([]string{"preset", "init", "-preset", path, "-name", "a<<<USER_REFLECTIONb"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("init with an open-marker -name exit code = %d, want 1 (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "reserved reflection marker") {
+		t.Errorf("init refusal does not name the reserved marker rejection:\n%s", errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "user.name") {
+		t.Errorf("init refusal does not name the offending field:\n%s", errBuf.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("marker-carrying init wrote a file: %v", err)
+	}
+	var out2, errBuf2 bytes.Buffer
+	code = run([]string{"preset", "init", "-preset", path, "-notes", "x USER_REFLECTION>>>"}, &out2, &errBuf2)
+	if code != 1 {
+		t.Fatalf("init with a close-marker -notes exit code = %d, want 1 (stderr: %s)", code, errBuf2.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("marker-carrying init wrote a file: %v", err)
+	}
+}
+
+// TestRunPresetShowRejectsReflectionMarkers pins the read boundary: a preset
+// file on disk carrying a marker in a field is a named error (exit 2) —
+// never delivered, never silently shown.
+func TestRunPresetShowRejectsReflectionMarkers(t *testing.T) {
+	path := presetTestPath(t)
+	if err := os.WriteFile(path, []byte(`{"version":1,"user":{"name":"a<<<USER_REFLECTIONb"}}`), 0o644); err != nil {
+		t.Fatalf("write preset: %v", err)
+	}
+	var out, errBuf bytes.Buffer
+	code := run([]string{"preset", "show", "-preset", path}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("show of a marker-carrying preset exit code = %d, want 2 (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "reserved reflection marker") {
+		t.Errorf("show error does not name the reserved marker rejection:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on marker rejection: %q", out.String())
+	}
+}
+
+// TestRunPathPresetFlagCorruptIsHonestError pins the run-path wiring: a
+// corrupt declared preset fails the run honestly with the store's named
+// error before the loop starts — never a silent skip, never a usage error
+// (the -preset flag is part of the run surface, in parity with the session
+// flags).
+func TestRunPathPresetFlagCorruptIsHonestError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_PRESET_FILE", "")
+	t.Setenv("PATH", t.TempDir()) // hermetic: no omlx-client anywhere
+	path := presetTestPath(t)
+	if err := os.WriteFile(path, []byte(`not json`), 0o644); err != nil {
+		t.Fatalf("write preset: %v", err)
+	}
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub", "-preset", path}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (the corrupt preset surfaces before the loop; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "corrupt preset") {
+		t.Errorf("stderr does not surface the named corrupt preset error:\n%s", errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), "omlx-client") {
+		t.Errorf("the corrupt preset did not surface before the transport failure:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on preset failure: %q", out.String())
+	}
+}
+
+// TestServePathPresetFlagCorruptIsHonestError pins the serve-path wiring: an
+// unsupported-version declared preset fails the server start honestly with
+// the store's named error — the server never starts, never a silent skip.
+func TestServePathPresetFlagCorruptIsHonestError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_PRESET_FILE", "")
+	path := presetTestPath(t)
+	if err := os.WriteFile(path, []byte(`{"version":2,"user":{}}`), 0o644); err != nil {
+		t.Fatalf("write preset: %v", err)
+	}
+	var out, errBuf bytes.Buffer
+	code := run([]string{"serve", "-repo", fixtureRepo, "-preset", path}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (the unsupported preset surfaces before the listener; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "unsupported preset version") {
+		t.Errorf("stderr does not surface the named unsupported-version error:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on preset failure: %q", out.String())
+	}
+}
+
+// TestRunPathPresetFlagAcceptedWithInstancedPreset pins the happy wiring:
+// with a valid instanced preset declared, the run path accepts -preset and
+// the run proceeds to the model call (failing only on the hermetic fake
+// transport) — the wiring never breaks the run and never fabricates a
+// preset failure.
+func TestRunPathPresetFlagAcceptedWithInstancedPreset(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_PRESET_FILE", "")
+	path := presetTestPath(t)
+	if err := os.WriteFile(path, []byte(`{"version":1,"user":{"name":"Ana"}}`), 0o644); err != nil {
+		t.Fatalf("write preset: %v", err)
+	}
+	fakeOmlxClientOnPath(t, "{}", 1, "connection refused")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub", "-preset", path}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (the transport failure; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "omlx-client") {
+		t.Errorf("the run did not reach the transport with a valid preset wired:\n%s", errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), "preset") {
+		t.Errorf("a valid preset surfaced a preset error:\n%s", errBuf.String())
+	}
+}
+
+// writeValidPreset writes a minimal valid preset file with the given name.
+func writeValidPreset(t *testing.T, path, name string) {
+	t.Helper()
+	body := fmt.Sprintf(`{"version":1,"user":{"name":%q}}`, name)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write preset: %v", err)
+	}
+}
+
+// TestResolveRunPresetPathPrecedence pins the run/serve wiring resolution:
+// the -preset flag wins over env PIP_PRESET_FILE, which wins over the
+// gitignored local default (resolved relative to the process working
+// directory, like the session dir convention); no preset instanced at the
+// resolved location is the empty path — the provider prompts stay
+// byte-identical to a run without a preset.
+func TestResolveRunPresetPathPrecedence(t *testing.T) {
+	flagPath := presetTestPath(t)
+	writeValidPreset(t, flagPath, "Ana")
+	envPath := presetTestPath(t)
+	writeValidPreset(t, envPath, "Bea")
+	t.Setenv("PIP_PRESET_FILE", envPath)
+	// The flag wins over the env.
+	got, err := resolveRunPresetPath(flagPath)
+	if err != nil {
+		t.Fatalf("resolveRunPresetPath(flag): %v", err)
+	}
+	if got != flagPath {
+		t.Errorf("resolveRunPresetPath(flag) = %q, want the flag path %q", got, flagPath)
+	}
+	// The env wins over the default.
+	got, err = resolveRunPresetPath("")
+	if err != nil {
+		t.Fatalf("resolveRunPresetPath(env): %v", err)
+	}
+	if got != envPath {
+		t.Errorf("resolveRunPresetPath(empty) = %q, want the env path %q", got, envPath)
+	}
+	// No preset instanced is the empty path.
+	t.Setenv("PIP_PRESET_FILE", "")
+	empty := t.TempDir()
+	t.Chdir(empty)
+	got, err = resolveRunPresetPath("")
+	if err != nil {
+		t.Fatalf("resolveRunPresetPath with nothing instanced: %v", err)
+	}
+	if got != "" {
+		t.Errorf("resolveRunPresetPath with nothing instanced = %q, want the empty path", got)
+	}
+	// The default resolves relative to the working directory.
+	if err := os.MkdirAll(filepath.Join(empty, "tmp"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writeValidPreset(t, filepath.Join(empty, "tmp", "pip-preset.json"), "Cy")
+	got, err = resolveRunPresetPath("")
+	if err != nil {
+		t.Fatalf("resolveRunPresetPath(default): %v", err)
+	}
+	if got != preset.DefaultPath {
+		t.Errorf("resolveRunPresetPath(default) = %q, want the gitignored default %q", got, preset.DefaultPath)
+	}
+}
+
+// TestResolveRunPresetPathHonestFailures pins the wiring honesty: a
+// corrupt, unsupported-version, marker-carrying or unreadable instanced
+// preset fails with the store's named error — never a silent skip that
+// pretends there is no preset.
+func TestResolveRunPresetPathHonestFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want error
+	}{
+		{"corrupt", `not json`, preset.ErrCorruptPreset},
+		{"unsupported version", `{"version":2,"user":{}}`, preset.ErrUnsupportedVersion},
+		{"reserved marker", `{"version":1,"user":{"name":"a<<<USER_REFLECTIONb"}}`, preset.ErrReservedMarker},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := presetTestPath(t)
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatalf("write preset: %v", err)
+			}
+			got, err := resolveRunPresetPath(path)
+			if err == nil {
+				t.Fatalf("resolveRunPresetPath(%s) = %q, nil error, want the named failure", tc.body, got)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Errorf("resolveRunPresetPath(%s) error = %v, want %v", tc.body, err, tc.want)
+			}
+			if got != "" {
+				t.Errorf("resolveRunPresetPath(%s) = %q, want the empty path on failure", tc.body, got)
+			}
+		})
+	}
+	// An unreadable location (a directory) is a named error too — never
+	// ErrNoPreset, never a silent skip.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "a-directory"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	got, err := resolveRunPresetPath(filepath.Join(dir, "a-directory"))
+	if err == nil {
+		t.Fatalf("resolveRunPresetPath(unreadable) = %q, nil error, want a named error", got)
+	}
+	if errors.Is(err, preset.ErrNoPreset) {
+		t.Errorf("resolveRunPresetPath(unreadable) = ErrNoPreset, want a named read error")
+	}
+}
+
+// TestApplyRunPresetWiresProviderSeam pins the seam wiring: the declared
+// jai_inference connector resolves to the adapter whose PresetPath seam
+// carries the resolved declaration; no preset instanced is the empty path;
+// any other declared connector has no preset seam and the declaration stays
+// inert — never a silent substitution.
+func TestApplyRunPresetWiresProviderSeam(t *testing.T) {
+	p, err := provider.Default().Resolve(provider.DefaultName)
+	if err != nil {
+		t.Fatalf("resolve the default connector: %v", err)
+	}
+	jp, ok := p.(*provider.JaiInferenceProvider)
+	if !ok {
+		t.Fatalf("the default connector resolved to %T, want *provider.JaiInferenceProvider", p)
+	}
+	applyRunPreset(p, "/declared/preset.json")
+	if jp.PresetPath != "/declared/preset.json" {
+		t.Errorf("PresetPath = %q, want the declared path", jp.PresetPath)
+	}
+	applyRunPreset(p, "")
+	if jp.PresetPath != "" {
+		t.Errorf("PresetPath = %q, want the empty path (no preset instanced)", jp.PresetPath)
+	}
+	// Another declared connector has no preset seam: inert, never a panic,
+	// never a silent substitution.
+	stub := agent.StubProvider{}
+	applyRunPreset(stub, "/declared/preset.json")
 }
 
 // TestRunPresetUsageStatesCwdRelativeDefault pins R2-001: the docs state the
