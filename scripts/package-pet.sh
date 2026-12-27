@@ -6,9 +6,11 @@
 #   app/      the packaged Electron app: main.cjs + preload.cjs (from
 #             web/electron/) and a package.json with "main".
 #   dist/     the built web assets — a SIBLING of app/, matching
-#             main.cjs's shell-dir + sibling-dist convention (asset
-#             references rewritten to relative so the app loads over
-#             file://).
+#             main.cjs's shell-dir + sibling-dist convention. Every
+#             root-relative asset reference in the generated entry HTML
+#             (single- and double-quoted src/href) and any root-relative
+#             url() in the dist CSS is rewritten to relative so the app
+#             loads over file://.
 #   electron/ the Electron runtime copied from the distribution ALREADY
 #             installed in web/node_modules/electron — no download, no new
 #             dependency, no network.
@@ -18,12 +20,22 @@
 #
 # Usage: scripts/package-pet.sh [--force]
 #
-# Requires: node + npm (web build), the Go toolchain, and an installed
-# Electron distribution (web/node_modules/electron with path.txt + dist/).
-# The script never installs anything and needs no network: if the
-# distribution is missing it fails honestly naming what to run. Refuses to
-# overwrite an existing output unless --force is given (same discipline as
-# scripts/package.sh).
+# Requires: node + npm (web build), the Go toolchain, one sha256 utility
+# (shasum, sha256sum or openssl) and an installed Electron distribution
+# (web/node_modules/electron with path.txt + dist/). The script never
+# installs anything and needs no network: a missing prerequisite fails
+# honestly, naming what is missing — including the hash utility, so the
+# reported checksum is never "unavailable". Refuses to overwrite an existing
+# output unless --force is given (same discipline as scripts/package.sh).
+#
+# Staged/atomic output: every build step (npm build, app assembly, Go pip
+# build, Electron copy, launcher) writes into a temp staging directory
+# (web/release/.pip-pet-stage.*); the staged output is moved into place only
+# after ALL steps succeeded. With --force the previous output is replaced
+# only after staging succeeded; a failed build leaves any previous output
+# intact and removes its own staging directory, so no partial output is ever
+# left in place and a following plain (non-force) invocation is not blocked
+# by partial output.
 set -eu
 
 usage() {
@@ -59,6 +71,21 @@ for tool in node npm go; do
 	}
 done
 
+# sha256 prerequisite (same utility chain as scripts/package.sh): the report
+# must never claim an unavailable checksum — refuse up front when no hash
+# utility exists, so packaging never exits 0 without one.
+hash_tool=""
+for tool in shasum sha256sum openssl; do
+	if command -v "$tool" >/dev/null 2>&1; then
+		hash_tool=$tool
+		break
+	fi
+done
+if [ -z "$hash_tool" ]; then
+	echo "package-pet.sh: required tool not found: sha256 utility (shasum, sha256sum or openssl)" >&2
+	exit 1
+fi
+
 electron_pkg=web/node_modules/electron
 if [ ! -f "$electron_pkg/path.txt" ] || [ ! -d "$electron_pkg/dist" ]; then
 	echo "package-pet.sh: Electron distribution not installed at $electron_pkg —" >&2
@@ -76,30 +103,53 @@ if [ -e "$out" ] && [ "$force" -ne 1 ]; then
 	echo "package-pet.sh: refusing to overwrite existing release output: $out (use --force)" >&2
 	exit 1
 fi
-if [ "$force" -eq 1 ]; then
-	rm -rf -- "$out"
-fi
-mkdir -p "$out/app" "$out/bin"
+# --- Stage every build step; move into place only once all succeeded. -------
+stage="web/release/.pip-pet-stage.$$"
+stage_done=0
+cleanup_stage() {
+	if [ "$stage_done" -ne 1 ] && [ -n "$stage" ] && [ -d "$stage" ]; then
+		rm -rf -- "$stage"
+	fi
+	return 0
+}
+trap cleanup_stage EXIT
+mkdir -p web/release "$stage/app" "$stage/bin"
 
 # --- Build the web app (tsc --noEmit && vite build -> web/dist). ------------
 echo "package-pet.sh: building web app (npm run build)..."
 (cd web && npm run build)
 
-# --- Assemble the packaged app. ---------------------------------------------
+# --- Assemble the packaged app (into the staging dir). ----------------------
 # dist/ sits beside app/: main.cjs loads path.join(__dirname, '..', 'dist',
 # 'index.html'), i.e. the built assets are the shell dir's sibling.
-cp -R web/dist "$out/dist"
+cp -R web/dist "$stage/dist"
 
-# The vite build emits absolute asset refs (src="/assets/..."); under
-# Electron's file:// load those resolve against the filesystem root. Make
-# them relative so the packaged app loads its own assets.
-idx="$out/dist/index.html"
-sed -e 's|\(src=\)"/|\1"./|g' -e 's|\(href=\)"/|\1"./|g' "$idx" >"$idx.tmp" && mv "$idx.tmp" "$idx"
+# The vite build emits root-relative asset refs (src="/assets/..."); under
+# Electron's file:// load those resolve against the filesystem root. Rewrite
+# EVERY root-relative asset reference to a relative one so the packaged app
+# loads its own assets:
+#   - single- and double-quoted src=/href= attributes in the entry HTML
+#   - root-relative url() refs in every dist CSS file (bare and quoted)
+idx="$stage/dist/index.html"
+sed -e 's|\(src=\)"/|\1"./|g' \
+	-e "s|\(src=\)'/|\1'./|g" \
+	-e 's|\(href=\)"/|\1"./|g' \
+	-e "s|\(href=\)'/|\1'./|g" \
+	"$idx" >"$idx.tmp" && mv "$idx.tmp" "$idx"
 
-cp web/electron/main.cjs web/electron/preload.cjs "$out/app/"
+find "$stage/dist" -name '*.css' -exec sh -c '
+	for css do
+		sed -e "s|url(/|url(./|g" \
+		    -e "s|url('\''/|url('\''./|g" \
+		    -e "s|url(\"/|url(\"./|g" \
+		    "$css" >"$css.tmp" && mv "$css.tmp" "$css"
+	done
+' sh {} +
+
+cp web/electron/main.cjs web/electron/preload.cjs "$stage/app/"
 
 version=$(node -p "require('./web/package.json').version")
-cat >"$out/app/package.json" <<EOF
+cat >"$stage/app/package.json" <<EOF
 {
   "name": "pip-pet",
   "version": "$version",
@@ -110,12 +160,12 @@ EOF
 
 # --- Static pip artifact (same shape as scripts/package.sh). ----------------
 echo "package-pet.sh: building static pip artifact..."
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$out/bin/pip" ./cmd/pip
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$stage/bin/pip" ./cmd/pip
 
 # --- Electron runtime + launcher. -------------------------------------------
-cp -R "$electron_pkg/dist" "$out/electron"
+cp -R "$electron_pkg/dist" "$stage/electron"
 
-cat >"$out/pip-pet" <<EOF
+cat >"$stage/pip-pet" <<EOF
 #!/bin/sh
 # pip-pet — desktop-pet launcher for the packaged artifact.
 # Runs the bundled Electron distribution (electron/) against the packaged
@@ -123,19 +173,30 @@ cat >"$out/pip-pet" <<EOF
 dir=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
 exec "\$dir/electron/$electron_rel" "\$dir/app" "\$@"
 EOF
-chmod +x "$out/pip-pet"
+chmod +x "$stage/pip-pet"
 
-# --- Report: sha256 of the pip artifact (same utility chain as package.sh). -
-if command -v shasum >/dev/null 2>&1; then
-	sum=$(shasum -a 256 "$out/bin/pip" | awk '{print $1}')
-elif command -v sha256sum >/dev/null 2>&1; then
-	sum=$(sha256sum "$out/bin/pip" | awk '{print $1}')
-elif command -v openssl >/dev/null 2>&1; then
-	sum=$(openssl dgst -sha256 "$out/bin/pip" | awk '{print $NF}')
-else
-	sum=""
-	echo "package-pet.sh: no sha256 utility found (shasum, sha256sum or openssl)." >&2
+# --- Report: sha256 of the pip artifact (hash_tool verified in prereqs). ----
+case "$hash_tool" in
+shasum)
+	sum=$(shasum -a 256 "$stage/bin/pip" | awk '{print $1}')
+	;;
+sha256sum)
+	sum=$(sha256sum "$stage/bin/pip" | awk '{print $1}')
+	;;
+openssl)
+	sum=$(openssl dgst -sha256 "$stage/bin/pip" | awk '{print $NF}')
+	;;
+esac
+
+# --- Finalize: every step succeeded — replace the output with the staged one.
+# With --force the previous output is removed here, only after staging
+# succeeded; a failed build never reaches this point.
+if [ -e "$out" ]; then
+	rm -rf -- "$out"
 fi
+mv "$stage" "$out"
+stage_done=1
+
 printf 'package-pet.sh: packaged desktop-pet artifact at %s\n' "$out"
 printf 'package-pet.sh: launcher %s/pip-pet (electron runtime: %s)\n' "$out" "$electron_rel"
-printf 'package-pet.sh: pip artifact sha256: %s  %s/bin/pip\n' "${sum:-<unavailable>}" "$out"
+printf 'package-pet.sh: pip artifact sha256: %s  %s/bin/pip\n' "$sum" "$out"

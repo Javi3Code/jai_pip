@@ -328,17 +328,30 @@ It produces `web/release/pip-pet/` — gitignored, never entering the repo:
 | Path       | Contents                                                                     |
 | ---------- | ---------------------------------------------------------------------------- |
 | `app/`     | the packaged Electron app: `main.cjs`, `preload.cjs` and a `package.json` with `main` (from `web/electron/`) |
-| `dist/`    | the built web app (`npm run build`), beside `app/` per `main.cjs`'s shell-dir + sibling-dist convention; asset references rewritten to relative so the app loads over `file://` |
+| `dist/`    | the built web app (`npm run build`), beside `app/` per `main.cjs`'s shell-dir + sibling-dist convention; every root-relative asset reference in the generated entry HTML (single- and double-quoted `src`/`href`) and any root-relative `url()` in the dist CSS is rewritten to relative, so the app loads over `file://` |
 | `electron/`| the Electron runtime copied from the distribution **already installed** in `web/node_modules/electron` |
 | `bin/pip`  | the static pip CLI (`CGO_ENABLED=0`, `-trimpath`, `-s -w` — the same shape as `scripts/package.sh`) |
 | `pip-pet`  | the launcher: runs the bundled Electron runtime against `app/`               |
 
-Requirements: node + npm, the Go toolchain, and an already-installed Electron
-distribution (`npm install` in `web/`). **No network and no new dependency** —
-the script never installs anything; a missing distribution fails honestly
-naming what to run. It refuses to overwrite an existing `web/release/pip-pet/`
-without `--force` (the same discipline as `scripts/package.sh`) and prints the
-sha256 of the bundled pip artifact.
+Requirements: node + npm, the Go toolchain, one sha256 utility (`shasum`,
+`sha256sum` or `openssl`) and an already-installed Electron distribution
+(`npm install` in `web/`). **No network and no new dependency** — the script
+never installs anything; a missing prerequisite (including the hash utility —
+the reported checksum is never «unavailable») fails honestly, naming what is
+missing. It refuses to overwrite an existing `web/release/pip-pet/` without
+`--force` (the same discipline as `scripts/package.sh`) and prints the sha256
+of the bundled pip artifact.
+
+The build is staged and atomic: every step (npm build, app assembly, Go build,
+Electron copy, launcher) writes into a temp staging directory and the staged
+output is moved into place only after all steps succeeded. With `--force` the
+previous output is replaced only after staging succeeded; a failed build leaves
+any previous output intact and leaves no partial output in place, so a
+following plain (non-force) invocation is never blocked by partial output.
+
+Durable regression probes for the script: `sh scripts/package-pet_test.sh`
+(static probes need no toolchain; behavioural probes skip when the packaging
+prerequisites are absent).
 
 Install path: copy `web/release/pip-pet/` anywhere and run `./pip-pet`. The
 pet carries the static CLI at `bin/pip`; the CLI artifact's isolation
