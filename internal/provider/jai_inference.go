@@ -293,16 +293,16 @@ func (p *JaiInferenceProvider) userReflectionBlock() (string, error) {
 func userReflectionSection(u preset.User) string {
 	var lines []string
 	if u.ReplyLanguage != "" {
-		lines = append(lines, "reply_language: "+u.ReplyLanguage)
+		lines = append(lines, "reply_language: "+neutralizeReflectionMarkers(u.ReplyLanguage))
 	}
 	if u.Address != "" {
-		lines = append(lines, "address: "+u.Address)
+		lines = append(lines, "address: "+neutralizeReflectionMarkers(u.Address))
 	}
 	if u.Notes != "" {
-		lines = append(lines, "notes: "+u.Notes)
+		lines = append(lines, "notes: "+neutralizeReflectionMarkers(u.Notes))
 	}
 	if u.Name != "" {
-		lines = append(lines, "name: "+u.Name)
+		lines = append(lines, "name: "+neutralizeReflectionMarkers(u.Name))
 	}
 	if len(lines) == 0 {
 		return ""
@@ -313,6 +313,18 @@ func userReflectionSection(u preset.User) string {
 	b.WriteString(strings.Join(lines, "\n"))
 	b.WriteString("\nUSER_REFLECTION>>>\n")
 	return b.String()
+}
+
+// neutralizeReflectionMarkers removes any occurrence of the reserved
+// reflection marker sequences from a field value before it rides between the
+// block markers: the store already rejects them at write and read (defense in
+// depth), but the block's data-not-authority containment must not depend on
+// the store alone — a neutralized value can neither close nor reopen the
+// block, so no field value can place text outside the labelled data section.
+func neutralizeReflectionMarkers(v string) string {
+	const neutralized = "[reserved reflection marker neutralized]"
+	v = strings.ReplaceAll(v, preset.ReflectionMarkerOpen, neutralized)
+	return strings.ReplaceAll(v, preset.ReflectionMarkerClose, neutralized)
 }
 
 // planPrompt builds the Plan inference prompt: the contract context plus

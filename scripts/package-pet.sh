@@ -189,9 +189,16 @@ openssl)
 esac
 
 # --- Finalize: every step succeeded — replace the output with the staged one.
-# With --force the previous output is removed here, only after staging
-# succeeded; a failed build never reaches this point.
+# The no-overwrite contract is re-checked at the last moment: an output that
+# appeared while this build was staging (a concurrent run that finished first)
+# aborts this run honestly — the staging tree is dropped by the trap and the
+# existing output stays intact. With --force the previous output is removed
+# here, only after staging succeeded; a failed build never reaches this point.
 if [ -e "$out" ]; then
+	if [ "$force" -ne 1 ]; then
+		echo "package-pet.sh: refusing to overwrite release output created during this build: $out (use --force)" >&2
+		exit 1
+	fi
 	rm -rf -- "$out"
 fi
 mv "$stage" "$out"

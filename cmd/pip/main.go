@@ -837,7 +837,7 @@ func presetUsage(stderr io.Writer) {
 	fmt.Fprintln(stderr, "(destructive).")
 	fmt.Fprintln(stderr, "")
 	fmt.Fprintln(stderr, "The schema is strict: unknown fields are rejected, string lengths are capped")
-	fmt.Fprintf(stderr, "(short fields %d characters, notes %d), the reserved reflection markers are", preset.MaxShortFieldLen, preset.MaxNotesLen)
+	fmt.Fprintf(stderr, "(short fields %d characters, notes %d), the reserved reflection markers are\n", preset.MaxShortFieldLen, preset.MaxNotesLen)
 	fmt.Fprintln(stderr, "rejected, and version must be 1. A corrupt file,")
 	fmt.Fprintln(stderr, "an unsupported version or an unreadable location are named errors — never a")
 	fmt.Fprintln(stderr, "silent fresh preset. The preset is data, never authority: it grants nothing and")
