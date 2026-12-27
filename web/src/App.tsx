@@ -6,6 +6,7 @@ import { Stage } from './mascot/Stage.tsx';
 import { evolutionStageForLevel } from './mascot/evolution.ts';
 import type { JuiceKind } from './mascot/juice.ts';
 import { SKINS, skinById } from './mascot/skins.ts';
+import { listGadgetConnectors, mountConnectors } from './gadgets/connectors.ts';
 import { createCopyGadget } from './gadgets/copy.ts';
 import { createNewSessionGadget, createSessionsGadget } from './gadgets/sessions.ts';
 import { createSkinsGadget, SKINS_GADGET_ID } from './gadgets/skins.ts';
@@ -52,7 +53,10 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * the gadgets registered in ./rack/ (STT, TTS, the copy gadget in
  * ./gadgets/copy.ts and the session gadgets in ./gadgets/sessions.ts)
  * through `useSyncExternalStore`, so future gadgets mount
- * without core changes. The public SDK (./rack/index.ts) is the third-party
+ * without core changes. The faust-declared gadget connectors (S2/T4,
+ * ./gadgets/connectors.ts) join the same contract: fetched from GET
+ * /api/gadgets on boot, mounted with namespaced ids through the public SDK,
+ * and display-only — a connector press is never a grant or bypass path. The public SDK (./rack/index.ts) is the third-party
  * surface: a gadget with a new, unknown id renders through the GENERIC path
  * below — a generic pill (label, icon glyph with a generic fallback, active
  * indicator, press) — with NO edit to this file. A failing gadget action
@@ -609,6 +613,34 @@ export default function App() {
   useEffect(() => {
     void refreshSessions();
   }, [refreshSessions]);
+
+  // Faust-declared gadget connectors (S2/T4): fetch GET /api/gadgets on boot
+  // and mount the returned connectors through the public rack SDK — namespaced
+  // ids ("faust:<dock id>"), so they can never collide with the base rack's
+  // own slots and render through the generic pill path with NO core edit. The
+  // cleanup unregisters them, so a remount (StrictMode) re-registers cleanly.
+  // The fetch is honest end to end: a bare manifest (empty list) mounts
+  // nothing and is never an error; a fetch failure reports through the
+  // gadgetFailed channel and mounts nothing — the base rack is never broken.
+  // A connector press is display only (./gadgets/connectors.ts): never a
+  // grant or bypass path, never any request.
+  useEffect(() => {
+    let cancelled = false;
+    const unregisters: Array<() => void> = [];
+    void listGadgetConnectors().then((result) => {
+      if (cancelled) return;
+      const mounts = mountConnectors(result, (error) =>
+        dispatch({ type: 'gadgetFailed', error }),
+      );
+      for (const mount of mounts) {
+        unregisters.push(registerGadget(mount));
+      }
+    });
+    return () => {
+      cancelled = true;
+      for (const unregister of unregisters) unregister();
+    };
+  }, []);
 
   // The session-linked state of the headphones (S4/B6): which session the
   // voice input is tied to, surfaced in the pill's accessible label and the
