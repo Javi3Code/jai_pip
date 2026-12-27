@@ -221,8 +221,9 @@ func TestGadgetsRouteBinaryMissingHonest(t *testing.T) {
 
 // TestGadgetsRouteEnvelopeKeys pins the frozen envelope discipline exactly:
 // the success body carries exactly {ok, gadgets, exitCode} (no error key, no
-// invented keys) and the failure body carries exactly {ok, gadgets, error,
-// exitCode} — the additive faustExitCode rides only on a typed faust failure.
+// invented keys) and the failure body carries exactly {ok, error, exitCode,
+// faustExitCode} on a typed faust failure — "gadgets" is an array on success
+// and absent on failure (never gadgets:null).
 func TestGadgetsRouteEnvelopeKeys(t *testing.T) {
 	t.Run("success keys exact", func(t *testing.T) {
 		f, _ := fausttest.New(t)
@@ -257,7 +258,10 @@ func TestGadgetsRouteEnvelopeKeys(t *testing.T) {
 		}
 		// {ok, gadgets, error, exitCode, faustExitCode} — faustExitCode rides
 		// on the typed faust failure (exit 3 preserved); nothing else.
-		want := map[string]bool{"ok": true, "gadgets": true, "error": true, "exitCode": true, "faustExitCode": true}
+		// {ok, error, exitCode, faustExitCode} — faustExitCode rides on the
+		// typed faust failure (exit 3 preserved); "gadgets" is absent on a
+		// failure (never gadgets:null); nothing else.
+		want := map[string]bool{"ok": true, "error": true, "exitCode": true, "faustExitCode": true}
 		for k := range raw {
 			if !want[k] {
 				t.Errorf("unexpected key %q on the failure envelope (body: %s)", k, rec.Body.String())
@@ -266,6 +270,12 @@ func TestGadgetsRouteEnvelopeKeys(t *testing.T) {
 		}
 		if len(want) != 0 {
 			t.Errorf("missing keys on the failure envelope: %v", want)
+		}
+		if _, present := raw["gadgets"]; present {
+			t.Errorf("gadgets key present on the failure envelope (%v): a failure never emits gadgets:null — gadgets is an array on success and absent on failure", raw["gadgets"])
+		}
+		if strings.Contains(rec.Body.String(), `"gadgets":null`) {
+			t.Errorf("failure body emits gadgets:null (body: %s)", rec.Body.String())
 		}
 	})
 }

@@ -28,6 +28,8 @@ package gadgets_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -276,6 +278,10 @@ func TestResolveFaustReadErrorsSurfaceHonestly(t *testing.T) {
 
 	t.Run("session fails with exit 3", func(t *testing.T) {
 		f, c := fausttest.New(t)
+		// A valid show document first: the session read is the failing one
+		// this subtest pins (a null/invalid show document is now its own
+		// honest error, pinned by TestResolveShowDataPresenceValidation).
+		f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"demo","services":[]}`, 0), 0)
 		f.Set(t, "session", fausttest.EnvDoc("session", false, "null", 3), 3)
 		_, err := gadgets.Resolver{Client: c}.Resolve(context.Background(), t.TempDir())
 		var nf *faust.NotFoundError
@@ -348,5 +354,206 @@ func TestResolveNilClientIsHonestError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "client") {
 		t.Errorf("error = %q, want it to name the nil client condition", err)
+	}
+}
+
+// TestResolveShowDataPresenceValidation pins R3-001 on the show read: a
+// successful faust response whose data document is JSON null, an empty
+// object, or otherwise omits the required `services` key fails honestly with
+// an error naming the failing read — never a silent empty success, never a
+// silent bare-manifest degradation. An explicit `"services": []` stays the
+// valid empty-list outcome (pinned by TestResolveBareManifestReportsNoneDeclared).
+func TestResolveShowDataPresenceValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		data string
+	}{
+		{"data is JSON null", "null"},
+		{"data is an empty object", "{}"},
+		{"data omits the services key", `{"name":"demo","hooks":{"pre_commit":{"form":"cmd","value":"go test ./..."}}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := fausttest.New(t)
+			f.Set(t, "show", fausttest.EnvDoc("show", true, tc.data, 0), 0)
+			f.Set(t, "session", fausttest.EnvDoc("session", true, `{"capabilities":[]}`, 0), 0)
+			connectors, err := gadgets.Resolver{Client: c}.Resolve(context.Background(), t.TempDir())
+			if err == nil {
+				t.Fatalf("Resolve on show data %s: expected an honest error, got nil (silent empty success); connectors = %+v", tc.data, connectors)
+			}
+			if !strings.Contains(err.Error(), "show") {
+				t.Errorf("error = %q, want it to name the failing read (show)", err)
+			}
+		})
+	}
+}
+
+// TestResolveSessionDataPresenceValidation pins R3-001 on the session read:
+// a session data document that is JSON null, an empty object, or omits the
+// required `capabilities` key fails honestly with an error naming the failing
+// read — never a silent degradation of every service to not_granted. An
+// explicit `"capabilities": []` stays valid (no capability vouched for).
+func TestResolveSessionDataPresenceValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		data string
+	}{
+		{"data is JSON null", "null"},
+		{"data is an empty object", "{}"},
+		{"data omits the capabilities key", `{"session":"abc123"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := fausttest.New(t)
+			f.Set(t, "show", fausttest.EnvDoc("show", true, declaredShowData, 0), 0)
+			f.Set(t, "session", fausttest.EnvDoc("session", true, tc.data, 0), 0)
+			connectors, err := gadgets.Resolver{Client: c}.Resolve(context.Background(), t.TempDir())
+			if err == nil {
+				t.Fatalf("Resolve on session data %s: expected an honest error, got nil (silent not_granted degradation); connectors = %+v", tc.data, connectors)
+			}
+			if !strings.Contains(err.Error(), "session") {
+				t.Errorf("error = %q, want it to name the failing read (session)", err)
+			}
+		})
+	}
+}
+
+// TestResolveUnknownCapabilityStatusPassesThroughVerbatim pins the verifier
+// note: a capability status the resolver's vocabulary does not know rides
+// through verbatim — it is never presented as granted, never normalized away.
+func TestResolveUnknownCapabilityStatusPassesThroughVerbatim(t *testing.T) {
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"demo","services":[{"name":"api","cmd":"./api","cwd":".","env":{},"readiness":{},"stop":{"signal":"SIGTERM","timeout_s":10}}]}`, 0), 0)
+	f.Set(t, "session", fausttest.EnvDoc("session", true, `{"capabilities":[
+  {"id":"services/api","type":"services","name":"api","fingerprint":"sha256:api",
+   "status":"awaiting_owner","state":"resolved"}
+]}`, 0), 0)
+
+	connectors, err := gadgets.Resolver{Client: c}.Resolve(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(connectors) != 1 {
+		t.Fatalf("connectors = %d, want 1: %+v", len(connectors), connectors)
+	}
+	if connectors[0].Status != "awaiting_owner" {
+		t.Errorf("status = %q, want %q (an unknown capability status passes through verbatim)", connectors[0].Status, "awaiting_owner")
+	}
+	if connectors[0].Status == gadgets.StatusGranted {
+		t.Errorf("status = %q: an uncorroborated/unknown status is never presented as granted", connectors[0].Status)
+	}
+}
+
+// TestResolveDeclaredEmptyBudgetsStaysHonest pins the verifier note: a
+// declared-but-empty budgets group (`"budgets": {}`) stays honest as the dock
+// declares it — the budget connector rides with the empty declared face, never
+// dropped and never populated with invented members.
+func TestResolveDeclaredEmptyBudgetsStaysHonest(t *testing.T) {
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"demo","services":[],"budgets":{}}`, 0), 0)
+	f.Set(t, "session", fausttest.EnvDoc("session", true, `{"capabilities":[]}`, 0), 0)
+
+	connectors, err := gadgets.Resolver{Client: c}.Resolve(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(connectors) != 1 {
+		t.Fatalf("connectors = %d, want 1 (the declared budget connector): %+v", len(connectors), connectors)
+	}
+	bud := connectors[0]
+	if bud.ID != "budget" || bud.Kind != gadgets.KindBudget {
+		t.Fatalf("connector = %+v, want the budget connector", bud)
+	}
+	if bud.Budgets == nil {
+		t.Fatal("budgets connector carries no budgets face: the declared-but-empty group was dropped")
+	}
+	if bud.Budgets.MaxTokens != nil || bud.Budgets.MaxCommands != nil ||
+		bud.Budgets.MaxWallSeconds != nil || bud.Budgets.MaxWritesBytes != nil {
+		t.Errorf("budgets members = %+v, want all absent (declared-but-empty: no member is invented)", bud.Budgets)
+	}
+	if bud.Status != gadgets.StatusNotGranted {
+		t.Errorf("budget status = %q, want %q", bud.Status, gadgets.StatusNotGranted)
+	}
+}
+
+// TestResolveDuplicateServiceNamesShareCapabilityStatus pins the verifier
+// note: two declared services sharing a name resolve the same
+// `services/<name>` capability — both connectors share that capability's
+// store-computed status and capability id.
+func TestResolveDuplicateServiceNamesShareCapabilityStatus(t *testing.T) {
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"demo","services":[
+  {"name":"api","cmd":"./api","cwd":".","env":{},"readiness":{},"stop":{"signal":"SIGTERM","timeout_s":10}},
+  {"name":"api","cmd":"./api --worker","cwd":".","env":{},"readiness":{},"stop":{"signal":"SIGTERM","timeout_s":10}}
+]}`, 0), 0)
+	f.Set(t, "session", fausttest.EnvDoc("session", true, `{"capabilities":[
+  {"id":"services/api","type":"services","name":"api","fingerprint":"sha256:api","status":"granted","state":"authorized"}
+]}`, 0), 0)
+
+	connectors, err := gadgets.Resolver{Client: c}.Resolve(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(connectors) != 2 {
+		t.Fatalf("connectors = %d, want 2: %+v", len(connectors), connectors)
+	}
+	for i, want := range []string{"./api", "./api --worker"} {
+		if connectors[i].Name != "api" || connectors[i].ID != "service:api" {
+			t.Errorf("connectors[%d] = %+v, want service:api", i, connectors[i])
+		}
+		if connectors[i].CapabilityID != "services/api" {
+			t.Errorf("connectors[%d].capabilityId = %q, want services/api (duplicate names share the capability)", i, connectors[i].CapabilityID)
+		}
+		if connectors[i].Status != gadgets.StatusGranted {
+			t.Errorf("connectors[%d].status = %q, want %q (both share the services/api grant status)", i, connectors[i].Status, gadgets.StatusGranted)
+		}
+		if connectors[i].Cmd != want {
+			t.Errorf("connectors[%d].cmd = %q, want %q (each declaration keeps its own cmd)", i, connectors[i].Cmd, want)
+		}
+	}
+}
+
+// TestResolveRepoPathFileIsHonestErrorWithoutInvokingFaust pins the verifier
+// note: a repo path that is a regular file errors honestly (not a directory)
+// before any faust read — the fake binary is never invoked.
+func TestResolveRepoPathFileIsHonestErrorWithoutInvokingFaust(t *testing.T) {
+	f, c := fausttest.New(t)
+	setDeclaredFaust(t, f)
+	file := filepath.Join(t.TempDir(), "not-a-repo")
+	if err := os.WriteFile(file, []byte("not a directory"), 0o644); err != nil {
+		t.Fatalf("write file fixture: %v", err)
+	}
+
+	_, err := gadgets.Resolver{Client: c}.Resolve(context.Background(), file)
+	if err == nil {
+		t.Fatal("Resolve on a repo path that is a file: expected an error, got nil")
+	}
+	if !strings.Contains(err.Error(), file) {
+		t.Errorf("error = %q, want it to name the repo path %q", err, file)
+	}
+	if calls := f.Calls(t); len(calls) != 0 {
+		t.Errorf("faust was invoked despite the unresolvable repo path: %q", calls)
+	}
+}
+
+// TestResolveSessionExitFiveTypedError pins the verifier note: a session read
+// failing with faust exit 5 surfaces as the typed CapabilityNotGrantedError,
+// wrapped with the failing read's name (session) — never a swallowed error,
+// never a fake empty result.
+func TestResolveSessionExitFiveTypedError(t *testing.T) {
+	f, c := fausttest.New(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", true, declaredShowData, 0), 0)
+	f.Set(t, "session", fausttest.EnvDoc("session", false, "null", 5), 5)
+
+	_, err := gadgets.Resolver{Client: c}.Resolve(context.Background(), t.TempDir())
+	var cng *faust.CapabilityNotGrantedError
+	if !errors.As(err, &cng) {
+		t.Fatalf("error = %v (%T), want *faust.CapabilityNotGrantedError (exit 5 mapping preserved)", err, err)
+	}
+	if cng.ExitCode() != 5 {
+		t.Errorf("ExitCode() = %d, want 5", cng.ExitCode())
+	}
+	if !strings.Contains(err.Error(), "session") {
+		t.Errorf("error = %q, want it to name the failing read (session)", err)
 	}
 }

@@ -180,8 +180,9 @@
 //	         ...additive declared facts}...], "exitCode": 0}  (HTTP 200)
 //	failure: {"ok": false, "error": "<message>", "exitCode": <n>}
 //
-//	"gadgets" is always present on success — an empty array when the
-//	manifest declares none ("none declared", never an error). Each
+//	"gadgets" is always present on success — an array, empty when the
+//	manifest declares none ("none declared", never an error) — and absent on
+//	a failure (omitempty): a failure never emits gadgets:null. Each
 //	connector carries the honest grant status derived from the store-
 //	computed capability status in `session --json` (granted|not_granted|
 //	expired); an ungranted connector reports not_granted and never runs or
@@ -1112,20 +1113,24 @@ func (s *Server) handleSessionDiscard(w http.ResponseWriter, r *http.Request) {
 
 // gadgetsResponse is the additive gadget list envelope: success
 // {"ok": true, "gadgets": [...], "exitCode": 0} — "gadgets" is always
-// present on success (an empty array when the manifest declares none,
+// present on success (an array: empty when the manifest declares none,
 // "none declared", never an error) — failure {"ok": false, "error":
-// "<message>", "exitCode": 2}. The additive "faustExitCode" field (omitempty)
-// preserves the faust exit-code mapping (1-5) on a typed faust failure and
-// rides on no other condition — a local condition (a missing binary, a
-// malformed document) never masquerades as a faust exit code. The frozen
-// {ok, response|error, exitCode} family stays exact: no "response" key on
-// either shape.
+// "<message>", "exitCode": 2}, on which "gadgets" is absent (omitempty):
+// a failure never emits gadgets:null (R3-002). The additive "faustExitCode"
+// field (omitempty) preserves the faust exit-code mapping (1-5) on a typed
+// faust failure and rides on no other condition — a local condition (a missing
+// binary, a malformed document) never masquerades as a faust exit code. The
+// frozen {ok, response|error, exitCode} family stays exact: no "response" key
+// on either shape.
 type gadgetsResponse struct {
-	OK            bool                `json:"ok"`
-	Gadgets       []gadgets.Connector `json:"gadgets"`
-	Error         string              `json:"error,omitempty"`
-	FaustExitCode *int                `json:"faustExitCode,omitempty"`
-	ExitCode      int                 `json:"exitCode"`
+	OK bool `json:"ok"`
+	// Gadgets is the declared connector list on success — always an array
+	// (empty when none are declared); the pointer keeps the failure envelope
+	// free of the key (nil omitempty), never gadgets:null.
+	Gadgets       *[]gadgets.Connector `json:"gadgets,omitempty"`
+	Error         string               `json:"error,omitempty"`
+	FaustExitCode *int                 `json:"faustExitCode,omitempty"`
+	ExitCode      int                  `json:"exitCode"`
 }
 
 func writeGadgets(w http.ResponseWriter, status int, body gadgetsResponse) {
@@ -1164,7 +1169,7 @@ func (s *Server) handleGadgets(w http.ResponseWriter, r *http.Request) {
 		writeGadgets(w, http.StatusBadGateway, resp)
 		return
 	}
-	writeGadgets(w, http.StatusOK, gadgetsResponse{OK: true, Gadgets: connectors, ExitCode: 0})
+	writeGadgets(w, http.StatusOK, gadgetsResponse{OK: true, Gadgets: &connectors, ExitCode: 0})
 }
 
 // runLoop runs the mini loop once with the prompt, through the same code

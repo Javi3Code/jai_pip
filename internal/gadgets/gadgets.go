@@ -42,6 +42,7 @@ package gadgets
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -172,11 +173,13 @@ type Resolver struct {
 }
 
 // showSurface is the subset of the `show --json` data document the resolver
-// consumes: the declared dock surfaces. `services` is always present (an
-// empty array on a bare manifest); hooks/procedures/budgets are omitempty
-// keys of the faust show face — absent when the manifest declares none.
+// consumes: the declared dock surfaces. `services` pins required presence:
+// the pointer distinguishes a missing key (or JSON null) — an honest error —
+// from an explicit `"services": []` bare manifest, the valid empty-list
+// outcome. hooks/procedures/budgets are omitempty keys of the faust show
+// face — absent when the manifest declares none.
 type showSurface struct {
-	Services   []showService   `json:"services"`
+	Services   *[]showService  `json:"services"`
 	Hooks      *showHooks      `json:"hooks"`
 	Procedures []showProcedure `json:"procedures"`
 	Budgets    *showBudgets    `json:"budgets"`
@@ -241,9 +244,12 @@ type showBudgets struct {
 
 // sessionCapabilities is the subset of the `session --json` data document the
 // resolver consumes: the resolved capabilities with their store-computed
-// grant status.
+// grant status. `capabilities` pins required presence (a pointer): a missing
+// key or JSON null is an honest error, never a silent degradation of every
+// service to not_granted; an explicit `"capabilities": []` is valid (no
+// capability vouched for).
 type sessionCapabilities struct {
-	Capabilities []struct {
+	Capabilities *[]struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
 	} `json:"capabilities"`
@@ -254,7 +260,10 @@ type sessionCapabilities struct {
 // declared surfaces, `session --json` for the store-computed grant status),
 // honors the faust/v1 envelope and the exit codes 0-5 (the typed errors of
 // internal/faust surface unchanged, wrapped with the failing read's name),
-// and never executes anything.
+// validates the required presence of the data documents (a null document,
+// an empty object, or a missing `services`/`capabilities` key fails honestly
+// with the failing read's name — never a silent empty success or a silent
+// not_granted degradation), and never executes anything.
 //
 // A bare manifest reports none declared: an empty list, never an error. A
 // repo that cannot be resolved, or a faust read that fails, fails honestly
@@ -279,6 +288,13 @@ func (r Resolver) Resolve(ctx context.Context, repoPath string) ([]Connector, er
 	if err := json.Unmarshal(showEnv.Data, &surface); err != nil {
 		return nil, fmt.Errorf("gadgets: faust show data: %w", err)
 	}
+	if surface.Services == nil {
+		// Required presence (R3-001): a JSON null document, an empty object,
+		// or a document missing the `services` key is an honest error naming
+		// the failing read — never a silent empty success. An explicit
+		// `"services": []` is the valid bare-manifest empty list.
+		return nil, errors.New(`gadgets: faust show data: document is null or missing the required "services" key — a bare manifest must declare "services": [] explicitly`)
+	}
 
 	sessEnv, err := r.Client.Session(ctx, repoPath)
 	if err != nil {
@@ -288,8 +304,14 @@ func (r Resolver) Resolve(ctx context.Context, repoPath string) ([]Connector, er
 	if err := json.Unmarshal(sessEnv.Data, &caps); err != nil {
 		return nil, fmt.Errorf("gadgets: faust session data: %w", err)
 	}
-	grantStatus := make(map[string]string, len(caps.Capabilities))
-	for _, cap := range caps.Capabilities {
+	if caps.Capabilities == nil {
+		// Required presence (R3-001): a session document without the
+		// `capabilities` key must not silently degrade every service to
+		// not_granted.
+		return nil, errors.New(`gadgets: faust session data: document is null or missing the required "capabilities" key`)
+	}
+	grantStatus := make(map[string]string, len(*caps.Capabilities))
+	for _, cap := range *caps.Capabilities {
 		grantStatus[cap.ID] = cap.Status
 	}
 
@@ -297,7 +319,7 @@ func (r Resolver) Resolve(ctx context.Context, repoPath string) ([]Connector, er
 	// procedure, budget, then one service:<name> gadget per declared
 	// service, in declaration order. Deterministic: the same manifest always
 	// resolves the same connectors.
-	connectors := make([]Connector, 0, 3+len(surface.Services))
+	connectors := make([]Connector, 0, 3+len(*surface.Services))
 	if hook, ok := hookConnectors(surface.Hooks); ok {
 		connectors = append(connectors, hook)
 	}
@@ -319,7 +341,7 @@ func (r Resolver) Resolve(ctx context.Context, repoPath string) ([]Connector, er
 			Budgets: budgetsFace(surface.Budgets),
 		})
 	}
-	for _, svc := range surface.Services {
+	for _, svc := range *surface.Services {
 		capID := "services/" + svc.Name
 		status := grantStatus[capID]
 		if status == "" {
