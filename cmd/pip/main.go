@@ -18,6 +18,13 @@
 // loop's honest error, never a silent fallback. It binds loopback by
 // default (127.0.0.1:8798) and exposes only those routes.
 //
+// GET /api/gadgets additionally lists the repo's faust-declared gadget
+// connectors (one per declared service, plus hook/procedure/budget) resolved
+// through the faust public reads with honest grant status — an ungranted
+// connector reports not-granted and never runs or spawns anything, a bare
+// manifest reports none declared (empty list, never an error), and PIP never
+// grants (no grant call of any kind on this read surface).
+//
 // The STT bridge adds POST /api/stt: a multipart wav
 // capture is forwarded to the host's omlx STT upstream (-stt-url, default
 // http://127.0.0.1:8082) at /v1/audio/transcriptions with model
@@ -389,10 +396,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 // It serves the built web/dist assets, exposes POST /api/prompt (the mini
 // loop once per prompt, same wiring as `pip -prompt`), POST /api/stt (the
 // STT gadget bridge: a multipart wav capture forwarded to the host's omlx
-// STT upstream) and POST /api/tts (the TTS bridge: response text forwarded
-// to the host's omlx TTS upstream, wav bytes out). Exit 0 while the server
-// runs, 1 on usage error (including an unregistered declared connector), 2
-// when the server cannot start or dies.
+// STT upstream), POST /api/tts (the TTS bridge: response text forwarded to
+// the host's omlx TTS upstream, wav bytes out) and GET /api/gadgets (the
+// faust-declared gadget connector list: a read-only surface resolved through
+// the faust public reads with honest grant status — PIP never grants there).
+// Exit 0 while the server runs, 1 on usage error (including an unregistered
+// declared connector), 2 when the server cannot start or dies.
 func runServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pip serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -447,6 +456,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "exitCode 1 for empty/missing text, 502 exitCode 2 when the TTS upstream")
 		fmt.Fprintln(stderr, "fails, is unreachable, times out or returns an empty body — the error")
 		fmt.Fprintln(stderr, "names the failing component, never a silent fallback, never fake audio.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "GET /api/gadgets lists the repo's faust-declared gadget connectors")
+		fmt.Fprintln(stderr, "(one per declared service, plus hook/procedure/budget), resolved")
+		fmt.Fprintln(stderr, "through the faust public reads with honest grant status: an ungranted")
+		fmt.Fprintln(stderr, "connector reports not-granted and never runs or spawns anything, a")
+		fmt.Fprintln(stderr, "bare manifest reports none declared (empty list, never an error), and")
+		fmt.Fprintln(stderr, "PIP never grants on this read surface (no grant call of any kind).")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "GET / and static assets serve -dist; when the build is absent,")
 		fmt.Fprintln(stderr, "GET / fails with 503 naming the missing build. Only these routes are")

@@ -167,6 +167,31 @@
 //	  registry is a stale record (crashed run): discard proceeds — that is
 //	  exactly the residue cleanup.
 //
+// The gadget connector surface adds one more route (additive — the frozen
+// response shapes above stay exact):
+//
+//	GET /api/gadgets — lists the repo's faust-declared gadget connectors
+//	(the declared surfaces mirrored from faust's own gadget dock: one
+//	connector per declared service, plus hook/procedure/budget), resolved
+//	exclusively through the faust public reads (`show --json`,
+//	`session --json`; reads never execute).
+//
+//	success: {"ok": true, "gadgets": [{"id", "kind", "name", "status",
+//	         ...additive declared facts}...], "exitCode": 0}  (HTTP 200)
+//	failure: {"ok": false, "error": "<message>", "exitCode": <n>}
+//
+//	"gadgets" is always present on success — an empty array when the
+//	manifest declares none ("none declared", never an error). Each
+//	connector carries the honest grant status derived from the store-
+//	computed capability status in `session --json` (granted|not_granted|
+//	expired); an ungranted connector reports not_granted and never runs or
+//	spawns anything — PIP never grants here (no grant call of any kind; the
+//	owner disposes). faust read errors surface honestly: 502 with exitCode
+//	2 and the typed error naming the failing read; the additive omitempty
+//	"faustExitCode" field preserves the faust exit-code mapping (1-5) on a
+//	typed faust failure and is absent on local conditions (a missing binary
+//	never masquerades as a faust exit code). Only GET is exposed.
+//
 // Only these routes are exposed; everything else is 404.
 package serve
 
@@ -188,6 +213,7 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/gadgets"
 	"github.com/Javi3Code/jai_pip/internal/memory"
 	"github.com/Javi3Code/jai_pip/internal/session"
 	"github.com/Javi3Code/jai_pip/internal/trust"
@@ -444,7 +470,8 @@ func New(opts Options) (http.Handler, error) {
 // GET /api/sessions lists the durable session records, POST
 // /api/sessions/discard deletes a session's record file, POST /api/stt
 // bridges a wav capture to the STT upstream, POST /api/tts bridges
-// response text to the TTS upstream, and GET / and static assets serve the
+// response text to the TTS upstream, GET /api/gadgets lists the repo's
+// faust-declared gadget connectors, and GET / and static assets serve the
 // dist directory. Everything else is 404.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
@@ -484,6 +511,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleTTS(w, r)
+	case r.URL.Path == "/api/gadgets":
+		if r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleGadgets(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/"):
 		http.NotFound(w, r)
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
@@ -1075,6 +1108,63 @@ func (s *Server) handleSessionDiscard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeDiscard(w, http.StatusOK, discardResponse{OK: true, ExitCode: 0})
+}
+
+// gadgetsResponse is the additive gadget list envelope: success
+// {"ok": true, "gadgets": [...], "exitCode": 0} — "gadgets" is always
+// present on success (an empty array when the manifest declares none,
+// "none declared", never an error) — failure {"ok": false, "error":
+// "<message>", "exitCode": 2}. The additive "faustExitCode" field (omitempty)
+// preserves the faust exit-code mapping (1-5) on a typed faust failure and
+// rides on no other condition — a local condition (a missing binary, a
+// malformed document) never masquerades as a faust exit code. The frozen
+// {ok, response|error, exitCode} family stays exact: no "response" key on
+// either shape.
+type gadgetsResponse struct {
+	OK            bool                `json:"ok"`
+	Gadgets       []gadgets.Connector `json:"gadgets"`
+	Error         string              `json:"error,omitempty"`
+	FaustExitCode *int                `json:"faustExitCode,omitempty"`
+	ExitCode      int                 `json:"exitCode"`
+}
+
+func writeGadgets(w http.ResponseWriter, status int, body gadgetsResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// handleGadgets lists the repo's faust-declared gadget connectors: the
+// declared surfaces (services, hooks, procedures, budgets — faust's own
+// gadget dock families) resolved through the faust public reads, each with
+// the honest grant status derived from the store-computed capability status
+// in `session --json`. The route is a read surface: it invokes nothing but
+// the two reads — no guard, no grant (PIP never grants), nothing spawned —
+// and an ungranted connector reports not_granted, never running anything.
+//
+// A bare manifest is the honest empty signal (ok:true with an empty gadget
+// list, never an error). A faust read failure surfaces honestly — 502 with
+// exitCode 2 and the typed error naming the failing read, the additive
+// faustExitCode preserving the faust exit-code mapping — never a fake empty
+// success.
+func (s *Server) handleGadgets(w http.ResponseWriter, r *http.Request) {
+	client := &faust.Client{Bin: s.opts.FaustBin}
+	connectors, err := gadgets.Resolver{Client: client}.Resolve(r.Context(), s.opts.Repo)
+	if err != nil {
+		resp := gadgetsResponse{Error: err.Error(), ExitCode: 2}
+		// The faust exit-code mapping rides the additive field only on a
+		// typed faust failure (exit codes 1-5); a local condition (missing
+		// binary, malformed document) carries no faust exit code and never
+		// masquerades as one.
+		var fe faust.FaustError
+		if errors.As(err, &fe) {
+			code := fe.ExitCode()
+			resp.FaustExitCode = &code
+		}
+		writeGadgets(w, http.StatusBadGateway, resp)
+		return
+	}
+	writeGadgets(w, http.StatusOK, gadgetsResponse{OK: true, Gadgets: connectors, ExitCode: 0})
 }
 
 // runLoop runs the mini loop once with the prompt, through the same code
