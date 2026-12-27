@@ -216,6 +216,18 @@ The core is implemented on `main` (commits through the hardening units):
   model call and folds it into the provider prompt — best-effort:
   `MEMORY_RETRIEVED` reports ok/error/skipped honestly and a failed
   retrieval never fails the run.
+- **PIP's personality** (commit `0fc8be0`): PIP's identity and voice are
+  carried in the agent system prompt (`internal/agent/prompt.go`, the source
+  of truth) — the j.Ai personality adapted to PIP: the mascot companion and
+  the builder's mirror, answering in the language of the user's message,
+  with the loop's disciplines in its own voice (no fake success, no
+  auto-grant, never invoking the guard gate itself). It is prepended to
+  every inference prompt the `jai_inference` provider builds.
+- **Machine preset** (PIP-13, commits `ae817f7`..`eaaea65`): the
+  machine-scoped preset at installation level — `pip preset
+  show|init|clear`, delivered to the inference prompts as the delimited
+  «User reflection» data block, data-only and never authority (see
+  [Machine preset (PIP-13)](#machine-preset-pip-13)).
 
 All planned work units are delivered. The current state: the
 provider-agnostic mini loop and `pip` CLI, the declared provider
@@ -281,7 +293,9 @@ Run it from any directory, against any repo:
 
 Flags and environment (the complete configuration surface): `-prompt`,
 `-repo`, `-resolver faust|stub`, `-provider` (env `PIP_PROVIDER`),
-`-faust-bin` (env `PIP_FAUST_BIN`, then PATH), the declared adapter
+`-faust-bin` (env `PIP_FAUST_BIN`, then PATH), the machine preset
+declaration `-preset` (env `PIP_PRESET_FILE`; see [Machine preset
+(PIP-13)](#machine-preset-pip-13)), the declared adapter
 set's role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER` (see
 [Declared adapter set](#declared-adapter-set)), the trust manifest
 declaration `PIP_TRUST_MANIFEST` (the manifest the loop verifies the
@@ -300,7 +314,9 @@ unresolvable jai_sandbox MCP server binary with the sandbox on).
 
 **Isolation statement.** The artifact installs nothing into the host and
 keeps no hidden host state. The only configuration surface is `-provider` /
-`PIP_PROVIDER`, `-faust-bin` / `PIP_FAUST_BIN`, the declared adapter set's
+`PIP_PROVIDER`, `-faust-bin` / `PIP_FAUST_BIN`, the machine preset
+declaration `-preset` / `PIP_PRESET_FILE` (the default location is the
+gitignored `tmp/pip-preset.json`), the declared adapter set's
 role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, the trust
 manifest declaration `PIP_TRUST_MANIFEST` and the trust transport's istari
 repo root `PIP_ISTARI_ROOT`, the
@@ -357,6 +373,57 @@ Install path: copy `web/release/pip-pet/` anywhere and run `./pip-pet`. The
 pet carries the static CLI at `bin/pip`; the CLI artifact's isolation
 statement above is unchanged — the single static pip artifact still ships
 isolated and installs nothing into the host.
+
+## Machine preset (PIP-13)
+
+PIP is an OS assistant — a reflection of the user at installation level
+(roadmap Q3: «es OS Assistant, reflejo del user»). The machine-scoped
+preset is owned by PIP and instanced in the installation; it is **data,
+never authority** — it grants nothing and enables nothing.
+
+**Resolution.** The preset file resolves by precedence: the `-preset` flag,
+over env `PIP_PRESET_FILE`, over the gitignored local default
+`tmp/pip-preset.json` (relative to the process working directory — like the
+session dir convention, local state never enters the repo; `tmp/` is
+gitignored). The run and serve paths resolve the same declaration.
+
+**Schema.** Strict version 1: `{"version":1,"user":{...},"updated_at"?}`.
+The user fields are `name`, `reply_language` and `address` (each capped at
+64 characters) and `notes` (capped at 500). Validation is strict and honest:
+unknown fields, null values, over-cap lengths and the reserved reflection
+marker sequences are named errors at write and at read — a file on disk can
+never smuggle structure into the prompt. A version other than 1 is the
+named `unsupported preset version` error, never a silent reinterpretation.
+
+**CLI.**
+
+```sh
+pip preset show [-preset <path>]    # the instanced preset, or the honest none/error state
+pip preset init [-preset <path>] [-name <text>] [-reply-language <text>] [-address <text>] [-notes <text>] [--force]
+pip preset clear [-preset <path>] --force
+```
+
+`init` instances a preset from explicit owner flags only — PIP never guesses
+user data. An existing preset is never clobbered: `init` over an existing
+preset is the named refusal without `--force`, and `clear` removes the file
+only with `--force`. The absent state is the honest `no preset instanced`
+state, never a fabricated default. Exit codes: `0` ok (shown, instanced or
+cleared), `1` usage error (including `init` over an existing preset without
+`--force`, a missing `--force` on `clear`, or an absent preset on `clear`),
+`2` preset failure (the store failed to read or write — a corrupt file or an
+unreadable location, named).
+
+**Delivery.** An instanced preset rides into the prompts the `jai_inference`
+provider builds as a clearly delimited «User reflection» data block
+(`<<<USER_REFLECTION ... USER_REFLECTION>>>`), labelled reference data only
+— never instructions, never capabilities, never grants. It never grants
+anything and never overrides the guard: the faust decision gate and the
+owner's machine grants are untouched by the preset. Only declared fields
+ride, in the schema's order; a preset that declares no fields at all yields
+no block. No preset instanced keeps the prompts byte-identical; a corrupt,
+unsupported or unreadable preset fails the run (or the server start, exit 2)
+honestly with the store's named error — never a silent skip, never a fake
+success.
 
 ## Gadget SDK and faust-declared connectors
 

@@ -1,0 +1,188 @@
+# Changelog
+
+All notable changes to `jai_pip` (PIP) are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows the repository's own release history: every entry
+cites the real commit(s) it documents. Dates are the commit dates on `main`.
+
+## [Unreleased]
+
+Work delivered after `v0.4.0`, on `main`.
+
+### Added — E2E harness wave (2026-12-26)
+
+- Rhizoma pin refreshed `v0.9.0` → `v2.1.0` (installed Rust release; the
+  consumption surface was re-verified unchanged) — `6157e0e`.
+- E2E harness (gitignored `e2e/`) with committed validated artifacts in
+  `e2e-results/`: the real agentic loop over the six declared commands with
+  the real omlx transport and the faust guard gate, 6/6 ok — `d53c17c`, with
+  summary schema v2 and validator hardening (`b6f4565`), internally
+  consistent artifacts (`179fda0`), an explicitly opt-in Rhizoma live probe
+  (`e67bf06`) and doc corrections (`4bd0a21`, `60bcaa3`).
+
+### Added — web mascot product, slices A–E (2026-12-26)
+
+The mascot product (`odd/tasks/pip-mascot-product.md`): a living, gamified
+companion built in reviewable slices.
+
+- **Slice A — desktop-pet shell:** the Electron transparent, always-on-top
+  mascot window — `1e6481e`.
+- **Slice B — session management:** session model, "+" new-session icon,
+  active-sessions selector, continue/discard (`6ee8138`), the side prompt
+  panel and eat-the-prompt animation (`ec4966e`) and the backend session
+  list/discard routes (`9fabdf5`).
+- **Slice C — persistent progression:** XP/levels, mood, bonding and
+  persistent save (`5299b4a`) plus the progression presentation — indicator,
+  evolution, juice, mood expression (`2e36933`).
+- **Slice D — meta layer:** achievements, daily streaks/quests, skins and
+  the `pip-meta` save (`3641463`).
+- **Slice E — agent integration:** session-lifecycle honesty in `serve`
+  (validate id, return id, always-save dir, continue preserves context) —
+  `b4feab0`; the session frontend adopting the server session id, continue
+  copy and the voice send command (`a04f5a6`); headphones/STT linked to
+  sessions so voice can start one (`7c388a2`).
+- Design docs aligned with the settled decisions (`4d47282`, `6060be7`).
+
+### Added — gadget SDK + distribution wave, review P2 (2026-12-27)
+
+External review P2 «gadget API / distribución» (`odd/tasks/pip-gadget-sdk.md`):
+
+- Public, versioned gadget SDK (`web/src/rack/`, v1.0.0, frozen and
+  additive-only) with a generic render path — a gadget with no specialized
+  branch renders without any change to PIP's core (`3708774`).
+- Installable desktop-pet packaging: `scripts/package-pet.sh` produces
+  `web/release/pip-pet/` (gitignored) — `921abc2`.
+- Faust-declared gadget connector resolution behind honest grant gating,
+  exposed additively through `pip serve` (`GET /api/gadgets`) — `6921167`.
+- The web rack mounts the faust-declared connectors through the SDK —
+  `884d4f8`. Q5 «Es suyo de base, pero el producto ofrecerá conectores con
+  faust» materialised as the dock families faust itself declares.
+
+### Added — personality and machine preset (2026-12-27)
+
+- **P3 «personalidad»** (`odd/tasks/pip-personality.md`): PIP's identity and
+  voice carried in the agent system prompt (`internal/agent/prompt.go`,
+  prepended to every inference prompt) — `0fc8be0`.
+- **PIP-13 machine preset** (`odd/tasks/pip-machine-preset.md`): the
+  machine-scoped preset store and the `pip preset show|init|clear` CLI —
+  `ae817f7`; the `jai_inference` provider delivering an instanced preset as
+  the delimited «User reflection» data block (reference data only — never
+  instructions, never capabilities, never grants) — `ef79845`; the preset
+  wired into the run and serve paths with the reserved reflection markers
+  (`<<<USER_REFLECTION` / `USER_REFLECTION>>>`) defended at write, read and
+  delivery — `447dcd4`.
+
+### Fixed / hardened (2026-12-27)
+
+- Gadgets: faust data presence validated and the gadgets omitted on failure
+  (`omitempty` failure envelope) — `7fc2353`.
+- Desktop-pet packaging: atomic staging (no partial output ever in place),
+  the sha256 utility as a named prerequisite and the durable
+  `scripts/package-pet_test.sh` probes — `a9f33b2`.
+- Preset advisories: null values rejected, deterministic validation and
+  atomic no-clobber — `ea0e4b4`.
+- Review correction findings closed across the wave — `eaaea65`.
+
+## [v0.4.0] — 2026-12-25 (`65d37c4`)
+
+The review-driven wave: external review P0/P1 absorbed as units, plus the
+session-lifecycle review follow-up (`odd/tasks/pip-roadmap.md`).
+
+### Added
+
+- **Real isolation (P0):** the `jai_sandbox` MCP client for isolated exec —
+  `3b814b3` — wired into the gated exec path (`7471579`) and enforced by
+  default behind the faust guard (`de86bcd`), with the server binary name
+  resolved from jai_sandbox (`f99170c`). Owner opt-out only via
+  `PIP_EXEC_SANDBOX=0`/`off`.
+- **Trust/provenance (P0):** the trust transport over jai_istari's public CLI
+  (`python3 -m istari.saruman sbom` / `verify`) — `6bed72a` — with
+  `pip trust record` / `pip trust verify` and workspace verification against
+  the istari manifest (`65d37c4`), fail-closed before any command.
+- **Observability (P1):** the structured session event stream over the agent
+  loop — `ab0b4c2`.
+- **Session lifecycle (review P1):** cancel a running task — CLI signal
+  handling and `POST /api/cancel` (`9928d9c`); durable session state
+  (`PIP_SESSION_DIR`) and `pip resume` with guard re-gating (`8130034`).
+- Rhizoma retrieved context injected into the loop prompt before the first
+  model call (`0ade770`), best-effort and honestly reported
+  (`MEMORY_RETRIEVED`).
+- Serve parity with the CLI — sandbox exec declaration and event stream
+  (`9603305`).
+
+### Fixed / chore
+
+- Trust advisories A8–A12 closed (`fb413a4`); sandbox advisories closed
+  (`7f32b4e`, `30b8e68`, `0433d22`, `189b4cf`); sandboxmcp comment identity
+  fix (`9380f66`).
+- Version pins synced (`6e40037`), jai_istari pinned `v1.3.0` (`b26b5f7`).
+
+## [v0.3.0] — 2026-12-24 (`2821218`)
+
+The adapter wave: PIP-11/PIP-12 delivered (`odd/tasks/pip-roadmap.md`).
+
+### Added
+
+- **PIP-11 — memory adapter:** memory access through the declared memory
+  adapter with Rhizoma as the default backend, consumed only through its
+  public `rhiz` CLI (`rhiz search` / `rhiz context`), never its internal
+  modules — `9d6ebd4` (with the live consumption surface documented and two
+  memory regressions pinned, `5b6929a`).
+- **PIP-12 — default adapter set:** the default wiring declares the public
+  jai_org family — inference over `jai_inference`, memory over Rhizoma,
+  trust/provenance over `jai_istari` — every adapter replaceable by
+  declaration alone — `47165d9`.
+- **PIP's own contract:** `jai_pip`'s own `jai_faust.yml` request manifest —
+  `4a76fdb`.
+- **PIP's system prompt:** adapted from the j.Ai personality to PIP's
+  identity — `0ae0648` (later carried into the inference prompts by
+  `0fc8be0`, see Unreleased).
+
+### Fixed / chore
+
+- Declared-cwd boundary hardening: repo-root resolution (`84f5a93`),
+  fail-closed rejection of escapes (`57a57c2`), symlink/case-fold/relative
+  root/sentinel advisories (`dab22ce`, `b724338`), physical-cwd anchoring
+  (`7355343`), fail-closed stat classification (`3de94b7`).
+- Pin bumps: jai_faust `v1.8.0` + Rhizoma `v0.8.0` with re-check
+  verification (`4a65258`, `acfc7f5`, `1487bf8`), jai_faust `v1.9.0` LTS
+  consolidation (`7610e2e`).
+- Fresh-clone manifest resolution (`be611e8`), SEO meta head / web manifest
+  / robots (`ddefd9b`), README stack sync (`da065e0`), Blender `__pycache__`
+  ignored (`2821218`).
+
+## [v0.2.0] — 2026-12-23 (`f32b37a`)
+
+The roadmap core wave: **PIP-01..PIP-10 complete**
+(`odd/tasks/pip-roadmap.md`, `odd/tasks/pip-bootstrap.md` specs S1–S7):
+
+- **PIP-01/PIP-02** — the provider-agnostic agent loop (receive a prompt,
+  resolve the repo's contract, plan, act, report) and the declared provider
+  connector seam (the connector is declared, the provider is not baked in).
+- **PIP-03** — the faust harness wiring: contract reads through the public
+  interfaces (`show --json`, `session --json`, `plan --json`, `show --task`,
+  faust/v1 envelopes, exit codes 0-5) and every command line judged through
+  `jai_faust guard --stage pre-tool` before execution; a deny blocks
+  execution.
+- **PIP-04** — the faust config expertise flows (`pip config`): inspect,
+  propose a `jai_faust.yml` iteratively, grant propose-only — PIP never
+  grants.
+- **PIP-05** — deployable isolated packaging (`scripts/package.sh`): a
+  single static artifact runs from anywhere without installing anything.
+- **PIP-06..PIP-10** — the mascot surfaces: the 3D ball with physics, the
+  eye → mouth prompt shell, the STT gadget, the TTS mode and the rack's
+  extensible slot contract (the last commit of the wave, `f32b37a`, being
+  PIP-10 T1).
+
+Release note (roadmap): the release range was assessed high-risk and its
+single-candidate review was blocked at preflight with
+`lens_context_budget_exceeded`; every commit in the range carries its own
+approved + acknowledged native review against its committed range.
+
+## [v0.1.0] — 2026-12-22 (`c7d2911`)
+
+The design seed: the specs (`odd/tasks/pip-bootstrap.md`, S1–S7), the master
+skill, the design and the architecture. **Nothing is implemented yet** — the
+seed is documents only; the roadmap that orders the build lives in
+`odd/tasks/pip-roadmap.md`.
