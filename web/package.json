@@ -12,7 +12,8 @@
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "electron:dev": "node electron/dev.mjs",
-    "electron:build": "npm run build && electron ."
+    "electron:build": "npm run build && electron .",
+    "electron:package": "sh ../scripts/package-pet.sh"
   },
   "dependencies": {
     "@react-three/fiber": "^9.8.2",

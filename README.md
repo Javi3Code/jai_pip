@@ -315,6 +315,67 @@ test (`cmd/pip/hermetic_test.go`) proves it: the packaged binary runs from
 an arbitrary directory against a fixture repo with an empty PATH and only
 `-faust-bin`, exits 0, and writes nothing outside the fixture repo.
 
+## Desktop-pet packaging (installable artifact)
+
+The desktop pet has its own packaging, separate from the CLI artifact above:
+
+```sh
+scripts/package-pet.sh [--force]      # POSIX sh; or: cd web && npm run electron:package
+```
+
+It produces `web/release/pip-pet/` — gitignored, never entering the repo:
+
+| Path       | Contents                                                                     |
+| ---------- | ---------------------------------------------------------------------------- |
+| `app/`     | the packaged Electron app: `main.cjs`, `preload.cjs` and a `package.json` with `main` (from `web/electron/`) |
+| `dist/`    | the built web app (`npm run build`), beside `app/` per `main.cjs`'s shell-dir + sibling-dist convention; asset references rewritten to relative so the app loads over `file://` |
+| `electron/`| the Electron runtime copied from the distribution **already installed** in `web/node_modules/electron` |
+| `bin/pip`  | the static pip CLI (`CGO_ENABLED=0`, `-trimpath`, `-s -w` — the same shape as `scripts/package.sh`) |
+| `pip-pet`  | the launcher: runs the bundled Electron runtime against `app/`               |
+
+Requirements: node + npm, the Go toolchain, and an already-installed Electron
+distribution (`npm install` in `web/`). **No network and no new dependency** —
+the script never installs anything; a missing distribution fails honestly
+naming what to run. It refuses to overwrite an existing `web/release/pip-pet/`
+without `--force` (the same discipline as `scripts/package.sh`) and prints the
+sha256 of the bundled pip artifact.
+
+Install path: copy `web/release/pip-pet/` anywhere and run `./pip-pet`. The
+pet carries the static CLI at `bin/pip`; the CLI artifact's isolation
+statement above is unchanged — the single static pip artifact still ships
+isolated and installs nothing into the host.
+
+## Gadget SDK and faust-declared connectors
+
+### Public gadget SDK
+
+The rack's extensible-slot contract is a public, versioned SDK:
+`web/src/rack/index.ts` (documented in
+[`web/src/rack/SDK.md`](web/src/rack/SDK.md), version `1.0.0`, frozen and
+additive-only). Any third party mounts a gadget with `registerGadget` (label,
+icon with a generic fallback, `active` indicator, one `onPress` behaviour) and
+the scene renders and presses it with **no change to PIP's core** — a gadget
+whose id has no specialized branch renders through the generic path. The
+registry's invariants (stable snapshot reference, registration order,
+idempotent unregister, unknown-id press resolving silently) are pinned by
+`web/src/rack` tests.
+
+### Faust-declared gadget connectors
+
+The base rack is PIP's own; the product offers **connectors declared by
+faust**. PIP consumes the repo's faust contract only through the public reads
+(`show --json`, `session --json`, `plan --json`): the gadgets a repo's
+`jai_faust.yml` declares (services, hooks, procedures, budgets) resolve as
+connector candidates and are exposed additively through `pip serve`
+(`GET /api/gadgets`, a frozen envelope whose fields are additive and
+`omitempty` — never diverging the envelope). Grant status is honest: an
+ungranted connector reports `not-granted` and never runs anything; there is
+no auto-enable — a connector is enabled only when the store-computed grant
+status says so, and PIP never grants (at most `jai_faust grant --propose`). A
+bare manifest reports no declared gadgets (an empty list, never an error),
+and faust read errors surface honestly rather than as a fake empty success.
+The web rack mounts the resolved connectors through the SDK above.
+
 ## Config flow
 
 `pip config -repo <path> [-faust-bin <path>]` runs the faust config
