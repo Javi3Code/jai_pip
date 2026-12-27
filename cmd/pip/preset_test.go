@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -117,6 +118,9 @@ func TestRunPresetInitRefusesOverwriteWithoutForce(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("overwrite without --force exit code = %d, want 1 (stderr: %s)", code, errBuf2.String())
 	}
+	if !strings.Contains(errBuf2.String(), "refusing to overwrite") {
+		t.Errorf("refusal does not name the refusal:\n%s", errBuf2.String())
+	}
 	if !strings.Contains(errBuf2.String(), "--force") {
 		t.Errorf("refusal does not name --force:\n%s", errBuf2.String())
 	}
@@ -168,6 +172,9 @@ func TestRunPresetInitRejectsOverCapFlags(t *testing.T) {
 	if !strings.Contains(errBuf.String(), "cap") {
 		t.Errorf("over-cap refusal does not name the cap:\n%s", errBuf.String())
 	}
+	if !strings.Contains(errBuf.String(), "user.name") {
+		t.Errorf("over-cap refusal does not name the schema field from the single-sourced internal/preset validation:\n%s", errBuf.String())
+	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("over-cap init wrote a file: %v", err)
 	}
@@ -175,6 +182,77 @@ func TestRunPresetInitRejectsOverCapFlags(t *testing.T) {
 	code = run([]string{"preset", "init", "-preset", path, "-notes", strings.Repeat("n", 501)}, &out2, &errBuf2)
 	if code != 1 {
 		t.Fatalf("over-cap -notes exit code = %d, want 1 (stderr: %s)", code, errBuf2.String())
+	}
+}
+
+// TestRunPresetInitConcurrentNoClobber pins R1-002 at the CLI level: N
+// concurrent `pip preset init` over the same location — exactly one
+// instances the preset, every other refuses (exit 1, the named "refusing to
+// overwrite" message naming --force), and the stored preset is exactly the
+// winner's. The save must never clobber a concurrently instanced preset.
+func TestRunPresetInitConcurrentNoClobber(t *testing.T) {
+	path := presetTestPath(t)
+	const workers = 8
+	names := []string{"Ana", "Bea", "Cy", "Dee", "Eve", "Fox", "Gus", "Hal"}
+	codes := make([]int, workers)
+	stdouts := make([]string, workers)
+	stderrs := make([]string, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			var out, errBuf bytes.Buffer
+			codes[i] = run([]string{"preset", "init", "-preset", path, "-name", names[i]}, &out, &errBuf)
+			stdouts[i] = out.String()
+			stderrs[i] = errBuf.String()
+		}(i)
+	}
+	wg.Wait()
+	winners := 0
+	winner := -1
+	for i := 0; i < workers; i++ {
+		if codes[i] == 0 {
+			winners++
+			winner = i
+		} else if codes[i] == 1 {
+			if !strings.Contains(stderrs[i], "refusing to overwrite") || !strings.Contains(stderrs[i], "--force") {
+				t.Errorf("init %d refusal does not name the refusal and --force:\n%s", i, stderrs[i])
+			}
+			if stdouts[i] != "" {
+				t.Errorf("init %d refusal wrote stdout: %q", i, stdouts[i])
+			}
+		} else {
+			t.Errorf("init %d exit code = %d, want 0 (the winner) or 1 (the refusal): %s", i, codes[i], stderrs[i])
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("%d concurrent inits succeeded (codes %v), want exactly one — the save must never clobber", winners, codes)
+	}
+	// The stored preset is exactly the winner's.
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"preset", "show", "-preset", path}, &out, &errBuf); code != 0 {
+		t.Fatalf("show exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), names[winner]) {
+		t.Errorf("stored preset = %s, want the winner's (%q)", out.String(), names[winner])
+	}
+	for _, other := range names {
+		if other != names[winner] && strings.Contains(out.String(), other) {
+			t.Errorf("stored preset holds a loser's name %q: %s", other, out.String())
+		}
+	}
+}
+
+// TestRunPresetUsageStatesCwdRelativeDefault pins R2-001: the docs state the
+// default honestly — the gitignored local default tmp/pip-preset.json is an
+// installation-level path resolved at runtime, relative to the process
+// working directory (like the session dir convention).
+func TestRunPresetUsageStatesCwdRelativeDefault(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	run([]string{"preset"}, &out, &errBuf) // usage error: prints the preset usage
+	if !strings.Contains(errBuf.String(), "working directory") {
+		t.Errorf("preset usage does not state the cwd-relative default:\n%s", errBuf.String())
 	}
 }
 
@@ -237,6 +315,9 @@ func TestRunPresetShowHonestErrors(t *testing.T) {
 	}{
 		{"corrupt", `not json`, "corrupt"},
 		{"unsupported version", `{"version":2,"user":{}}`, "version"},
+		{"null user", `{"version":1,"user":null}`, "corrupt"},
+		{"null name", `{"version":1,"user":{"name":null}}`, "corrupt"},
+		{"unparseable updated_at", `{"version":1,"user":{},"updated_at":"yesterday"}`, "corrupt"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

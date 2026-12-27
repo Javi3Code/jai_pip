@@ -10,9 +10,11 @@ package preset
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -215,6 +217,131 @@ func TestLoadStrictValidation(t *testing.T) {
 	}
 }
 
+// TestLoadRejectsJSONNull pins R1-001/R3-001: a JSON null where the schema
+// requires an object or a string is corrupt — never accepted as empty, never
+// read as "absent". `user` must be an object, string fields must be strings,
+// version must be a number; null is none of them, and the error names the
+// offending field.
+func TestLoadRejectsJSONNull(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string // the offending field the error must name
+	}{
+		{"null user", `{"version":1,"user":null}`, "user"},
+		{"null version", `{"version":null,"user":{}}`, "version"},
+		{"null name", `{"version":1,"user":{"name":null}}`, "user.name"},
+		{"null reply_language", `{"version":1,"user":{"reply_language":null}}`, "user.reply_language"},
+		{"null address", `{"version":1,"user":{"address":null}}`, "user.address"},
+		{"null notes", `{"version":1,"user":{"notes":null}}`, "user.notes"},
+		{"null updated_at", `{"version":1,"user":{},"updated_at":null}`, "updated_at"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "pip-preset.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatalf("write preset: %v", err)
+			}
+			p, err := NewStore(path).Load()
+			if err == nil {
+				t.Fatalf("Load(%s) = %+v, want the named ErrCorruptPreset — null is never accepted as empty", tc.body, p)
+			}
+			if !errors.Is(err, ErrCorruptPreset) {
+				t.Errorf("Load(%s) error = %v, want ErrCorruptPreset", tc.body, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Load(%s) error does not name %q: %v", tc.body, tc.want, err)
+			}
+		})
+	}
+}
+
+// TestLoadDeterministicClassification pins R3-002: the same malformed
+// document always yields the same sentinel error and names the same
+// offending field — decoded maps are validated in sorted key order, never in
+// the random map-iteration order.
+func TestLoadDeterministicClassification(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string // the offending field the error must always name
+	}{
+		{
+			name: "several unknown user fields",
+			body: `{"version":1,"user":{"zz":"x","aa":"y","mm":"z"}}`,
+			want: "user.aa", // sorted first among the unknown keys
+		},
+		{
+			name: "several non-string user fields",
+			body: `{"version":1,"user":{"notes":true,"name":5}}`,
+			want: "user.name", // sorted first among the offenders
+		},
+		{
+			name: "unknown top-level fields",
+			body: `{"version":1,"user":{},"zz":1,"aa":2}`,
+			want: "aa", // sorted first among the unknown top-level keys
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "pip-preset.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatalf("write preset: %v", err)
+			}
+			first := ""
+			for i := 0; i < 100; i++ {
+				_, err := NewStore(path).Load()
+				if err == nil {
+					t.Fatalf("Load(%s) = nil error, want the named validation error", tc.body)
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("Load(%s) error run %d = %v, want it to name %q", tc.body, i, err, tc.want)
+				}
+				if i == 0 {
+					first = err.Error()
+				} else if err.Error() != first {
+					t.Fatalf("Load(%s) is nondeterministic:\n  run 0: %v\n  run %d: %v", tc.body, first, i, err)
+				}
+			}
+		})
+	}
+}
+
+// TestLoadUpdatedAtRFC3339 pins R2-003: a present `updated_at` is validated
+// as an RFC 3339 timestamp — an unparseable timestamp is the honest named
+// error, never silently kept.
+func TestLoadUpdatedAtRFC3339(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want error // nil means "valid"
+	}{
+		{"valid RFC 3339", `{"version":1,"user":{},"updated_at":"2026-12-28T00:00:00Z"}`, nil},
+		{"valid RFC 3339 with offset", `{"version":1,"user":{},"updated_at":"2026-12-28T01:00:00+01:00"}`, nil},
+		{"not a timestamp", `{"version":1,"user":{},"updated_at":"yesterday"}`, ErrCorruptPreset},
+		{"impossible month", `{"version":1,"user":{},"updated_at":"2026-13-28T00:00:00Z"}`, ErrCorruptPreset},
+		{"date without time", `{"version":1,"user":{},"updated_at":"2026-12-28"}`, ErrCorruptPreset},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "pip-preset.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatalf("write preset: %v", err)
+			}
+			_, err := NewStore(path).Load()
+			if tc.want != nil {
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("Load(%s) error = %v, want %v", tc.body, err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load(%s) error = %v, want nil", tc.body, err)
+			}
+		})
+	}
+}
+
 // TestSaveAtomic pins the write contract: the preset file is written
 // atomically (temp file + rename in the same directory, the directory is
 // created when missing), the saved record reads back exactly, and no temp
@@ -296,6 +423,136 @@ func TestSaveOverwrites(t *testing.T) {
 	}
 	if got.User.Name != "Bea" {
 		t.Errorf("name after overwrite = %q, want %q", got.User.Name, "Bea")
+	}
+}
+
+// TestSaveNewNoClobber pins R1-002 at the store level: SaveNew instances a
+// preset without ever clobbering — an existing destination fails with the
+// named ErrPresetExists, the stored preset stays untouched and no temp
+// residue is left behind. Save (the --force path) keeps replacing
+// atomically.
+func TestSaveNewNoClobber(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "pip-preset.json")
+	s := NewStore(path)
+	first := Preset{Version: 1, User: User{Name: "Ana"}, UpdatedAt: "2026-12-28T00:00:00Z"}
+	if err := s.SaveNew(first); err != nil {
+		t.Fatalf("first SaveNew: %v", err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load after SaveNew: %v", err)
+	}
+	if got != first {
+		t.Errorf("Load after SaveNew = %+v, want %+v", got, first)
+	}
+	// The existing destination refuses the no-clobber save, named.
+	second := Preset{Version: 1, User: User{Name: "Bea"}, UpdatedAt: "2026-12-28T00:00:00Z"}
+	err = s.SaveNew(second)
+	if !errors.Is(err, ErrPresetExists) {
+		t.Fatalf("SaveNew over an existing preset = %v, want ErrPresetExists", err)
+	}
+	// The stored preset is untouched and no temp residue remains.
+	got2, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load after refused SaveNew: %v", err)
+	}
+	if got2 != first {
+		t.Errorf("refused SaveNew changed the stored preset: %+v, want %+v", got2, first)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "nested"))
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "pip-preset.json" {
+		t.Errorf("directory holds %v, want only pip-preset.json (no temp residue)", entries)
+	}
+	// The rejected saves never reach disk: an over-cap field and an
+	// unparseable updated_at fail with their named errors and nothing is
+	// written.
+	fresh := filepath.Join(dir, "fresh", "pip-preset.json")
+	sf := NewStore(fresh)
+	if err := sf.SaveNew(Preset{Version: 1, User: User{Name: strings.Repeat("n", 65)}}); !errors.Is(err, ErrFieldTooLong) {
+		t.Errorf("SaveNew over-cap = %v, want ErrFieldTooLong", err)
+	}
+	if err := sf.SaveNew(Preset{Version: 1, User: User{}, UpdatedAt: "yesterday"}); !errors.Is(err, ErrCorruptPreset) {
+		t.Errorf("SaveNew unparseable updated_at = %v, want ErrCorruptPreset", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fresh")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("rejected SaveNew wrote a file: %v", err)
+	}
+}
+
+// TestSaveNewConcurrentNoClobber pins R1-002 under real concurrency: N
+// concurrent SaveNew over the same location — exactly one instances the
+// preset, every other fails with the named ErrPresetExists, and the stored
+// preset is exactly the winner's.
+func TestSaveNewConcurrentNoClobber(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pip-preset.json")
+	s := NewStore(path)
+	const workers = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	winner := -1
+	refused := 0
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			err := s.SaveNew(Preset{Version: 1, User: User{Name: fmt.Sprintf("user-%d", i)}, UpdatedAt: "2026-12-28T00:00:00Z"})
+			switch {
+			case err == nil:
+				mu.Lock()
+				winner = i
+				mu.Unlock()
+			case errors.Is(err, ErrPresetExists):
+				mu.Lock()
+				refused++
+				mu.Unlock()
+			default:
+				t.Errorf("worker %d SaveNew = %v, want nil or ErrPresetExists", i, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if winner == -1 {
+		t.Fatalf("no worker instanced the preset (%d refused)", refused)
+	}
+	if refused != workers-1 {
+		t.Errorf("%d refusals, want %d — every loser must fail with ErrPresetExists", refused, workers-1)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.User.Name != fmt.Sprintf("user-%d", winner) {
+		t.Errorf("stored preset = %q, want the winner's %q", got.User.Name, fmt.Sprintf("user-%d", winner))
+	}
+}
+
+// TestSaveValidatesUpdatedAtRFC3339 pins the write-side R2-003: a present
+// updated_at is validated as RFC 3339 before it reaches disk — an
+// unparseable timestamp never reaches the file, an absent one stays absent.
+func TestSaveValidatesUpdatedAtRFC3339(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pip-preset.json")
+	s := NewStore(path)
+	if err := s.Save(Preset{Version: 1, User: User{}, UpdatedAt: "yesterday"}); !errors.Is(err, ErrCorruptPreset) {
+		t.Errorf("Save with unparseable updated_at = %v, want ErrCorruptPreset", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("rejected Save wrote a file: %v", err)
+	}
+	want := Preset{Version: 1, User: User{Name: "Ana"}} // no updated_at: stays absent
+	if err := s.Save(want); err != nil {
+		t.Fatalf("Save without updated_at: %v", err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.UpdatedAt != "" {
+		t.Errorf("absent updated_at became %q, want it to stay absent", got.UpdatedAt)
 	}
 }
 

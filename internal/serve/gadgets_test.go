@@ -256,8 +256,6 @@ func TestGadgetsRouteEnvelopeKeys(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 			t.Fatalf("response is not valid JSON: %v", err)
 		}
-		// {ok, gadgets, error, exitCode, faustExitCode} — faustExitCode rides
-		// on the typed faust failure (exit 3 preserved); nothing else.
 		// {ok, error, exitCode, faustExitCode} — faustExitCode rides on the
 		// typed faust failure (exit 3 preserved); "gadgets" is absent on a
 		// failure (never gadgets:null); nothing else.

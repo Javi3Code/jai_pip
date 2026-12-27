@@ -121,11 +121,14 @@
 // The machine-scoped preset (PIP-13, S2) is a single JSON file at
 // installation level reflecting the user, resolved by precedence — the
 // -preset flag, over env PIP_PRESET_FILE, over the gitignored local default
-// (preset.DefaultPath, under the repo's gitignored tmp/). `pip preset show`
+// (preset.DefaultPath, under the repo's gitignored tmp/ — resolved relative
+// to the process working directory at runtime, like the session dir
+// convention). `pip preset show`
 // prints the instanced preset or the honest none/error state; `pip preset
 // init` instances one from explicit owner flags (missing flags stay absent —
-// PIP never guesses user data) and refuses to overwrite without --force;
-// `pip preset clear` removes it only with explicit --force. The schema is
+// PIP never guesses user data) and never clobbers: an existing destination
+// is the named refusal without --force; `pip preset clear` removes it only
+// with explicit --force. The schema is
 // strict (unknown fields rejected, string caps, version must be 1) and the
 // honest states are named: absent never fabricates a default,
 // corrupt/unsupported/unreadable surface named errors. The preset is data,
@@ -190,7 +193,6 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/config"
@@ -288,9 +290,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "`pip preset show` prints the instanced preset or the honest none/error state;")
 		fmt.Fprintln(stderr, "`pip preset init` instances one from explicit owner flags (-name, -reply-language,")
 		fmt.Fprintln(stderr, "-address, -notes; missing flags stay absent — PIP never guesses user data) and")
-		fmt.Fprintln(stderr, "refuses to overwrite without --force; `pip preset clear` removes it only with")
+		fmt.Fprintln(stderr, "never clobbers: an existing preset is the named refusal without --force;")
+		fmt.Fprintln(stderr, "`pip preset clear` removes it only with")
 		fmt.Fprintln(stderr, "--force. The file resolves by precedence: -preset > env PIP_PRESET_FILE > the")
-		fmt.Fprintln(stderr, "gitignored local default tmp/pip-preset.json. The schema is strict (unknown")
+		fmt.Fprintln(stderr, "gitignored local default tmp/pip-preset.json (relative to the working directory")
+		fmt.Fprintln(stderr, "at runtime). The schema is strict (unknown")
 		fmt.Fprintln(stderr, "fields rejected, string caps, version must be 1); absent never fabricates a")
 		fmt.Fprintln(stderr, "default and corrupt/unsupported/unreadable surface named errors. The preset is")
 		fmt.Fprintln(stderr, "data, never authority — it grants nothing and enables nothing.")
@@ -736,11 +740,14 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 // machine-scoped preset store at installation level — `pip preset show`,
 // `pip preset init` and `pip preset clear`. The preset file resolves by
 // precedence: the -preset flag, over env PIP_PRESET_FILE, over the
-// gitignored local default (preset.DefaultPath). PIP never guesses user
+// gitignored local default (preset.DefaultPath — resolved relative to the
+// process working directory at runtime, like the session dir convention).
+// PIP never guesses user
 // data (missing owner flags stay absent), the honest states are named
 // (absent is never a fabricated default; corrupt/unsupported/unreadable
-// are named errors), and the destructive operations (init overwrite,
-// clear) require the explicit --force.
+// are named errors), init never clobbers (an existing destination is the
+// named refusal without --force), and the destructive operation (clear)
+// requires the explicit --force.
 //
 // Exit codes:
 //
@@ -778,16 +785,19 @@ func presetUsage(stderr io.Writer) {
 	fmt.Fprintln(stderr, "")
 	fmt.Fprintln(stderr, "Manages the machine-scoped preset (PIP-13): a JSON file at installation level")
 	fmt.Fprintln(stderr, "reflecting the user. The file resolves by precedence: the -preset flag, over env")
-	fmt.Fprintln(stderr, "PIP_PRESET_FILE, over the gitignored local default tmp/pip-preset.json.")
+	fmt.Fprintln(stderr, "PIP_PRESET_FILE, over the gitignored local default tmp/pip-preset.json — resolved")
+	fmt.Fprintln(stderr, "relative to the process working directory at runtime (like the session dir")
+	fmt.Fprintln(stderr, "convention).")
 	fmt.Fprintln(stderr, "")
 	fmt.Fprintln(stderr, "`pip preset show` prints the instanced preset or the honest none/error state")
 	fmt.Fprintln(stderr, "(absent is never a fabricated default). `pip preset init` instances a preset")
 	fmt.Fprintln(stderr, "from explicit owner flags — missing flags stay absent, PIP never guesses user")
-	fmt.Fprintln(stderr, "data — and refuses to overwrite an existing preset without --force. `pip preset")
-	fmt.Fprintln(stderr, "clear` removes the preset only with explicit --force (destructive).")
+	fmt.Fprintln(stderr, "data — and never clobbers: an existing preset is the named refusal without")
+	fmt.Fprintln(stderr, "--force. `pip preset clear` removes the preset only with explicit --force")
+	fmt.Fprintln(stderr, "(destructive).")
 	fmt.Fprintln(stderr, "")
 	fmt.Fprintln(stderr, "The schema is strict: unknown fields are rejected, string lengths are capped")
-	fmt.Fprintln(stderr, "(short fields 64 characters, notes 500), and version must be 1. A corrupt file,")
+	fmt.Fprintf(stderr, "(short fields %d characters, notes %d), and version must be 1. A corrupt file,", preset.MaxShortFieldLen, preset.MaxNotesLen)
 	fmt.Fprintln(stderr, "an unsupported version or an unreadable location are named errors — never a")
 	fmt.Fprintln(stderr, "silent fresh preset. The preset is data, never authority: it grants nothing and")
 	fmt.Fprintln(stderr, "enables nothing.")
@@ -802,9 +812,10 @@ func presetUsage(stderr io.Writer) {
 
 // presetFlag registers the shared -preset flag: the declared preset file
 // location (precedence: this flag > env PIP_PRESET_FILE > the gitignored
-// local default tmp/pip-preset.json).
+// local default tmp/pip-preset.json — resolved relative to the process
+// working directory at runtime).
 func presetFlag(fs *flag.FlagSet) *string {
-	return fs.String("preset", "", "preset file path (precedence: this flag > env PIP_PRESET_FILE > the gitignored local default tmp/pip-preset.json)")
+	return fs.String("preset", "", "preset file path (precedence: this flag > env PIP_PRESET_FILE > the gitignored local default tmp/pip-preset.json — cwd-relative at runtime)")
 }
 
 // runPresetShow runs `pip preset show [-preset <path>]`: prints the
@@ -862,26 +873,32 @@ func runPresetShow(args []string, stdout, stderr io.Writer) int {
 // runPresetInit runs `pip preset init [-preset <path>] [-name <text>]
 // [-reply-language <text>] [-address <text>] [-notes <text>] [--force]`:
 // instances a preset from the explicit owner flags — missing flags stay
-// absent (PIP never guesses user data) — and refuses to overwrite an
-// existing preset without --force (exit 1, the stored preset untouched).
-// The write is atomic; the instanced preset is printed on stdout.
+// absent (PIP never guesses user data) — and never clobbers: the no-clobber
+// save refuses an existing destination (exit 1, the named "refusing to
+// overwrite" message, the stored preset untouched) unless --force, which
+// replaces atomically (temp file + rename). The owner flags are validated
+// through the store's single-source validation (preset.Validate — the caps
+// never drift between the CLI and internal/preset); the instanced preset is
+// printed on stdout.
 func runPresetInit(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pip preset init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	presetPath := presetFlag(fs)
-	name := fs.String("name", "", "the user's name (optional; ≤ 64 characters)")
-	replyLanguage := fs.String("reply-language", "", "the reply language the user declares (optional; ≤ 64 characters)")
-	address := fs.String("address", "", "how the user wants to be addressed (optional; ≤ 64 characters)")
-	notes := fs.String("notes", "", "free-form notes about the user (optional; ≤ 500 characters)")
-	force := fs.Bool("force", false, "overwrite an existing preset (destructive)")
+	name := fs.String("name", "", fmt.Sprintf("the user's name (optional; ≤ %d characters)", preset.MaxShortFieldLen))
+	replyLanguage := fs.String("reply-language", "", fmt.Sprintf("the reply language the user declares (optional; ≤ %d characters)", preset.MaxShortFieldLen))
+	address := fs.String("address", "", fmt.Sprintf("how the user wants to be addressed (optional; ≤ %d characters)", preset.MaxShortFieldLen))
+	notes := fs.String("notes", "", fmt.Sprintf("free-form notes about the user (optional; ≤ %d characters)", preset.MaxNotesLen))
+	force := fs.Bool("force", false, "overwrite an existing preset (destructive; replaces atomically)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: pip preset init [-preset <path>] [-name <text>] [-reply-language <text>] [-address <text>] [-notes <text>] [--force]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Instances the machine-scoped preset from explicit owner flags. Missing flags")
-		fmt.Fprintln(stderr, "stay absent — PIP never guesses user data. Refuses to overwrite an existing")
-		fmt.Fprintln(stderr, "preset without --force (exit 1, the stored preset untouched). The file")
+		fmt.Fprintln(stderr, "stay absent — PIP never guesses user data. The save never clobbers: an")
+		fmt.Fprintln(stderr, "existing destination is the named refusal (exit 1, the stored preset")
+		fmt.Fprintln(stderr, "untouched) unless --force, which replaces atomically. The file")
 		fmt.Fprintln(stderr, "resolves by precedence: the -preset flag, over env PIP_PRESET_FILE, over the")
-		fmt.Fprintln(stderr, "gitignored local default tmp/pip-preset.json. The write is atomic and the")
+		fmt.Fprintln(stderr, "gitignored local default tmp/pip-preset.json (resolved relative to the")
+		fmt.Fprintln(stderr, "process working directory at runtime). The write is atomic and the")
 		fmt.Fprintln(stderr, "instanced preset is printed on stdout.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
@@ -899,36 +916,9 @@ func runPresetInit(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return 1
 	}
-	// Validate the owner flags against the schema caps before touching the
-	// store: an over-cap value is a usage error, nothing is written.
-	for _, f := range []struct {
-		flag string
-		val  string
-		cap  int
-	}{
-		{"-name", *name, preset.MaxShortFieldLen},
-		{"-reply-language", *replyLanguage, preset.MaxShortFieldLen},
-		{"-address", *address, preset.MaxShortFieldLen},
-		{"-notes", *notes, preset.MaxNotesLen},
-	} {
-		if utf8.RuneCountInString(f.val) > f.cap {
-			fmt.Fprintf(stderr, "pip preset init: %s exceeds the %d-character cap\n", f.flag, f.cap)
-			fs.Usage()
-			return 1
-		}
-	}
-	store := preset.NewStore(preset.ResolvePath(*presetPath))
-	exists, err := store.Exists()
-	if err != nil {
-		fmt.Fprintf(stderr, "pip preset init: %v\n", err)
-		return 2
-	}
-	if exists && !*force {
-		// The destructive guard: overwriting an instanced preset requires
-		// the explicit --force — the stored preset stays untouched.
-		fmt.Fprintf(stderr, "pip preset init: a preset is already instanced at %s (use --force to overwrite)\n", store.Path())
-		return 1
-	}
+	// Validate the owner flags through the store's single-source validation
+	// (R2-004): an over-cap value is a usage error — nothing is written, and
+	// the caps never drift between the CLI and internal/preset.
 	p := preset.Preset{
 		Version: preset.Version,
 		User: preset.User{
@@ -939,7 +929,33 @@ func runPresetInit(args []string, stdout, stderr io.Writer) int {
 		},
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := store.Save(p); err != nil {
+	if err := preset.Validate(p); err != nil {
+		if errors.Is(err, preset.ErrFieldTooLong) {
+			fmt.Fprintf(stderr, "pip preset init: %v\n", err)
+			fs.Usage()
+			return 1
+		}
+		fmt.Fprintf(stderr, "pip preset init: %v\n", err)
+		return 2
+	}
+	store := preset.NewStore(preset.ResolvePath(*presetPath))
+	var err error
+	if *force {
+		// The explicit overwrite: the atomic save replaces the instanced
+		// preset (temp file + rename in the same directory).
+		err = store.Save(p)
+	} else {
+		// The no-clobber guard (R1-002): the save itself refuses an existing
+		// destination — a concurrent init can never clobber the winner.
+		err = store.SaveNew(p)
+	}
+	if err != nil {
+		if errors.Is(err, preset.ErrPresetExists) {
+			// The destructive guard: overwriting an instanced preset requires
+			// the explicit --force — the stored preset stays untouched.
+			fmt.Fprintf(stderr, "pip preset init: refusing to overwrite the preset already instanced at %s (use --force to overwrite)\n", store.Path())
+			return 1
+		}
 		fmt.Fprintf(stderr, "pip preset init: %v\n", err)
 		return 2
 	}
@@ -969,7 +985,7 @@ func runPresetClear(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--force (destructive); without it a usage error. An absent preset is the")
 		fmt.Fprintln(stderr, "honest named error, never a silent success. The file resolves by precedence:")
 		fmt.Fprintln(stderr, "the -preset flag, over env PIP_PRESET_FILE, over the gitignored local default")
-		fmt.Fprintln(stderr, "tmp/pip-preset.json.")
+		fmt.Fprintln(stderr, "tmp/pip-preset.json (cwd-relative at runtime).")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok (the preset was removed)")

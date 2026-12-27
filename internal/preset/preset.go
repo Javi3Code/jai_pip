@@ -8,13 +8,17 @@
 //
 // The schema is strict and honest: {"version":1,"user":{...},"updated_at"?}
 // — unknown fields are rejected, string lengths are capped (short fields
-// 64 characters, notes 500), and version must be 1. The honest states are
+// 64 characters, notes 500), and version must be 1. `user` must be a JSON
+// object and every declared string a JSON string: a JSON null is corrupt,
+// never read as empty or absent (R1-001/R3-001), and a present `updated_at`
+// is validated as an RFC 3339 timestamp (R2-003). The honest states are
 // named, never invented: an absent file means no preset instanced (never a
 // fabricated default); a corrupt file, an unsupported version or an
 // unreadable location surface named errors — never a silent fresh preset.
 // Writes are atomic (temp file + rename in the same directory), so a reader
 // never observes a half-written preset and a crash leaves either the
-// previous or the new one.
+// previous or the new one. SaveNew instances without ever clobbering: its
+// link fails when the destination already exists (R1-002).
 //
 // The preset is data, never authority: it carries no capability, enables
 // nothing and grants nothing (S3); it is delivered into prompts as a
@@ -23,11 +27,14 @@
 package preset
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"time"
 	"unicode/utf8"
 )
 
@@ -52,7 +59,10 @@ const (
 // DefaultPath is the preset file location the CLI falls back to when
 // neither the -preset flag nor env PIP_PRESET_FILE declares one: the
 // gitignored local tmp/ directory (the session dir convention — local state
-// never enters the repo).
+// never enters the repo). The path is relative and resolved at runtime:
+// it names an installation-level location relative to the process working
+// directory (R2-001 — like the session dir convention, the default only
+// holds where the process runs).
 var DefaultPath = filepath.Join("tmp", "pip-preset.json")
 
 // Named outcomes of the preset store: honest, named errors — never an
@@ -77,6 +87,11 @@ var (
 	// ErrFieldTooLong names a preset string over its length cap (short
 	// fields 64 characters, notes 500).
 	ErrFieldTooLong = errors.New("preset field exceeds its length cap")
+	// ErrPresetExists names the state a preset is already instanced at the
+	// declared location: the no-clobber SaveNew refuses — it never
+	// overwrites, so a concurrent init can never clobber the winner
+	// (R1-002).
+	ErrPresetExists = errors.New("preset already instanced")
 )
 
 // User is the owner reflection the preset carries. Every field is
@@ -91,8 +106,9 @@ type User struct {
 }
 
 // Preset is the machine-scoped preset file: the schema version (always
-// Version on disk), the owner reflection, and the optional update
-// timestamp (RFC 3339, stamped by the CLI at init).
+// Version on disk), the owner reflection — required, a JSON object on disk,
+// never null (R2-002) — and the optional update timestamp (RFC 3339,
+// stamped by the CLI at init).
 type Preset struct {
 	Version   int    `json:"version"`
 	User      User   `json:"user"`
@@ -143,8 +159,13 @@ func (s *Store) Exists() (bool, error) {
 // field or a non-string field fail with the named ErrCorruptPreset; a
 // version other than Version fails with the named ErrUnsupportedVersion; a
 // field outside the declared schema fails with the named ErrUnknownField;
-// a string over its cap fails with the named ErrFieldTooLong — every
-// failure named, never a silent fresh preset.
+// string over its cap fails with the named ErrFieldTooLong; a JSON null
+// where the schema requires a value fails with the named ErrCorruptPreset
+// (null is never accepted as empty or absent — R1-001/R3-001); an
+// unparseable updated_at fails with the named ErrCorruptPreset (R2-003) —
+// every failure named, never a silent fresh preset. Decoded maps are
+// validated in sorted key order (R3-002), so the same malformed document
+// always yields the same sentinel error and names the same offending field.
 func (s *Store) Load() (Preset, error) {
 	data, err := os.ReadFile(s.path)
 	if err != nil {
@@ -158,7 +179,9 @@ func (s *Store) Load() (Preset, error) {
 		return Preset{}, fmt.Errorf("load: %w %s: %w", ErrCorruptPreset, s.path, err)
 	}
 	// Strict top-level schema: only version, user and updated_at exist.
-	for k := range raw {
+	// Iterated in sorted key order (R3-002), so the same malformed document
+	// always names the same offending field.
+	for _, k := range sortedKeys(raw) {
 		switch k {
 		case "version", "user", "updated_at":
 		default:
@@ -170,6 +193,9 @@ func (s *Store) Load() (Preset, error) {
 	if !ok {
 		return Preset{}, fmt.Errorf("load: %w %s: missing required field %q", ErrCorruptPreset, s.path, "version")
 	}
+	if jsonNull(vRaw) {
+		return Preset{}, fmt.Errorf("load: %w %s: %q is null, want a number — null is not a value, never absent", ErrCorruptPreset, s.path, "version")
+	}
 	var version int
 	if err := json.Unmarshal(vRaw, &version); err != nil {
 		return Preset{}, fmt.Errorf("load: %w %s: %q is not a number", ErrCorruptPreset, s.path, "version")
@@ -177,17 +203,26 @@ func (s *Store) Load() (Preset, error) {
 	if version != Version {
 		return Preset{}, fmt.Errorf("load: %w %s: version %d (want %d)", ErrUnsupportedVersion, s.path, version, Version)
 	}
-	// user is required and an object of optional string fields.
+	// user is required and must be a JSON object of optional string fields
+	// (R2-002): a null user is corrupt — null is not an object and never an
+	// empty user (R1-001/R3-001).
 	uRaw, ok := raw["user"]
 	if !ok {
 		return Preset{}, fmt.Errorf("load: %w %s: missing required field %q", ErrCorruptPreset, s.path, "user")
+	}
+	if jsonNull(uRaw) {
+		return Preset{}, fmt.Errorf("load: %w %s: %q is null, want an object — null is not an object, never an empty user", ErrCorruptPreset, s.path, "user")
 	}
 	var um map[string]json.RawMessage
 	if err := json.Unmarshal(uRaw, &um); err != nil {
 		return Preset{}, fmt.Errorf("load: %w %s: %q is not an object", ErrCorruptPreset, s.path, "user")
 	}
+	// The user fields are validated in sorted key order (R3-002): the same
+	// malformed document always yields the same sentinel error and names the
+	// same offending field.
 	var user User
-	for k, v := range um {
+	for _, k := range sortedKeys(um) {
+		v := um[k]
 		var cap int
 		switch k {
 		case "name":
@@ -200,6 +235,9 @@ func (s *Store) Load() (Preset, error) {
 			cap = MaxNotesLen
 		default:
 			return Preset{}, fmt.Errorf("load: %w %s: user.%s", ErrUnknownField, s.path, k)
+		}
+		if jsonNull(v) {
+			return Preset{}, fmt.Errorf("load: %w %s: user.%s is null, want a string — null is not a string, never an empty value", ErrCorruptPreset, s.path, k)
 		}
 		var val string
 		if err := json.Unmarshal(v, &val); err != nil {
@@ -219,60 +257,149 @@ func (s *Store) Load() (Preset, error) {
 			user.Notes = val
 		}
 	}
-	// updated_at is an optional string, capped like the other short fields.
+	// updated_at is an optional string, capped like the other short fields,
+	// and validated as an RFC 3339 timestamp when present (R2-003): an
+	// unparseable timestamp is the honest named error, never silently kept.
 	var updatedAt string
 	if aRaw, ok := raw["updated_at"]; ok {
+		if jsonNull(aRaw) {
+			return Preset{}, fmt.Errorf("load: %w %s: %q is null, want a string — null is not a string, never an empty value", ErrCorruptPreset, s.path, "updated_at")
+		}
 		if err := json.Unmarshal(aRaw, &updatedAt); err != nil {
 			return Preset{}, fmt.Errorf("load: %w %s: %q is not a string", ErrCorruptPreset, s.path, "updated_at")
 		}
 		if utf8.RuneCountInString(updatedAt) > MaxShortFieldLen {
 			return Preset{}, fmt.Errorf("load: %w %s: %q exceeds %d characters", ErrFieldTooLong, s.path, "updated_at", MaxShortFieldLen)
 		}
+		if _, err := time.Parse(time.RFC3339, updatedAt); err != nil {
+			return Preset{}, fmt.Errorf("load: %w %s: %q is not a valid RFC 3339 timestamp", ErrCorruptPreset, s.path, updatedAt)
+		}
 	}
 	return Preset{Version: version, User: user, UpdatedAt: updatedAt}, nil
 }
 
-// Save writes the preset atomically: the directory is created when missing,
-// a temp file in the same directory is written and renamed over the preset
-// file, so a reader never observes a half-written preset and a crash leaves
-// either the previous or the new one. The preset is validated before the
-// write — an over-cap field or a wrong version never reaches disk.
+// jsonNull reports whether a raw JSON value is the literal null. The strict
+// schema treats null honestly: wherever the schema requires an object, a
+// string or a number, a null is corrupt — it is never read as empty, absent
+// or a zero value (R1-001/R3-001).
+func jsonNull(raw json.RawMessage) bool {
+	return string(bytes.TrimSpace(raw)) == "null"
+}
+
+// sortedKeys returns the keys of a decoded JSON object in sorted order: the
+// strict validation iterates decoded maps in a stable order (R3-002), so the
+// same malformed document always yields the same sentinel error and names the
+// same offending field.
+func sortedKeys(m map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// Save writes the preset atomically, replacing any preset already instanced
+// (the explicit --force path): the directory is created when missing, a temp
+// file in the same directory is written and renamed over the preset file, so
+// a reader never observes a half-written preset and a crash leaves either the
+// previous or the new one. The preset is validated before the write — an
+// over-cap field, an unparseable timestamp or a wrong version never reaches
+// disk. To instance without ever clobbering, use SaveNew.
 func (s *Store) Save(p Preset) error {
-	if p.Version != Version {
-		return fmt.Errorf("save: %w %s: version %d (want %d)", ErrUnsupportedVersion, s.path, p.Version, Version)
-	}
-	if err := validateUser(p.User); err != nil {
+	if err := Validate(p); err != nil {
 		return fmt.Errorf("save: %w", err)
-	}
-	if utf8.RuneCountInString(p.UpdatedAt) > MaxShortFieldLen {
-		return fmt.Errorf("save: %w %s: %q exceeds %d characters", ErrFieldTooLong, s.path, "updated_at", MaxShortFieldLen)
 	}
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("save: mkdir %s: %w", dir, err)
 	}
+	tmpName, err := writeTempPreset(dir, p)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, s.path); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("save: rename into %s: %w", dir, err)
+	}
+	return nil
+}
+
+// SaveNew instances the preset without ever clobbering (R1-002): the temp
+// file is written in the same directory and hard-linked over the preset
+// file — the link fails when the destination already exists (EEXIST, the
+// named ErrPresetExists), so a concurrent init can never overwrite a preset
+// another writer instanced. The preset is validated before the write,
+// exactly as Save validates it.
+func (s *Store) SaveNew(p Preset) error {
+	if err := Validate(p); err != nil {
+		return fmt.Errorf("save: %w", err)
+	}
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("save: mkdir %s: %w", dir, err)
+	}
+	tmpName, err := writeTempPreset(dir, p)
+	if err != nil {
+		return err
+	}
+	if err := os.Link(tmpName, s.path); err != nil {
+		os.Remove(tmpName)
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("save: %w at %s", ErrPresetExists, s.path)
+		}
+		return fmt.Errorf("save: link into %s: %w", s.path, err)
+	}
+	if err := os.Remove(tmpName); err != nil {
+		return fmt.Errorf("save: remove temp %s (the preset was instanced): %w", tmpName, err)
+	}
+	return nil
+}
+
+// writeTempPreset marshals the preset into a temp file in dir and returns
+// its name — the atomic-write preparation shared by Save and SaveNew.
+func writeTempPreset(dir string, p Preset) (string, error) {
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
-		return fmt.Errorf("save: marshal preset: %w", err)
+		return "", fmt.Errorf("save: marshal preset: %w", err)
 	}
 	data = append(data, '\n')
 	tmp, err := os.CreateTemp(dir, ".pip-preset-*.tmp")
 	if err != nil {
-		return fmt.Errorf("save: create temp in %s: %w", dir, err)
+		return "", fmt.Errorf("save: create temp in %s: %w", dir, err)
 	}
 	tmpName := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
-		return fmt.Errorf("save: write temp %s: %w", tmpName, err)
+		return "", fmt.Errorf("save: write temp %s: %w", tmpName, err)
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpName)
-		return fmt.Errorf("save: close temp %s: %w", tmpName, err)
+		return "", fmt.Errorf("save: close temp %s: %w", tmpName, err)
 	}
-	if err := os.Rename(tmpName, s.path); err != nil {
-		os.Remove(tmpName)
-		return fmt.Errorf("save: rename into %s: %w", dir, err)
+	return tmpName, nil
+}
+
+// Validate is the single source of the write-side schema validation
+// (R2-004): the version must be Version, every owner string within its cap,
+// and a present updated_at an RFC 3339 timestamp within the short cap.
+// Store.Save, Store.SaveNew and the CLI all route through it — the caps and
+// the rules never drift between the store and the CLI.
+func Validate(p Preset) error {
+	if p.Version != Version {
+		return fmt.Errorf("%w: version %d (want %d)", ErrUnsupportedVersion, p.Version, Version)
+	}
+	if err := validateUser(p.User); err != nil {
+		return err
+	}
+	if p.UpdatedAt != "" {
+		if utf8.RuneCountInString(p.UpdatedAt) > MaxShortFieldLen {
+			return fmt.Errorf("%w: updated_at exceeds %d characters", ErrFieldTooLong, MaxShortFieldLen)
+		}
+		if _, err := time.Parse(time.RFC3339, p.UpdatedAt); err != nil {
+			return fmt.Errorf("%w: updated_at %q is not a valid RFC 3339 timestamp", ErrCorruptPreset, p.UpdatedAt)
+		}
 	}
 	return nil
 }
@@ -290,8 +417,8 @@ func (s *Store) Clear() error {
 }
 
 // validateUser checks the owner reflection against the length caps — the
-// write-side mirror of the load-side validation, so an over-cap preset
-// never reaches disk.
+// write-side mirror of the load-side validation, so an over-cap preset never
+// reaches disk. It is reached only through Validate (R2-004).
 func validateUser(u User) error {
 	for _, f := range []struct {
 		name string
@@ -304,7 +431,7 @@ func validateUser(u User) error {
 		{"user.notes", u.Notes, MaxNotesLen},
 	} {
 		if utf8.RuneCountInString(f.val) > f.cap {
-			return fmt.Errorf("%w %s exceeds %d characters", ErrFieldTooLong, f.name, f.cap)
+			return fmt.Errorf("%w: %s exceeds %d characters", ErrFieldTooLong, f.name, f.cap)
 		}
 	}
 	return nil
