@@ -16,6 +16,10 @@
  * - `pressGadget` resolves after `onPress` completes; an unknown id resolves
  *   without throwing (a press can never crash the surface).
  * - `subscribe` listeners are notified on register and unregister only.
+ * - Ids are NOT unique keys: registering a second mount with an existing id
+ *   is additive (both are listed in order), `pressGadget` dispatches the
+ *   first matching mount, and the unregister function removes EVERY mount
+ *   with that id (pinned by registry.test.ts).
  */
 
 /**

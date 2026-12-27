@@ -11,6 +11,7 @@ import { createNewSessionGadget, createSessionsGadget } from './gadgets/sessions
 import { createSkinsGadget, SKINS_GADGET_ID } from './gadgets/skins.ts';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
 import { submitPrompt } from './prompt/submit.ts';
+import { genericPillDescriptor } from './rack/index.ts';
 import { listGadgets, pressGadget, registerGadget, subscribe } from './rack/registry.ts';
 import {
   PROGRESSION_GADGET_ID,
@@ -51,8 +52,11 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * the gadgets registered in ./rack/ (STT, TTS, the copy gadget in
  * ./gadgets/copy.ts and the session gadgets in ./gadgets/sessions.ts)
  * through `useSyncExternalStore`, so future gadgets mount
- * without core changes. A failing gadget action reports honestly in the shell
- * (`gadgetError`) — never a fake success.
+ * without core changes. The public SDK (./rack/index.ts) is the third-party
+ * surface: a gadget with a new, unknown id renders through the GENERIC path
+ * below — a generic pill (label, icon glyph with a generic fallback, active
+ * indicator, press) — with NO edit to this file. A failing gadget action
+ * reports honestly in the shell (`gadgetError`) — never a fake success.
  *
  * Sessions (Slice B, B3–B5/B7 + Slice E): the UI holds/adopts the current
  * session id (the pure store in ./session/) and sends it additively with
@@ -1018,7 +1022,29 @@ export default function App() {
             </button>
           );
         }
-        return null;
+        // Generic path: ANY registered gadget whose id has no specialized
+        // branch above renders here — a third-party gadget registered through
+        // the public SDK (./rack/index.ts) mounts, renders and presses with
+        // NO edit to this file. Label, icon glyph (generic fallback for
+        // unknown icon strings), active indicator and the press all come from
+        // the mount (the pure descriptor in ./rack/genericPill.ts).
+        const pill = genericPillDescriptor(gadget);
+        return (
+          <button
+            key={gadget.id}
+            type="button"
+            className="generic-gadget"
+            aria-label={pill.ariaLabel}
+            aria-pressed={gadget.active !== undefined ? gadget.active : undefined}
+            onClick={() => handleGadgetPress(gadget.id)}
+          >
+            <span className="generic-gadget-icon" aria-hidden="true">
+              {pill.glyph}
+            </span>
+            <span className="generic-gadget-label">{pill.label}</span>
+            {pill.active && <span className="generic-gadget-active" aria-hidden="true" />}
+          </button>
+        );
       })}
 
       {/* The session selector (B4/B5): a simplified glassy panel listing the

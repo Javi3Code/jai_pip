@@ -101,6 +101,43 @@ test('subscribe is notified on register and unregister; unsubscribe stops notifi
   }
 });
 
+test('duplicate-id behaviour (documented): registration is additive, unregister removes every mount with the id, press dispatches the first match', async () => {
+  // Ids are NOT unique keys in the frozen contract: a duplicate registration
+  // is additive (both mounts are listed), press dispatches the first matching
+  // mount, and unregister removes EVERY mount with that id.
+  const calls: string[] = [];
+  const unregisterFirst = registerGadget(
+    mount('dup', () => {
+      calls.push('first');
+    }),
+  );
+  const unregisterSecond = registerGadget(
+    mount('dup', () => {
+      calls.push('second');
+    }),
+  );
+  try {
+    assert.deepEqual(
+      listGadgets().map((g) => g.id),
+      ['dup', 'dup'],
+      'a duplicate registration is additive — both mounts are listed in order',
+    );
+    await pressGadget('dup');
+    assert.deepEqual(calls, ['first'], 'press dispatches the first matching mount');
+    unregisterFirst();
+    assert.deepEqual(
+      listGadgets(),
+      [],
+      'unregister removes every mount with that id — not just the first',
+    );
+    unregisterSecond();
+    assert.deepEqual(listGadgets(), [], 'the stale second unregister changes nothing');
+  } finally {
+    unregisterFirst();
+    unregisterSecond();
+  }
+});
+
 test('listGadgets returns a cached snapshot: the same reference until the registry changes', () => {
   // useSyncExternalStore requires a stable snapshot reference between changes.
   const unregister = registerGadget(mount('a'));
