@@ -587,6 +587,21 @@ they remain untouched (the adapter lives in PIP: `internal/faust`,
 provisioning stays an owner-side choice there, and a local task record
 (`odd/tasks/pip-sandbox-image.md`, gitignored) notes the context.
 
+### Test — portable recorded paths in the e2e audit artifacts (2026-12-28) — `ddfaa1d`
+
+The local gitignored harness now records portable fields — `events_file`
+repo-relative (`e2e/runs/<stamp>-<task>.jsonl`), `faust_bin` a binary
+identifier (`jai_faust`, never an absolute machine path) and `summary.repo`
+`.` — pinned by harness tests (the no-`/Users/`//`/tmp` rule). Fresh real
+audit against the local omlx Qwen 4 with the pinned jai_faust v2.1.5
+(stamp `20261228T175808Z`): 6 tasks all ok, 15.84s total (build 1.72s,
+lint 0.988s, test 10.62s, x-git-diff 840ms, x-git-status 836ms, x-gofmt
+845ms), validate 7 passed 0 failed, `wiring.model=qwen4`, post-run git
+snapshots; zero absolute machine paths remain in the tracked
+`e2e-results` JSON (checked over all 8 files). The harness stays
+local-only/gitignored and nothing local is committed — the tracked
+artifacts now carry no machine-local paths.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the

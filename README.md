@@ -529,7 +529,10 @@ answering model identity present and non-empty in every artifact
 guessed), and for the gofmt task the recorded `gofmt -l` output empty;
 the two git tasks carry the honest post-run working-tree snapshot. The
 committed `validation.txt` is its verdict over the committed artifacts:
-7 checks passed, 0 failed.
+7 checks passed, 0 failed. The tracked artifacts record portable fields —
+the repo-relative events path, the binary identifier (`jai_faust`, never
+an absolute machine path) and the repo `.` — and carry no machine-local
+absolute paths (commit `ddfaa1d`).
 
 Committed alongside the run artifacts is `e2e-results/voice-live.json`
 (schema `pip-voice-live/v1`, commit `515e394`): the observed real
