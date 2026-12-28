@@ -580,7 +580,12 @@ export default function App() {
     deliveryRef.current.invalidate();
     dispatch({ type: 'close' });
     if (captureRef.current.status !== 'idle') {
-      void micRef.current?.stop();
+      // The honest capture guard (./stt/mic.ts) rejects when a live capture
+      // delivered pure digital silence; on the close path there is no UI to
+      // report to — the guard already surfaced that failure on the normal
+      // stop path — so the cleanup rejection is swallowed: cleanup only,
+      // never a state change and never unhandled-rejection console noise.
+      void micRef.current?.stop().catch(() => {});
       micRef.current = null;
       dispatchCapture({ type: 'reset' });
     }
