@@ -218,6 +218,32 @@ the per-call seam.
   name. Error texts, exit codes, event emission, session records and serve
   envelopes are unchanged — the enrichment is in-memory and additive.
 
+### Fixed / hardened — config-flow follow-up wave (2026-12-28) — `c5b88ca`, `c938bc8`
+
+External review advisories of the faust config expertise flow
+(`odd/tasks/pip-config-flow.md` Log, lineage `review-7a56083bcdc5631d`),
+tracked in `odd/tasks/pip-config-flow-followups.md`:
+
+- **Hardening slice** (`c5b88ca`): every jai_faust subprocess call of the
+  config flow runs under a bounded per-call deadline (60s default,
+  injectable; `WaitDelay` bounds orphaned pipe holders) failing with an
+  honest timeout error naming the bound; `grant --propose` retries at most
+  three attempts only on failures the envelope marks `retryable`, with no
+  sleep and an honest exhaustion error naming the owner's direct propose
+  command; the manifest is written once per validate iteration
+  (`ManifestWrites`); the misleading `omitempty` comment corrected; the
+  read-surface `not_found` tolerance tested; durable regression probes
+  added. PIP still never grants: propose-only, no `--allow` on any path.
+- **Semantics slice** (`c938bc8`): a failed validate iteration rolls back
+  the manifest the run wrote — only bytes this run wrote are removed, the
+  rollback is reported on stderr, violations stay named and the exit code
+  unchanged (loop failure = 2); a `grant --propose` failure after the
+  manifest validated keeps the validated manifest (repair, not rollback)
+  and names the owner's direct propose command, never faking a proposal;
+  `invalid_purpose` truncates an out-of-range purpose or stops at
+  iteration 1 naming the real violation instead of burning the iteration
+  budget on a no-op fix and reporting exhaustion.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
