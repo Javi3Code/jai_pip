@@ -445,6 +445,63 @@ rerun (`PIP_AUDIO_LIVE=1`) PASSed in 1.10s (TTS 798ms, 96044 wav bytes,
 STT 301ms, transcript «Hola. soy Peipe.») alongside the earlier cold-ish
 82.45s record — the two runs bracket the cache/model-warmth range.
 
+### Added / fixed — pending-refinements wave (2026-12-28) — `515e394`, `0ee6985`, `c385b21`, `0bea0ca`, `8e27291`, `585452f`
+
+- **Sandbox policy row corrected + voice live artifact** (`515e394`): the
+  jai_sandbox row and the re-check checklist bullet in
+  `docs/versions-policy.md` now state the current CLI seam truth —
+  `jai-sandbox exec`, JSON stdout, fail-closed 0/1/2, never `--allow`,
+  `PIP_SANDBOX_BIN` resolution, retired MCP names not resolved, named
+  `BinaryError`, `PIP_EXEC_SANDBOX` opt-out (`8156374`); the new tracked
+  artifact `e2e-results/voice-live.json` (schema `pip-voice-live/v1`)
+  records the observed real local-model round-trip — cold 82.45s (TTS 52.1s,
+  65324 wav bytes / STT 30.3s «Hola, soy Pipe.») and warm 1.10s (TTS 798ms,
+  96044 bytes / STT 301ms «Hola. soy Peipe.»), models
+  `parakeet-tdt-0.6b-v3` + `Qwen3-TTS-12Hz-0.6B-Base-8bit`, no audio bytes —
+  with its `e2e-results/README.md` section.
+- **Resume model provenance** (`0ee6985`): a resumed run's success carries
+  the observed Model — re-read after each completed re-run step, never
+  guessed, never the previous run's; the model line is additive and only
+  when observed, and a no-model run renders byte-identical (5 tests).
+- **Live preset-delivery proof** (`c385b21`): the opt-in
+  `PIP_PROVIDER_LIVE=1` live test proves the local machine preset's
+  «User reflection» block reaches the real transport prompt — an
+  `omlx-client` PATH shim captures argv and forwards to the real binary;
+  observed model qwen4, 3.61s, the block present with the marker notes; a
+  no-preset run carries none; it skips by default.
+- **Mic pure-silence guard + honest close-path cleanup** (`0bea0ca`,
+  `8e27291`): the fake-media STT gap was diagnosed — a sandboxed Electron
+  cannot read the fake-device wav (Chromium `simple_sources` error) and
+  emits silence, which was delivered as a valid empty transcript success;
+  `MicSession.stop` now rejects honestly when zero audio callbacks or every
+  sample is exactly zero (7 tests; web suite 448/448), and `App
+  handleClose` catches the close-path mic stop rejection (honest cleanup;
+  `mic.ts` untouched).
+- **Declared fathom discovery seam + CLI** (`585452f`): `internal/fathom` —
+  a stdio JSON-RPC 2.0 client over jai_fathom's `fathom-mcp-discovery`:
+  handshake validation, bounded timeout/line cap/fail-closed stderr cap,
+  process-group kill, named `BinaryError`/`ProtocolError`/`RPCError`/timeout/
+  `ToolError`, and `Discover` parses the server's own `tools/list`, never
+  hardcoded; a stderr cap breach now fails the session; 20 client tests +
+  7 CLI tests. The CLI `pip fathom discover [-fathom-bin <path>] [-timeout
+  <dur>]` resolves the binary flag > `PIP_FATHOM_BIN` > PATH, exits 0/1/2,
+  makes no grants or writes and is stdlib only. A live check via a node shim
+  returned the 7 real tools (`fathom_discover`, `fathom_tools`,
+  `fathom_invoke`, `fathom_element`, `fathom_index_scene`,
+  `fathom_semantic_search`, `fathom_suggest_relations`); an absent binary
+  exits 2 with a named `BinaryError` naming `PIP_FATHOM_BIN` and the owner
+  action. The independent verifier MET, including mutation non-vacuity.
+
+Verification after the wave, honestly framed: the full suites are green
+(root `go test` all packages ok; web npm test 448/448 + typecheck + build;
+e2e module `go test ./...` ok). The real jai-sandbox CLI built from the
+local sibling and installed at `~/.local/bin/jai-sandbox` makes
+`TestRealBoundaryCLIExec` PASS (0.37s) instead of skipping — that local
+install is environment, not committed code; the live preset/audio evidence
+above is observed, not simulated. Pending by design: the local preset owner
+fields (name/address/reply_language) remain unset (PIP never guesses owner
+data), and PIP-14 is blocked (no `research/` corpus).
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the

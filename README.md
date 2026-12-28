@@ -118,7 +118,7 @@ them.
 | jai_istari | zero-trust defensive-security agent system, stdlib-only Python | consumed via `python3 -m istari.saruman sbom` / `verify` — the trust/provenance adapter (pin `v1.4.0`) |
 | jai_sandbox | thin isolated-execution boundary with deny-by-default egress | the `jai-sandbox` CLI `exec` seam runs every guard-allowed command isolated; its MCP stdio surface was retired — the retired names are not resolved and an absent binary is a named error (pin `a723904`) |
 | jai-inference | the JAI inference control layer (`omlx-client`) | the declared inference provider via `omlx-client chat --envelope` (pin `v0.4.0`) |
-| jai_fathom | the intelligent thinking space: a visual canvas where humans and agents build knowledge together | linked by documentation/context only — see below |
+| jai_fathom | the intelligent thinking space: a visual canvas where humans and agents build knowledge together | documentary/contextual linkage plus a declared discovery seam (`pip fathom discover`) — see below |
 | jai_community_manager | agentic publishing framework: contract-validated content, published only through a pull request | recorded as a future publish-procedure candidate — not a wiring |
 
 **Fathom linkage (honest status).** jai_fathom is a canvas where an idea
@@ -128,11 +128,17 @@ proposals with preview and human approval, never silent writes. Its core
 ships a frozen 41-tool MCP surface plus a 7-tool discovery surface built
 for context-constrained agents, and optional Rhizoma memory tools reusing
 the same `rhiz` store PIP already consumes (Node >= 22, pnpm;
-Apache-2.0-NC). PIP's linkage to fathom today is documentary/contextual:
-this section carries it (the repo contract's `linked-products` task route
-surfaces the repo context slice on fathom/synergy task phrases); a code
-seam (e.g. an MCP discovery client role, following the sandbox CLI
-precedent) is a future candidate, not claimed as wired.
+Apache-2.0-NC). PIP's linkage to fathom is documentary/contextual
+(this section carries it; the repo contract's `linked-products` task route
+surfaces the repo context slice on fathom/synergy task phrases) plus one
+declared code seam (commit `585452f`): `pip fathom discover` consumes
+jai_fathom's discovery MCP surface (`fathom-mcp-discovery`, stdio
+JSON-RPC 2.0) through `internal/fathom` — the server's own `tools/list` is
+parsed, never hardcoded; binary resolution `-fathom-bin` > `PIP_FATHOM_BIN`
+> PATH; an absent binary fails exit 2 with a named `BinaryError` naming the
+env var and the owner action. A live check returned the 7 real discovery
+tools. The canvas and invoke flows are still not wired into the loop — the
+discovery seam is a read-only client role, not a product wiring.
 
 **Community manager.** jai_community_manager gates publication behind a
 pull request — agents draft and validate content, but merging the PR is the
@@ -354,8 +360,13 @@ trust) with the trust chain running in the loop and exposed in the CLI
 (`pip trust record` / `pip trust verify`), the personality prompt and the
 machine preset with its follow-ups, the sibling-family linkage (pins
 re-adapted to the locally installed `jai_org_tools` family, the sandbox
-seam over the `jai-sandbox` CLI, and the documented linked-products
-family) — and the real-loop e2e harness whose
+seam over the `jai-sandbox` CLI, and the linked-products family with its
+declared fathom discovery seam, `pip fathom discover`), the mic capture
+honesty guard (commits `0bea0ca`, `8e27291`: a pure-digital-silence capture
+is rejected honestly instead of delivered as an empty transcript success;
+web suite 448/448), the resume model provenance (commit `0ee6985`: a resumed
+run carries the observed model, never guessed) — and the real-loop e2e
+harness whose
 validated artifacts are committed under `e2e-results/`. The machine
 preset, gadget SDK and e2e audit review follow-ups are closed on `main`.
 Nothing is published or installed; delivery remains the user's decision.
@@ -389,6 +400,20 @@ unavailable `omlx-client` transport, a trust verification failure, or an
 unresolvable jai-sandbox CLI binary with the sandbox on). The faust
 wiring resolves the contract through `jai_faust` and gates every command
 line through `guard --stage pre-tool`.
+
+**Fathom discovery** (commit `585452f`): the declared discovery seam over
+jai_fathom's `fathom-mcp-discovery` MCP surface:
+
+```sh
+./pip fathom discover [-fathom-bin <path>] [-timeout <dur>]
+```
+
+Binary resolution: `-fathom-bin` > `PIP_FATHOM_BIN` > PATH. Exit codes: `0`
+ok (prints the server's own `tools/list`, never hardcoded), `1` usage error,
+`2` failure — a named `BinaryError` when the binary is absent, naming
+`PIP_FATHOM_BIN` and the owner action, and named protocol/RPC/timeout
+errors. No grants, no writes; stdlib only. The canvas and invoke flows are
+not wired into the loop (see [Linked products](#linked-products)).
 
 ### Serve
 
@@ -479,6 +504,14 @@ guessed), and for the gofmt task the recorded `gofmt -l` output empty;
 the two git tasks carry the honest post-run working-tree snapshot. The
 committed `validation.txt` is its verdict over the committed artifacts:
 7 checks passed, 0 failed.
+
+Committed alongside the run artifacts is `e2e-results/voice-live.json`
+(schema `pip-voice-live/v1`, commit `515e394`): the observed real
+local-model voice round-trip through the voice bridge — cold 82.45s (TTS
+52.1s, 65324 wav bytes / STT 30.3s, «Hola, soy Pipe.») and warm 1.10s (TTS
+798ms, 96044 bytes / STT 301ms, «Hola. soy Peipe.»), models
+`parakeet-tdt-0.6b-v3` and `Qwen3-TTS-12Hz-0.6B-Base-8bit`. No audio bytes
+are committed.
 
 ## Packaging
 
@@ -641,6 +674,12 @@ it (today `jai_inference`) and is never silently inert — while `run` and
 `resume` still resolve the preset at startup. A corrupt, unsupported or
 unreadable preset fails the run (or the server start, exit 2) honestly with
 the store's named error — never a silent skip, never a fake success.
+
+An opt-in live test (`PIP_PROVIDER_LIVE=1`, commit `c385b21`) proves the
+block reaches the real transport prompt: an `omlx-client` PATH shim captures
+argv and forwards to the real binary — observed model qwen4, 3.61s, the
+block present with the marker notes; a no-preset run carries none. It skips
+by default.
 
 ## Gadget SDK and faust-declared connectors
 
