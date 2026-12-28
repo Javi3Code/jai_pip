@@ -24,6 +24,7 @@ test('palette covers every contract colour with a valid hex', () => {
     'bodyWhite',
     'visorDark',
     'cyanGlow',
+    'warningAmber',
     'smilePink',
     'charcoal',
     'feetDark',

@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 
 import {
   MASCOT_POSES,
+  MASCOT_STATE_ANNOUNCEMENTS,
   MASCOT_STATES,
+  announcementForState,
   deriveMascotState,
   poseForState,
   type MascotStateInput,
@@ -77,4 +79,27 @@ test('only error shifts to warning accents and relaxes nothing but speaking', ()
     if (state !== 'error') assert.equal(poseForState(state).warn, false, state);
     if (state !== 'speaking') assert.equal(poseForState(state).eyeRelax, 1, state);
   }
+});
+
+test('error reads concerned: the mouth curve turns into a frown, others smile', () => {
+  assert.ok(poseForState('error').mouthCurve < 0, 'error mouth must be flat/downturned');
+  for (const state of MASCOT_STATES) {
+    if (state !== 'error') assert.equal(poseForState(state).mouthCurve, 1, state);
+  }
+});
+
+test('every named state has one stable accessible announcement', () => {
+  assert.deepEqual(
+    Object.keys(MASCOT_STATE_ANNOUNCEMENTS).sort(),
+    [...MASCOT_STATES].sort(),
+  );
+  const texts = MASCOT_STATES.map((state) => announcementForState(state));
+  for (const state of MASCOT_STATES) {
+    const text = announcementForState(state);
+    assert.equal(typeof text, 'string');
+    assert.ok(text.trim().length > 0, `${state} needs an announcement`);
+    // Stable per state: a glance or tick never changes the sentence.
+    assert.equal(announcementForState(state), text);
+  }
+  assert.equal(new Set(texts).size, 6, 'two states share an announcement');
 });

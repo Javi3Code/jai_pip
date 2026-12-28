@@ -23,6 +23,12 @@ export const PALETTE = {
   visorDark: '#0b0e14',
   /** Cyan glow accents: visor rim, eyes, headband strip, ear ring, mic bar, ticks. */
   cyanGlow: '#3fd9ff',
+  /**
+   * Warning accent for the `error` state (design/pip-mascot.md, state
+   * table): the cyan accents — eye glow, visor rim, mic bar, HUD dot — shift
+   * to this amber, and the visor shows a warning glyph in it.
+   */
+  warningAmber: '#ffb020',
   /** Small pink/lilac smile, softly glowing. */
   smilePink: '#ffb9cd',
   /** Charcoal hardware: headband and ear cups. */

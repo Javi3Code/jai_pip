@@ -78,6 +78,8 @@ export interface MascotPose {
   micBoost: number;
   /** Accent glow multiplier ("eyes steady and bright" in `focused`). */
   glow: number;
+  /** Mouth curve cap: +1 smile, 0 flat, -1 frown (`error` reads concerned). */
+  mouthCurve: number;
   /** Warning accents: amber shift + warning glyph in the visor (`error`). */
   warn: boolean;
 }
@@ -92,6 +94,7 @@ const pose = (
   steadyGaze: boolean,
   micBoost: number,
   glow: number,
+  mouthCurve: number,
   warn: boolean,
 ): MascotPose => ({
   eyeWiden,
@@ -103,6 +106,7 @@ const pose = (
   steadyGaze,
   micBoost,
   glow,
+  mouthCurve,
   warn,
 });
 
@@ -112,16 +116,38 @@ const pose = (
  * prompt-open wide mouth + 1.22x held eyes; listening alert eyes + prompt-open
  * mouth + brightened mic bar; speaking relaxed eyes; error amber + glyph.
  * Columns: eyeWiden, eyeRelax, mouthOpen, ticksVisible, breathScale, lean,
- * steadyGaze, micBoost, glow, warn.
+ * steadyGaze, micBoost, glow, mouthCurve, warn. `error` reads concerned: the
+ * smile arc flattens into a frown (mouthCurve -1) while the amber glyph and
+ * amber accents carry the warning.
  */
 export const MASCOT_POSES: Readonly<Record<MascotState, MascotPose>> = {
-  idle: pose(1, 1, 1, true, 1, 0, false, 1, 1, false),
-  focused: pose(1.04, 1, 1, false, 0.4, 0.12, true, 1, 1.2, false),
-  'prompt-open': pose(1.22, 1, 2.6, true, 1, 0, true, 1, 1.1, false),
-  listening: pose(1.16, 1, 2.6, false, 1, 0, false, 2.2, 1.15, false),
-  speaking: pose(1, 0.62, 1, false, 1, 0, false, 1, 1, false),
-  error: pose(1.08, 1, 1, false, 1, 0, false, 1, 1, true),
+  idle: pose(1, 1, 1, true, 1, 0, false, 1, 1, 1, false),
+  focused: pose(1.04, 1, 1, false, 0.4, 0.12, true, 1, 1.2, 1, false),
+  'prompt-open': pose(1.22, 1, 2.6, true, 1, 0, true, 1, 1.1, 1, false),
+  listening: pose(1.16, 1, 2.6, false, 1, 0, false, 2.2, 1.15, 1, false),
+  speaking: pose(1, 0.62, 1, false, 1, 0, false, 1, 1, 1, false),
+  error: pose(1.08, 1, 1, false, 1, 0, false, 1, 1, -1, true),
 };
+
+/**
+ * The accessible announcement for each named state: the human words a screen
+ * reader receives through the live region (what `data-mascot-state` gives
+ * automation). One stable sentence per state, so the announcement changes
+ * only on a state transition — never on a glance or physics tick.
+ */
+export const MASCOT_STATE_ANNOUNCEMENTS: Readonly<Record<MascotState, string>> = {
+  idle: 'PIP is idle at rest',
+  focused: 'PIP is focused, working on the task',
+  'prompt-open': 'PIP prompt panel is open',
+  listening: 'PIP is listening for speech',
+  speaking: 'PIP is speaking a response',
+  error: 'PIP error: something failed',
+};
+
+/** The accessible announcement for a named state. Pure lookup. */
+export function announcementForState(state: MascotState): string {
+  return MASCOT_STATE_ANNOUNCEMENTS[state];
+}
 
 /** The pose for a named state. Pure lookup into the table. */
 export function poseForState(state: MascotState): MascotPose {
