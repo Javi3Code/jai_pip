@@ -244,6 +244,48 @@ tracked in `odd/tasks/pip-config-flow-followups.md`:
   iteration 1 naming the real violation instead of burning the iteration
   budget on a no-op fix and reporting exhaustion.
 
+### Added / fixed — sibling-synergy refresh wave (2026-12-28) — `6d789fd`, `8156374`, `9607886`
+
+Local-install re-adaptation to the sibling products in `jai_org_tools`,
+tracked in `odd/tasks/pip-synergy-refresh.md` (S2–S5; the local work-unit
+record):
+
+- **Version pins refreshed with surface re-checks** (`6d789fd`): the pins
+  now match the locally installed sibling releases — jai_faust `v2.1.5`,
+  Rhizoma `v2.5.0`, jai_istari `v1.4.0`, jai_sandbox `a723904`, jai-inference
+  `v0.4.0` — and every consumption surface was re-verified (live or at tag)
+  with repo-checkable evidence per `docs/versions-policy.md`; `internal/version`,
+  the drift-guard test, the README "Built on" table and the policy stay in
+  sync; no pin moved without a real surface re-check.
+- **Isolated-exec seam adapted to the jai-sandbox CLI** (`8156374`): jai_sandbox
+  retired its MCP stdio surface, so the seam consumed a dead surface; the
+  adapter now invokes the current CLI contract — `jai-sandbox exec
+  [--timeout-ms N] -- <argv...>`, one JSON result document on stdout, fail-closed
+  exit 0/1/2 mapping (a non-zero guest exit is data; a deny is a verdict, not a
+  transport error), never `--allow` or any egress policy (deny-by-default),
+  binary resolution Bin → `PIP_SANDBOX_BIN` → PATH `jai-sandbox`, the retired
+  MCP names deliberately not resolved, an absent binary a named `BinaryError`
+  stating the retired seam and the owner action, process-group kill on timeout
+  and bounded capture; the guard verdict still precedes every executed command
+  and the `PIP_EXEC_SANDBOX=0/off` opt-out is unchanged; a durable orphan probe
+  pins the timeout path.
+- **Linked sibling family documented + portable faust context route**
+  (`9607886`): the README gains the **Linked products** section mapping the
+  `jai_org_tools` family verified against the siblings' own docs — faust as the
+  guard/harness PDP, Rhizoma as the memory backend, jai_istari for trust,
+  jai_sandbox for isolated execution, jai-inference as the provider, plus
+  jai_fathom as the intelligent thinking canvas (proposal-with-human-approval
+  discipline mirroring the guard gate; frozen 41-tool MCP + 7-tool discovery
+  surface; optional Rhizoma memory tools reusing the same `rhiz` store) linked
+  by documentation/context only — a code seam is a future candidate, not
+  claimed as wired — and jai_community_manager as a future publish-procedure
+  candidate, not a wiring; the stale sandbox MCP sentences were corrected to
+  the CLI boundary (`PIP_SANDBOX_BIN`, retired names not resolved). The repo
+  contract keeps the linkage portable: `jai_faust.yml` adds the
+  `linked-products` task route and records why no machine-local links are kept
+  (the faust link schema accepts only http(s):// or file:// URLs; absolute
+  file paths are not portable); `validate --json` stays ok:true.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
