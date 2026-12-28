@@ -113,16 +113,18 @@
 // pre-tool` first, in one deterministic verdict; a deny blocks execution.
 // The faust binary path is configurable: -faust-bin, then env PIP_FAUST_BIN,
 // then resolved from PATH. Isolated execution is the DEFAULT: every command
-// line the guard allows runs through the jai_sandbox MCP boundary
-// (internal/sandboxmcp) instead of the local shell — the guard verdict still
-// precedes every command, and any sandbox failure (transport error, missing
-// binary, timeout, malformed response) fails with a named error, never a
+// line the guard allows runs through the jai_sandbox CLI boundary
+// (internal/sandboxmcp — the `jai-sandbox exec` CLI; the jai_sandbox MCP
+// stdio surface was retired by the sibling) instead of the local shell — the
+// guard verdict still precedes every command, and any sandbox failure
+// (invocation error, missing binary, timeout, malformed result) fails with a
+// named error, never a
 // silent fallback to the local shell. The owner opts out explicitly with env
 // PIP_EXEC_SANDBOX=0 (or "off"): the local shell executor after the guard.
 // Any other PIP_EXEC_SANDBOX value is a named configuration error surfaced
 // as a usage error (exit 1) — PIP never guesses and never falls back
 // silently. PIP never executes a command unsandboxed as a fallback: with
-// the sandbox on and no resolvable jai_sandbox MCP server binary, the first
+// the sandbox on and no resolvable jai-sandbox CLI binary, the first
 // command fails with the named error.
 // -resolver stub keeps the deterministic stub
 // wiring for tests. The provider connector is orthogonal to the resolver.
@@ -284,7 +286,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
 		fmt.Fprintln(stderr, "Isolated execution is the DEFAULT: every command line the guard allows runs")
-		fmt.Fprintln(stderr, "through the jai_sandbox MCP boundary instead of the local shell (the guard")
+		fmt.Fprintln(stderr, "through the jai_sandbox CLI boundary (the `jai-sandbox exec` CLI) instead")
+		fmt.Fprintln(stderr, "of the local shell (the guard")
 		fmt.Fprintln(stderr, "verdict still precedes every command; any sandbox failure is a named error,")
 		fmt.Fprintln(stderr, "never a silent fallback). Opt out explicitly with PIP_EXEC_SANDBOX=0 (or")
 		fmt.Fprintln(stderr, "'off'): local shell executor after the guard. Any other PIP_EXEC_SANDBOX")
@@ -445,7 +448,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// guard is a decision gate, not a sandbox: allow passes through.
 		// The declared connector fills the Provider seam; the guard-gated
 		// executor seam is unchanged. The inner executor is the jai_sandbox
-		// MCP boundary by DEFAULT (isolated execution is on unless the owner
+		// CLI boundary (`jai-sandbox exec`; the MCP stdio surface was
+		// retired by the sibling) by DEFAULT (isolated execution is on
+		// unless the owner
 		// opts out with PIP_EXEC_SANDBOX=0/off); an invalid PIP_EXEC_SANDBOX
 		// value is a named configuration error — a usage error, never a
 		// silent fallback. The guard verdict precedes both.
@@ -506,7 +511,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "fallback.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Isolated execution is the DEFAULT with the faust resolver: every command")
-		fmt.Fprintln(stderr, "the guard allows runs through the jai_sandbox MCP boundary. Opt out")
+		fmt.Fprintln(stderr, "the guard allows runs through the jai_sandbox CLI boundary (the")
+		fmt.Fprintln(stderr, "`jai-sandbox exec` CLI). Opt out")
 		fmt.Fprintln(stderr, "explicitly with PIP_EXEC_SANDBOX=0 (or 'off'); an invalid PIP_EXEC_SANDBOX")
 		fmt.Fprintln(stderr, "value fails every prompt run with the named configuration error — never a")
 		fmt.Fprintln(stderr, "silent fallback.")
@@ -813,7 +819,8 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		// Production wiring: the record's repo anchors the guard and the
 		// executor; every re-executed command line passes the guard gate
 		// again — a resumed run never caches or skips a verdict. The inner
-		// executor is the jai_sandbox MCP boundary by DEFAULT (explicit
+		// executor is the jai_sandbox CLI boundary (`jai-sandbox exec`; the
+		// MCP stdio surface was retired by the sibling) by DEFAULT (explicit
 		// opt-out: PIP_EXEC_SANDBOX=0/off); an invalid value is a named
 		// configuration error — a usage error, never a silent fallback.
 		var inner agent.Executor

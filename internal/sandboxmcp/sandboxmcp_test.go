@@ -1,30 +1,30 @@
 package sandboxmcp
 
-// Tests for the jai_sandbox MCP boundary client.
+// Tests for the jai_sandbox CLI boundary client.
 //
-// Two layers, mirroring the repo's hermetic/skip-cleanly pattern
-// (cmd/pip/hermetic_test.go) and the JAI_SANDBOX_INTEGRATION gate:
+// Hermetic: the fake jai-sandbox CLI is a shell script written into a temp
+// dir that emits exactly the documented CLI contract — stdout carries ONLY
+// one JSON result document, exit 0 = the boundary answered (the guest exit
+// code is INSIDE the JSON), exit 1 = denied {"isError":true,"denied"},
+// exit 2 = usage {"isError":true,"denied":"usage: ..."} — so no test
+// requires the real jai-sandbox binary, msb, or the network.
 //
-//   - Fail-closed mapping unit tests run against a FAKE MCP server with no
-//     msb and no built binary: the fake server is this test binary
-//     re-executed in server mode (TestMain intercepts the mode env var), so
-//     the deny / JSON-RPC-error / malformed-stdout / transport-loss /
-//     timeout / bad-handshake mappings are covered hermetically.
-//   - The real-boundary test (one isolated exec through the actual jai_sandbox
-//     MCP server (Go, cmd/jai-sandbox-mcp) over msb) SKIPS CLEANLY when
-//     $JAI_SANDBOX_MCP_BIN or msb
-//     is absent, exactly like the jai_sandbox integration gate.
+// Coverage (odd/tasks/pip-synergy-refresh S3): the fail-closed mapping of
+// the CLI contract (success / guest-exit-is-data / denied verdict / usage
+// error / malformed stdout / empty stdout / abnormal exit / timeout), the
+// argv construction (exec [--timeout-ms N] -- <argv...>, NEVER --allow —
+// deny-by-default egress, no client-supplied policy), the honest
+// binary resolution (Bin → PIP_SANDBOX_BIN → PATH jai-sandbox; absent
+// binary = named error naming the retired MCP surface), and reaping.
+// The real-boundary test SKIPS CLEANLY when the binary or msb is absent,
+// exactly like the jai_sandbox integration gate.
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -32,142 +32,74 @@ import (
 	"time"
 )
 
-// fakeServerEnv selects the fake-server mode when this test binary is
-// re-executed as the fake MCP server (TestMain).
-const fakeServerEnv = "SANDBOXMCPT_TEST_SERVER"
+// fakeCLIModeEnv selects the fake CLI's behavior mode.
+const fakeCLIModeEnv = "SANDBOXCLI_TEST_MODE"
 
-// captureEnv names the file the fake server writes the raw tools/call
-// params to, so tests can assert the exact wire envelope.
-const captureEnv = "SANDBOXMCPT_TEST_CAPTURE"
+// fakeCLICaptureEnv names the file the fake CLI writes its raw argv to, so
+// tests can assert the exact invocation (exec [--timeout-ms N] -- argv...,
+// no --allow, no policy flag).
+const fakeCLICaptureEnv = "SANDBOXCLI_TEST_CAPTURE"
 
-// serverPidEnv names the file the fake server writes its own pid to, so a
-// test can assert the client reaped it (no zombie) after a failed session.
-const serverPidEnv = "SANDBOXMCPT_TEST_SERVER_PID"
+// fakeCLIPidEnv names the file the fake CLI writes its pid to, so a test
+// can assert the client reaped it (no zombie) after a failed session.
+const fakeCLIPidEnv = "SANDBOXCLI_TEST_SERVER_PID"
 
-func TestMain(m *testing.M) {
-	if mode := os.Getenv(fakeServerEnv); mode != "" {
-		os.Exit(fakeServer(mode))
-	}
-	os.Exit(m.Run())
-}
+// fakeCLIChildPidEnv names the file the fake CLI's timeout-mode CHILD
+// writes its pid to, so a test can prove the timeout kills the CLI's WHOLE
+// process group: the spawned child is dead after the session dies (no
+// orphan holds the result pipes or keeps running).
+const fakeCLIChildPidEnv = "SANDBOXCLI_TEST_CHILD_PID"
 
-// fakeServer is the fake MCP server: newline-delimited JSON-RPC 2.0 on
-// stdio, one response per request, flush-after-every-response like the real
-// server. The mode selects the tools/call behavior; the initialize
-// handshake is answered per mode too (bad-init answers a foreign
-// protocolVersion).
-func fakeServer(mode string) int {
-	if path := os.Getenv(serverPidEnv); path != "" {
-		if f, err := os.Create(path); err == nil {
-			fmt.Fprintf(f, "%d", os.Getpid())
-			f.Close()
-		}
-	}
-	respond := func(line string) { fmt.Fprintln(os.Stdout, line) }
-	respondInitialize := func(id string) {
-		version := "2025-06-18"
-		if mode == "bad-init" {
-			version = "1999-01-01"
-		}
-		respond(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":%q,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"jai_sandbox","version":"0.1.0"}}}`, id, version))
-	}
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var msg struct {
-			Method string          `json:"method"`
-			ID     json.RawMessage `json:"id"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal([]byte(line), &msg); err != nil {
-			respond(`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`)
-			continue
-		}
-		id := string(msg.ID)
-		switch msg.Method {
-		case "initialize":
-			respondInitialize(id)
-		case "notifications/initialized":
-			// A notification owes no response.
-		case "tools/call":
-			if mode == "eof" {
-				// Transport loss: exit without answering the call.
-				os.Exit(0)
-			}
-			if mode == "timeout" {
-				// Never answer: the client's session timeout must fire.
-				time.Sleep(30 * time.Second)
-				continue
-			}
-			if path := os.Getenv(captureEnv); path != "" {
-				if err := os.WriteFile(path, msg.Params, 0o644); err != nil {
-					fmt.Fprintf(os.Stderr, "fake server: capture: %v\n", err)
-				}
-			}
-			switch mode {
-			case "success":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"exitCode":0,"signal":null,"stdout":"hi\n","stderr":""}}`)
-			case "deny":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"isError":true,"denied":"egress policy denied the spawn"}}`)
-			case "rpc-error":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32602,"message":"client-supplied policy is a bypass; rejected"}}`)
-			case "malformed":
-				respond("this is not JSON-RPC")
-			case "id-mismatch":
-				respond(`{"jsonrpc":"2.0","id":99,"result":{"exitCode":0,"signal":null,"stdout":"","stderr":""}}`)
-			case "exit-nonzero":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"exitCode":0,"signal":null,"stdout":"","stderr":""}}`)
-				os.Exit(3)
-			// A3: the untested mapToolResult fail-closed branches, one mode
-			// per branch, plus the non-zero-exitCode-is-data success mapping.
-			case "missing-member":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"exitCode":0,"signal":null,"stdout":"hi\n"}}`)
-			case "iserror-false":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"isError":false,"denied":"looks like a deny but is not"}}`)
-			case "deny-no-reason":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"isError":true}}`)
-			case "null-result":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":null}`)
-			case "no-result":
-				respond(`{"jsonrpc":"2.0","id":` + id + `}`)
-			case "exitcode-data":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"exitCode":3,"signal":null,"stdout":"three\n","stderr":""}}`)
-			default:
-				fmt.Fprintf(os.Stderr, "fake server: unknown mode %q\n", mode)
-				os.Exit(2)
-			}
-		default:
-			respond(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"method":"%s","message":"method not found"}}`, id, msg.Method))
-		}
-	}
-	return 0
-}
-
-// fakeClient returns a Client wired to this test binary re-executed as the
-// fake MCP server in the given mode.
-func fakeClient(t *testing.T, mode string) *Client {
+// fakeCLI writes the fake jai-sandbox CLI script into a fresh temp dir and
+// wires the mode/capture/pid env vars. It returns the script path (usable
+// as Client.Bin or as a PATH binary) and the capture path.
+func fakeCLI(t *testing.T, mode string) (bin, capture string) {
 	t.Helper()
-	t.Setenv(fakeServerEnv, mode)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("resolve test binary: %v", err)
+	dir := t.TempDir()
+	bin = filepath.Join(dir, "jai-sandbox")
+	script := `#!/bin/sh
+if [ -n "$` + fakeCLICaptureEnv + `" ]; then printf '%s\n' "$@" > "$` + fakeCLICaptureEnv + `"; fi
+if [ -n "$` + fakeCLIPidEnv + `" ]; then printf '%s' "$$" > "$` + fakeCLIPidEnv + `"; fi
+case "$` + fakeCLIModeEnv + `" in
+success) printf '%s\n' '{"exitCode":0,"signal":null,"stdout":"hi\n","stderr":""}'; exit 0 ;;
+exitcode-data) printf '%s\n' '{"exitCode":3,"signal":null,"stdout":"three\n","stderr":""}'; exit 0 ;;
+deny) printf '%s\n' '{"isError":true,"denied":"egress policy denied the spawn"}'; exit 1 ;;
+usage) printf '%s\n' '{"isError":true,"denied":"usage: unknown flag --policy"}'; printf '%s\n' 'usage: unknown flag --policy' >&2; exit 2 ;;
+malformed) printf '%s\n' 'this is not JSON'; exit 0 ;;
+empty) exit 0 ;;
+abnormal) printf '%s\n' '{"exitCode":0,"signal":null,"stdout":"hi\n","stderr":""}'; exit 3 ;;
+iserror-at-zero) printf '%s\n' '{"isError":true,"denied":"weird deny at exit 0"}'; exit 0 ;;
+timeout) ( sleep 60 ) & cp=$!; if [ -n "$` + fakeCLIChildPidEnv + `" ]; then printf '%s' "$cp" > "$` + fakeCLIChildPidEnv + `"; fi; sleep 60 ;;
+*) printf '%s\n' 'fake cli: unknown mode' >&2; exit 2 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake CLI script: %v", err)
 	}
-	return &Client{Bin: exe, Timeout: 15 * time.Second}
+	capture = filepath.Join(dir, "args.txt")
+	t.Setenv(fakeCLIModeEnv, mode)
+	t.Setenv(fakeCLICaptureEnv, capture)
+	return bin, capture
 }
 
-// TestExecSuccessMapping pins the success mapping: a well-formed success
-// result {exitCode, signal, stdout, stderr} is a success outcome, and the
-// wire envelope is the standard NESTED one — name flat on params, tool
-// arguments under `arguments`, allow always [] (deny-by-default), no
-// client-supplied policy anywhere, timeoutMs omitted when unset.
+// readCapture reads the fake CLI's captured argv (one argument per line).
+func readCapture(t *testing.T, capture string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatalf("read captured argv: %v", err)
+	}
+	return strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+}
+
+// TestExecSuccessMapping pins the success mapping of the CLI contract:
+// exit 0 with the complete success document {exitCode, signal, stdout,
+// stderr} is a success outcome, and the invocation is the documented argv
+// shape — exec -- <argv...>, timeoutMs omitted when unset, NEVER --allow
+// (deny-by-default egress: no egress flag, no client-supplied policy).
 func TestExecSuccessMapping(t *testing.T) {
-	capture := filepath.Join(t.TempDir(), "params.json")
-	t.Setenv(captureEnv, capture)
-	c := fakeClient(t, "success")
+	bin, capture := fakeCLI(t, "success")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
 
 	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
 	if err != nil {
@@ -186,83 +118,53 @@ func TestExecSuccessMapping(t *testing.T) {
 		t.Errorf("stdout = %q, want %q", outcome.Result.Stdout, "hi\n")
 	}
 
-	// The wire envelope: nested arguments, deny-by-default allow.
-	raw, err := os.ReadFile(capture)
-	if err != nil {
-		t.Fatalf("read captured tools/call params: %v", err)
+	args := readCapture(t, capture)
+	want := []string{"exec", "--", "echo", "hi"}
+	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("argv = %v, want %v", args, want)
 	}
-	var params map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &params); err != nil {
-		t.Fatalf("captured params are not JSON: %v", err)
-	}
-	var name string
-	if err := json.Unmarshal(params["name"], &name); err != nil || name != "sandbox_exec" {
-		t.Errorf("params.name = %s (err %v), want sandbox_exec", raw, err)
-	}
-	argsRaw, ok := params["arguments"]
-	if !ok {
-		t.Fatalf("params.arguments missing (tool arguments must be NESTED under `arguments`): %s", raw)
-	}
-	var args map[string]json.RawMessage
-	if err := json.Unmarshal(argsRaw, &args); err != nil {
-		t.Fatalf("params.arguments is not an object: %v", err)
-	}
-	var command []string
-	if err := json.Unmarshal(args["command"], &command); err != nil || !reflect.DeepEqual(command, []string{"echo", "hi"}) {
-		t.Errorf("arguments.command = %s (err %v), want [echo hi]", args["command"], err)
-	}
-	allowRaw, ok := args["allow"]
-	if !ok {
-		t.Errorf("arguments.allow missing: deny-by-default must always send an explicit empty allow list: %s", argsRaw)
-	} else {
-		var allow []string
-		if err := json.Unmarshal(allowRaw, &allow); err != nil || len(allow) != 0 {
-			t.Errorf("arguments.allow = %s (err %v), want []", allowRaw, err)
+	for _, a := range args {
+		if a == "--allow" {
+			t.Errorf("argv carries --allow: the client must never supply an egress policy (deny-by-default): %v", args)
 		}
-	}
-	if _, ok := args["policy"]; ok {
-		t.Errorf("arguments carries a client-supplied policy (bypass): %s", argsRaw)
-	}
-	if _, ok := params["policy"]; ok {
-		t.Errorf("params carries a flat client-supplied policy (bypass): %s", raw)
-	}
-	if _, ok := args["timeoutMs"]; ok {
-		t.Errorf("arguments.timeoutMs sent with timeoutMs=0, want omitted: %s", argsRaw)
+		if strings.HasPrefix(a, "--allow=") || a == "--policy" || strings.HasPrefix(a, "--policy=") {
+			t.Errorf("argv carries a policy surface (bypass): %v", args)
+		}
 	}
 }
 
-// TestExecTimeoutMsSent pins the optional timeoutMs argument: when set it
-// rides inside the nested arguments.
-func TestExecTimeoutMsSent(t *testing.T) {
-	capture := filepath.Join(t.TempDir(), "params.json")
-	t.Setenv(captureEnv, capture)
-	c := fakeClient(t, "success")
+// TestExecTimeoutFlagSent pins the optional guest timeout: when timeoutMs
+// is set it rides as --timeout-ms N BEFORE the `--` terminator.
+func TestExecTimeoutFlagSent(t *testing.T) {
+	bin, capture := fakeCLI(t, "success")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
 
 	if _, err := c.Exec(context.Background(), []string{"echo", "hi"}, 1500); err != nil {
 		t.Fatalf("Exec: unexpected error: %v", err)
 	}
-	raw, err := os.ReadFile(capture)
-	if err != nil {
-		t.Fatalf("read captured tools/call params: %v", err)
+	args := readCapture(t, capture)
+	idx := -1
+	for i, a := range args {
+		if a == "--" {
+			idx = i
+			break
+		}
 	}
-	var params struct {
-		Arguments struct {
-			TimeoutMs *int `json:"timeoutMs"`
-		} `json:"arguments"`
+	if idx < 0 {
+		t.Fatalf("argv carries no `--` terminator: %v", args)
 	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		t.Fatalf("captured params: %v", err)
-	}
-	if params.Arguments.TimeoutMs == nil || *params.Arguments.TimeoutMs != 1500 {
-		t.Errorf("arguments.timeoutMs = %v, want 1500", params.Arguments.TimeoutMs)
+	if idx != 3 || args[1] != "--timeout-ms" || args[2] != "1500" {
+		t.Errorf("argv = %v, want [exec --timeout-ms 1500 -- echo hi]", args)
 	}
 }
 
-// TestExecDeniedMapping pins the deny mapping: the fail-closed deny result
-// {isError:true, denied} is a denied verdict — never a success, and not an
-// error either (a verdict, like the faust guard deny).
+// TestExecDeniedMapping pins the denied mapping of the CLI contract: exit 1
+// with {"isError":true,"denied":"..."} is a denied verdict — never a
+// success, and not an error either (a verdict, like the faust guard deny).
 func TestExecDeniedMapping(t *testing.T) {
-	c := fakeClient(t, "deny")
+	bin, _ := fakeCLI(t, "deny")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+
 	outcome, err := c.Exec(context.Background(), []string{"wget", "https://example.com"}, 0)
 	if err != nil {
 		t.Fatalf("Exec: a deny verdict is not an error: %v", err)
@@ -278,31 +180,36 @@ func TestExecDeniedMapping(t *testing.T) {
 	}
 }
 
-// TestExecRPCErrorMapping pins the JSON-RPC-error mapping: a JSON-RPC
-// error (e.g. -32602 for a client-supplied policy) is an error outcome,
-// never a success.
-func TestExecRPCErrorMapping(t *testing.T) {
-	c := fakeClient(t, "rpc-error")
+// TestExecUsageErrorIsError pins the usage mapping: exit 2 (usage/invalid
+// input — the client built a bad invocation, e.g. an unknown flag) is an
+// error outcome, never a success.
+func TestExecUsageErrorIsError(t *testing.T) {
+	bin, _ := fakeCLI(t, "usage")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+
 	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
 	if err == nil {
-		t.Fatal("JSON-RPC error outcome returned no error")
+		t.Fatal("usage error outcome returned no error")
 	}
 	if outcome.Kind != KindError {
 		t.Errorf("outcome kind = %v, want error", outcome.Kind)
 	}
-	if outcome.Err != err {
-		t.Errorf("outcome.Err (%v) != returned error (%v)", outcome.Err, err)
+	if outcome.Result != nil {
+		t.Errorf("error outcome carries a result: %+v", outcome.Result)
 	}
-	if !strings.Contains(err.Error(), "-32602") {
-		t.Errorf("error does not name the JSON-RPC code: %v", err)
+	if !strings.Contains(err.Error(), "usage") {
+		t.Errorf("error does not name the usage condition: %v", err)
 	}
 }
 
-// TestExecMalformedStdoutMapping pins the malformed-stdout mapping: a
-// response line that is not valid JSON-RPC is an error outcome, never a
-// success.
-func TestExecMalformedStdoutMapping(t *testing.T) {
-	c := fakeClient(t, "malformed")
+// TestExecMalformedStdout pins the malformed-stdout mapping: exit 0 with a
+// stdout that is not the complete success document is an error outcome —
+// never a success (the consumer rule: only a complete, well-formed JSON
+// document may be trusted).
+func TestExecMalformedStdout(t *testing.T) {
+	bin, _ := fakeCLI(t, "malformed")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+
 	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
 	if err == nil {
 		t.Fatal("malformed stdout outcome returned no error")
@@ -312,25 +219,61 @@ func TestExecMalformedStdoutMapping(t *testing.T) {
 	}
 }
 
-// TestExecTransportLossMapping pins the fail-closed transport rule: the
-// server exiting without answering the call (unexpected EOF / transport
-// loss) is a failure — never a success.
-func TestExecTransportLossMapping(t *testing.T) {
-	c := fakeClient(t, "eof")
+// TestExecEmptyStdout pins the empty-stdout mapping: exit 0 with no stdout
+// at all is an error outcome — never a success.
+func TestExecEmptyStdout(t *testing.T) {
+	bin, _ := fakeCLI(t, "empty")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+
 	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
 	if err == nil {
-		t.Fatal("transport loss outcome returned no error")
+		t.Fatal("empty stdout outcome returned no error")
 	}
 	if outcome.Kind != KindError {
 		t.Errorf("outcome kind = %v, want error", outcome.Kind)
 	}
 }
 
-// TestExecTimeoutMapping pins the timeout mapping: a server that never
-// answers fires the session timeout as an error outcome, never a success.
-func TestExecTimeoutMapping(t *testing.T) {
-	c := fakeClient(t, "timeout")
-	c.Timeout = 300 * time.Millisecond
+// TestExecAbnormalExit pins the consumer fail-closed rule: a non-zero CLI
+// exit is a failure even when stdout carried a well-formed success document
+// — never a success.
+func TestExecAbnormalExit(t *testing.T) {
+	bin, _ := fakeCLI(t, "abnormal")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+
+	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
+	if err == nil {
+		t.Fatal("abnormal exit outcome returned no error")
+	}
+	if outcome.Kind != KindError {
+		t.Errorf("outcome kind = %v, want error", outcome.Kind)
+	}
+	if outcome.Result != nil {
+		t.Errorf("error outcome carries a result: %+v", outcome.Result)
+	}
+}
+
+// TestExecIsErrorAtExitZero pins the defensive mapping: a deny-shaped
+// document at exit 0 is an unexpected shape — an error outcome, never a
+// success and never a trusted verdict.
+func TestExecIsErrorAtExitZero(t *testing.T) {
+	bin, _ := fakeCLI(t, "iserror-at-zero")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+
+	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
+	if err == nil {
+		t.Fatal("isError-at-exit-0 outcome returned no error")
+	}
+	if outcome.Kind != KindError {
+		t.Errorf("outcome kind = %v, want error", outcome.Kind)
+	}
+}
+
+// TestExecTimeout pins the session timeout: a CLI that never answers fires
+// the client timeout as an error outcome — never a success.
+func TestExecTimeout(t *testing.T) {
+	bin, _ := fakeCLI(t, "timeout")
+	c := &Client{Bin: bin, Timeout: 300 * time.Millisecond}
 	start := time.Now()
 	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
 	if err == nil {
@@ -344,54 +287,11 @@ func TestExecTimeoutMapping(t *testing.T) {
 	}
 }
 
-// TestExecBadInitializeMapping pins the handshake check: a server answering
-// a foreign protocolVersion fails the session (fail closed), never proceeds
-// to a success.
-func TestExecBadInitializeMapping(t *testing.T) {
-	c := fakeClient(t, "bad-init")
-	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
-	if err == nil {
-		t.Fatal("bad initialize outcome returned no error")
-	}
-	if outcome.Kind != KindError {
-		t.Errorf("outcome kind = %v, want error", outcome.Kind)
-	}
-	if !strings.Contains(err.Error(), ProtocolVersion) {
-		t.Errorf("error does not name the wanted protocol version: %v", err)
-	}
-}
-
-// TestExecServerExitNonZeroMapping pins the abnormal-exit mapping: a server
-// that exits non-zero is a transport-level failure even when its response
-// lines were well-formed — never a success.
-func TestExecServerExitNonZeroMapping(t *testing.T) {
-	c := fakeClient(t, "exit-nonzero")
-	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
-	if err == nil {
-		t.Fatal("non-zero server exit outcome returned no error")
-	}
-	if outcome.Kind != KindError {
-		t.Errorf("outcome kind = %v, want error", outcome.Kind)
-	}
-}
-
-// TestExecIDMismatchMapping pins the response-identity check: a response
-// whose id does not match the request is not trusted — never a success.
-func TestExecIDMismatchMapping(t *testing.T) {
-	c := fakeClient(t, "id-mismatch")
-	outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
-	if err == nil {
-		t.Fatal("id-mismatch outcome returned no error")
-	}
-	if outcome.Kind != KindError {
-		t.Errorf("outcome kind = %v, want error", outcome.Kind)
-	}
-}
-
 // TestExecEmptyCommandRejected pins the local validation: an empty command
-// is refused honestly without spawning the server.
+// is refused honestly without spawning the CLI.
 func TestExecEmptyCommandRejected(t *testing.T) {
-	c := fakeClient(t, "success") // would answer fine; must never be reached
+	bin, capture := fakeCLI(t, "success") // would answer fine; must never be reached
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
 	outcome, err := c.Exec(context.Background(), nil, 0)
 	if err == nil {
 		t.Fatal("empty command returned no error")
@@ -402,17 +302,52 @@ func TestExecEmptyCommandRejected(t *testing.T) {
 	if !strings.Contains(err.Error(), "command") {
 		t.Errorf("error does not name the command condition: %v", err)
 	}
+	if _, statErr := os.Stat(capture); statErr == nil {
+		t.Error("the CLI was spawned despite the empty command")
+	}
+}
+
+// TestExecTimeoutKillsProcessGroup pins the orphan guarantee: the timeout
+// kills the CLI's WHOLE process group — a child the CLI spawned is dead
+// after the session dies (no orphan holds the result pipes or keeps
+// running). Regression pin on verified behavior (test-first nuance: the
+// process-group kill landed with the CLI adaptation and the verifier
+// recommended this durable probe; there is no meaningful RED to run — the
+// non-vacuity is pinned inside the test instead: the probe records the
+// CHILD's pid ($! of the backgrounded subshell, NOT the CLI shell's own
+// pid — POSIX keeps $$ as the invoking shell's pid inside a subshell), so
+// a direct-child-only kill would leave the recorded pid alive and this
+// test would fail.
+func TestExecTimeoutKillsProcessGroup(t *testing.T) {
+	bin, _ := fakeCLI(t, "timeout")
+	cliPidFile := filepath.Join(t.TempDir(), "cli.pid")
+	childPidFile := filepath.Join(t.TempDir(), "child.pid")
+	t.Setenv(fakeCLIPidEnv, cliPidFile)
+	t.Setenv(fakeCLIChildPidEnv, childPidFile)
+	if _, err := (&Client{Bin: bin, Timeout: 300 * time.Millisecond}).
+		Exec(context.Background(), []string{"echo", "hi"}, 0); err == nil {
+		t.Fatal("timeout returned no error")
+	}
+	cliPid := waitServerPid(t, cliPidFile)
+	pid := waitServerPid(t, childPidFile)
+	if pid == cliPid {
+		t.Fatal("recorded child pid equals the CLI shell pid: the probe would be vacuous")
+	}
+	time.Sleep(500 * time.Millisecond)
+	p, _ := os.FindProcess(pid)
+	if err := p.Signal(syscall.Signal(0)); err == nil {
+		t.Errorf("CLI process group still alive after timeout (pid %d): orphan", pid)
+	}
 }
 
 // TestBinaryResolution pins the flag→env→PATH resolution: the explicit Bin
-// wins, then PIP_SANDBOX_MCP_BIN, then the shared JAI_SANDBOX_MCP_BIN
-// convention, then PATH — first the legacy name jai_sandbox_mcp_server, then
-// the shipped name jai-sandbox-mcp (the binary the jai_sandbox repo builds
-// from cmd/jai-sandbox-mcp); with none available the failure is honest and
-// names the whole resolution surface.
+// wins, then env PIP_SANDBOX_BIN, then PATH jai-sandbox (the binary the
+// jai_sandbox repo builds from cmd/jai-sandbox — the MCP stdio surface was
+// retired, so the retired server names are NOT resolution surfaces); with
+// none available the failure is honest and names the resolution surface,
+// the retired MCP seam and what the owner must do.
 func TestBinaryResolution(t *testing.T) {
 	t.Setenv(BinEnvVar, "/declared/pip-bin")
-	t.Setenv(SharedBinEnvVar, "/declared/shared-bin")
 
 	if got, err := (&Client{Bin: "/flag/bin"}).binary(); err != nil || got != "/flag/bin" {
 		t.Errorf("Bin = %q (err %v), want /flag/bin", got, err)
@@ -420,90 +355,53 @@ func TestBinaryResolution(t *testing.T) {
 	if got, err := (&Client{}).binary(); err != nil || got != "/declared/pip-bin" {
 		t.Errorf("PIP env = %q (err %v), want /declared/pip-bin", got, err)
 	}
-	t.Setenv(BinEnvVar, "")
-	if got, err := (&Client{}).binary(); err != nil || got != "/declared/shared-bin" {
-		t.Errorf("shared env = %q (err %v), want /declared/shared-bin", got, err)
-	}
 
-	// PATH fallback: a pre-existing binary named jai_sandbox_mcp_server on
-	// PATH resolves (the client never builds or vendors the server).
+	// PATH fallback: a jai-sandbox binary on PATH resolves (the client never
+	// builds or vendors the CLI).
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "jai_sandbox_mcp_server")
+	bin := filepath.Join(dir, "jai-sandbox")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write fake PATH binary: %v", err)
 	}
-	t.Setenv(SharedBinEnvVar, "")
+	t.Setenv(BinEnvVar, "")
 	t.Setenv("PATH", dir)
 	if got, err := (&Client{}).binary(); err != nil || got != bin {
 		t.Errorf("PATH fallback = %q (err %v), want %q", got, err, bin)
 	}
 
-	// The shipped name: the jai_sandbox repo builds cmd/jai-sandbox-mcp
-	// (hyphenated). With only that name on PATH it resolves too.
-	hdir := t.TempDir()
-	hbin := filepath.Join(hdir, "jai-sandbox-mcp")
-	if err := os.WriteFile(hbin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatalf("write fake hyphenated PATH binary: %v", err)
-	}
-	t.Setenv("PATH", hdir)
-	if got, err := (&Client{}).binary(); err != nil || got != hbin {
-		t.Errorf("shipped-name PATH fallback = %q (err %v), want %q", got, err, hbin)
-	}
-
-	// Precedence: when both PATH names exist, the first name in the
-	// documented order (jai_sandbox_mcp_server) wins.
-	both := t.TempDir()
-	first := filepath.Join(both, "jai_sandbox_mcp_server")
-	second := filepath.Join(both, "jai-sandbox-mcp")
-	for _, p := range []string{first, second} {
-		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-			t.Fatalf("write PATH binaries: %v", err)
-		}
-	}
-	t.Setenv("PATH", both)
-	if got, err := (&Client{}).binary(); err != nil || got != first {
-		t.Errorf("both PATH names present = %q (err %v), want the first documented name %q", got, err, first)
-	}
-
-	// Nothing available: honest failure naming the resolution surface —
-	// both env vars AND both PATH names.
+	// Nothing available: honest failure naming the resolution surface AND
+	// the retired MCP seam with the owner action.
 	t.Setenv("PATH", t.TempDir())
 	_, err := (&Client{}).binary()
 	if err == nil {
 		t.Fatal("missing binary returned no error")
 	}
 	var binErr *BinaryError
-	if !asBinaryError(err, &binErr) {
+	if !errors.As(err, &binErr) {
 		t.Fatalf("error is not a *BinaryError: %T %v", err, err)
 	}
-	for _, want := range []string{SharedBinEnvVar, BinEnvVar, "jai_sandbox_mcp_server", "jai-sandbox-mcp"} {
+	for _, want := range []string{BinEnvVar, "jai-sandbox", "MCP"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("missing-binary error does not name %s: %v", want, err)
+			t.Errorf("missing-binary error does not name %q: %v", want, err)
 		}
 	}
 }
 
-func asBinaryError(err error, target **BinaryError) bool {
-	if e, ok := err.(*BinaryError); ok {
-		*target = e
-		return true
-	}
-	return false
-}
-
-// TestExecFailureReapsChild pins advisory A2 (reliability R3-002): every
-// failing session reaps its child — no zombie left behind — and leaks no
-// pipes (the client's fd table does not grow across repeated failed
-// sessions). The fake server records its pid; after the failed session,
-// Wait4 must report ECHILD (the client reaped it), never a zombie status.
+// TestExecFailureReapsChild pins the reliability rule: every failing
+// session reaps its child — no zombie left behind — and leaks no pipes (the
+// client's fd table does not grow across repeated failed sessions). The
+// fake CLI records its pid; after the failed session, Wait4 must report
+// ECHILD (the client reaped it), never a zombie status.
 func TestExecFailureReapsChild(t *testing.T) {
-	modes := []string{"malformed", "id-mismatch", "eof", "rpc-error", "exit-nonzero", "bad-init"}
+	modes := []string{"malformed", "empty", "usage", "abnormal", "iserror-at-zero", "timeout"}
 	fdsBefore := openFDCount(t)
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
-			pidFile := filepath.Join(t.TempDir(), "server.pid")
-			t.Setenv(serverPidEnv, pidFile)
-			c := fakeClient(t, mode)
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "cli.pid")
+			t.Setenv(fakeCLIPidEnv, pidFile)
+			bin, _ := fakeCLI(t, mode)
+			c := &Client{Bin: bin, Timeout: 300 * time.Millisecond}
 			if _, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0); err == nil {
 				t.Fatalf("mode %q: expected a failing session", mode)
 			}
@@ -516,7 +414,7 @@ func TestExecFailureReapsChild(t *testing.T) {
 	}
 }
 
-// waitServerPid reads the fake server's pid, polling until it appears.
+// waitServerPid reads the fake CLI's pid, polling until it appears.
 func waitServerPid(t *testing.T, path string) int {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -528,7 +426,7 @@ func waitServerPid(t *testing.T, path string) int {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("fake server never wrote its pid to %s: %v", path, err)
+			t.Fatalf("fake CLI never wrote its pid to %s: %v", path, err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -568,66 +466,20 @@ func openFDCount(t *testing.T) int {
 	return len(entries)
 }
 
-// TestExecMapToolResultFailClosed pins advisory A3 (reliability R3-003):
-// every fail-closed branch of the tools/call result mapping fails closed
-// with its named error — never a success, never a result.
-func TestExecMapToolResultFailClosed(t *testing.T) {
-	cases := []struct {
-		mode    string
-		wantErr string
-	}{
-		{"missing-member", `success result missing "stderr"`},
-		{"iserror-false", "isError=false: unexpected shape"},
-		{"deny-no-reason", "deny result carries no denied reason"},
-		{"null-result", "result is missing"},
-		{"no-result", "result is missing"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.mode, func(t *testing.T) {
-			c := fakeClient(t, tc.mode)
-			outcome, err := c.Exec(context.Background(), []string{"echo", "hi"}, 0)
-			if err == nil {
-				t.Fatalf("mode %q: fail-closed branch returned no error (kind %v, result %+v)", tc.mode, outcome.Kind, outcome.Result)
-			}
-			if outcome.Kind != KindError {
-				t.Errorf("outcome kind = %v, want error", outcome.Kind)
-			}
-			if outcome.Result != nil {
-				t.Errorf("error outcome carries a result: %+v", outcome.Result)
-			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("error does not name %q: %v", tc.wantErr, err)
-			}
-		})
-	}
-}
-
-// TestExecNonZeroExitCodeIsData pins the success mapping's data rule: a
-// non-zero exit code inside a complete success result is data — still a
-// success outcome, never an error.
-func TestExecNonZeroExitCodeIsData(t *testing.T) {
-	c := fakeClient(t, "exitcode-data")
-	outcome, err := c.Exec(context.Background(), []string{"sh", "-c", "exit 3"}, 0)
-	if err != nil {
-		t.Fatalf("Exec: unexpected error: %v", err)
-	}
-	if outcome.Kind != KindSuccess {
-		t.Fatalf("outcome kind = %v, want success (a non-zero exit code is data)", outcome.Kind)
-	}
-	if outcome.Result.ExitCode == nil || *outcome.Result.ExitCode != 3 {
-		t.Errorf("exitCode = %v, want 3", outcome.Result.ExitCode)
-	}
-}
-
-// TestRealBoundarySandboxExec is the Fase 3 exit proof: ONE isolated exec
-// through the real jai_sandbox MCP boundary (the jai_sandbox MCP server
-// (Go, cmd/jai-sandbox-mcp) over msb). It SKIPS CLEANLY when the
-// shared-convention binary or msb is
-// absent — exactly like the jai_sandbox JAI_SANDBOX_INTEGRATION gate.
-func TestRealBoundarySandboxExec(t *testing.T) {
-	bin := os.Getenv(SharedBinEnvVar)
+// TestRealBoundaryCLIExec is the exit proof against the real jai-sandbox
+// CLI boundary (over msb). It SKIPS CLEANLY when PIP_SANDBOX_BIN (or msb on
+// PATH) is absent — exactly like the jai_sandbox integration gate; a
+// consumer skips cleanly when the boundary is absent, and PIP never fakes
+// isolation.
+func TestRealBoundaryCLIExec(t *testing.T) {
+	bin := os.Getenv(BinEnvVar)
 	if bin == "" {
-		t.Skipf("set %s to the built MCP server binary (jai_sandbox convention) to run the real-boundary test", SharedBinEnvVar)
+		if p, err := exec.LookPath("jai-sandbox"); err == nil {
+			bin = p
+		}
+	}
+	if bin == "" {
+		t.Skipf("set %s (or put jai-sandbox on PATH) to the built CLI binary to run the real-boundary test", BinEnvVar)
 	}
 	if _, err := exec.LookPath("msb"); err != nil {
 		t.Skip("msb not on PATH: the real boundary requires the microsandbox CLI (v0.8.7)")

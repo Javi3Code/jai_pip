@@ -1,17 +1,16 @@
 package serve
 
 // Tests for the serve wiring of the environment declarations the CLI
-// already honors: isolated execution (on by DEFAULT — the jai_sandbox MCP
+// already honors: isolated execution (on by DEFAULT — the jai_sandbox CLI
 // boundary as the gated wiring's inner executor, with the explicit opt-out
 // PIP_EXEC_SANDBOX=0/off) and the session event stream (PIP_EVENT_LOG /
-// PIP_EVENTS). Hermetic: the fake MCP server is this test binary
-// re-executed in server mode (the pattern of internal/agent/sandbox_test.go
-// — TestMain intercepts the mode env var), and the faust side uses the
-// shared fake jai_faust harness (internal/faust/fausttest) — no real
+// PIP_EVENTS). Hermetic: the fake jai-sandbox CLI is a shell script written
+// into a temp dir that emits the documented CLI contract (one JSON result
+// on stdout; exit 0 answered / 1 denied / 2 usage), and the faust side uses
+// the shared fake jai_faust harness (internal/faust/fausttest) — no real
 // binary, network or machine state is touched.
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -24,84 +23,46 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
 )
 
-// fakeSandboxServerEnv selects the fake-server mode when this test binary is
-// re-executed as the fake MCP server (TestMain).
-const fakeSandboxServerEnv = "SERVE_TEST_SANDBOX_SERVER"
+// fakeCLIModeEnv selects the fake CLI's behavior mode.
+const fakeCLIModeEnv = "SERVE_TEST_SANDBOX_CLI_MODE"
 
-// fakeSandboxCaptureEnv names the file the fake server writes the raw
-// tools/call params to, so tests can assert the exact wire envelope.
-const fakeSandboxCaptureEnv = "SERVE_TEST_SANDBOX_CAPTURE"
+// fakeCLICaptureEnv names the file the fake CLI writes its raw argv to, so
+// tests can assert the exact invocation (exec -- sh -c <cmdline>, no
+// --allow — deny-by-default egress).
+const fakeCLICaptureEnv = "SERVE_TEST_SANDBOX_CLI_CAPTURE"
 
-func TestMain(m *testing.M) {
-	if mode := os.Getenv(fakeSandboxServerEnv); mode != "" {
-		os.Exit(fakeSandboxServer(mode))
-	}
-	os.Exit(m.Run())
-}
-
-// fakeSandboxServer is the fake MCP server: newline-delimited JSON-RPC 2.0
-// on stdio, flush-after-every-response, like the real server. The mode
-// selects the tools/call behavior.
-func fakeSandboxServer(mode string) int {
-	respond := func(line string) { fmt.Fprintln(os.Stdout, line) }
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var msg struct {
-			Method string          `json:"method"`
-			ID     json.RawMessage `json:"id"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal([]byte(line), &msg); err != nil {
-			respond(`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`)
-			continue
-		}
-		id := string(msg.ID)
-		switch msg.Method {
-		case "initialize":
-			respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"jai_sandbox","version":"0.1.0"}}}`)
-		case "notifications/initialized":
-			// A notification owes no response.
-		case "tools/call":
-			if path := os.Getenv(fakeSandboxCaptureEnv); path != "" {
-				if err := os.WriteFile(path, msg.Params, 0o644); err != nil {
-					fmt.Fprintf(os.Stderr, "fake server: capture: %v\n", err)
-				}
-			}
-			switch mode {
-			case "success":
-				respond(`{"jsonrpc":"2.0","id":` + id + `,"result":{"exitCode":0,"signal":null,"stdout":"","stderr":""}}`)
-			default:
-				fmt.Fprintf(os.Stderr, "fake server: unknown mode %q\n", mode)
-				os.Exit(2)
-			}
-		default:
-			respond(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"method":"%s","message":"method not found"}}`, id, msg.Method))
-		}
-	}
-	return 0
-}
-
-// declareSandboxServer points the sandbox client at this test binary
-// re-executed as the fake MCP server in the given mode. The gated wiring's
-// zero-value sandboxmcp.Client resolves its binary from env
-// (PIP_SANDBOX_MCP_BIN), so the wiring travels through the same env
-// surface production uses. It returns the capture file path the fake server
-// writes the raw tools/call params to.
-func declareSandboxServer(t *testing.T, mode string) string {
+// fakeSandboxCLI writes the fake jai-sandbox CLI script into a fresh temp
+// dir and wires the mode/capture env vars. It returns the script path and
+// the capture path.
+func fakeSandboxCLI(t *testing.T, mode string) (bin, capture string) {
 	t.Helper()
-	t.Setenv(fakeSandboxServerEnv, mode)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("resolve test binary: %v", err)
+	dir := t.TempDir()
+	bin = filepath.Join(dir, "jai-sandbox")
+	script := `#!/bin/sh
+if [ -n "$` + fakeCLICaptureEnv + `" ]; then printf '%s\n' "$@" > "$` + fakeCLICaptureEnv + `"; fi
+case "$` + fakeCLIModeEnv + `" in
+success) printf '%s\n' '{"exitCode":0,"signal":null,"stdout":"","stderr":""}'; exit 0 ;;
+*) printf '%s\n' 'fake cli: unknown mode' >&2; exit 2 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake CLI script: %v", err)
 	}
-	t.Setenv("PIP_SANDBOX_MCP_BIN", exe)
-	capture := filepath.Join(t.TempDir(), "params.json")
-	t.Setenv(fakeSandboxCaptureEnv, capture)
+	capture = filepath.Join(dir, "args.txt")
+	t.Setenv(fakeCLIModeEnv, mode)
+	t.Setenv(fakeCLICaptureEnv, capture)
+	return bin, capture
+}
+
+// declareSandboxCLI points the sandbox client at the fake jai-sandbox CLI.
+// The gated wiring's zero-value sandboxmcp.Client resolves its binary from
+// env (PIP_SANDBOX_BIN), so the wiring travels through the same env surface
+// production uses. It returns the capture file path the fake CLI writes its
+// raw argv to.
+func declareSandboxCLI(t *testing.T, mode string) string {
+	t.Helper()
+	bin, capture := fakeSandboxCLI(t, mode)
+	t.Setenv("PIP_SANDBOX_BIN", bin)
 	return capture
 }
 
@@ -134,16 +95,17 @@ func markerCommand(t *testing.T) (string, string) {
 
 // TestServeHonorsSandboxExecDeclaration pins the serve wiring of the
 // isolated-execution default: with PIP_EXEC_SANDBOX unset (the sandbox is
-// on by default) the gated wiring's inner executor is the jai_sandbox MCP
-// boundary — the declared command crosses the sandbox wire (sandbox_exec,
-// sh -c <cmdline>, allow [] deny-by-default), the fake server's success is
-// the step's outcome, and the command never runs through the local shell
-// (the marker file stays absent).
+// on by default) the gated wiring's inner executor is the jai_sandbox CLI
+// boundary — the declared command crosses the boundary as one isolated
+// exec (`exec [--timeout-ms N] -- sh -c <cmdline>`, NEVER --allow:
+// deny-by-default egress), the fake CLI's success is the step's outcome, and
+// the command never runs through the local shell (the marker file stays
+// absent).
 func TestServeHonorsSandboxExecDeclaration(t *testing.T) {
 	showDoc, marker := markerCommand(t)
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, showDoc, 0), 0)
-	capture := declareSandboxServer(t, "success")
+	capture := declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "") // unset: the sandbox is the default
 
 	h := newFaustHandler(t, f)
@@ -160,48 +122,36 @@ func TestServeHonorsSandboxExecDeclaration(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the declared command ran through the local shell despite the sandbox default (marker file exists)")
 	}
-	// The sandbox wire carried the command: sandbox_exec, sh -c <cmdline>,
-	// allow [] (deny-by-default).
+	// The invocation carried the command: exec --timeout-ms 30000 --
+	// sh -c <cmdline> (the fixture declares timeout_s: 30), and no
+	// egress-policy surface (deny-by-default: no --allow, no policy flag).
 	raw, err := os.ReadFile(capture)
 	if err != nil {
-		t.Fatalf("the sandbox boundary was never reached (no captured tools/call params): %v", err)
+		t.Fatalf("the sandbox boundary was never reached (no captured argv): %v", err)
 	}
-	var params struct {
-		Name      string `json:"name"`
-		Arguments struct {
-			Command []string `json:"command"`
-			Allow   []string `json:"allow"`
-		} `json:"arguments"`
+	args := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	want := []string{"exec", "--timeout-ms", "30000", "--", "sh", "-c", "touch '" + marker + "'"}
+	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("argv = %v, want %v", args, want)
 	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		t.Fatalf("captured params are not JSON: %v", err)
-	}
-	if params.Name != "sandbox_exec" {
-		t.Errorf("params.name = %q, want sandbox_exec", params.Name)
-	}
-	want := []string{"sh", "-c", "touch '" + marker + "'"}
-	if len(params.Arguments.Command) != 3 ||
-		params.Arguments.Command[0] != want[0] ||
-		params.Arguments.Command[1] != want[1] ||
-		params.Arguments.Command[2] != want[2] {
-		t.Errorf("arguments.command = %v, want %v", params.Arguments.Command, want)
-	}
-	if params.Arguments.Allow == nil || len(params.Arguments.Allow) != 0 {
-		t.Errorf("arguments.allow = %v, want an explicit empty list (deny-by-default)", params.Arguments.Allow)
+	for _, a := range args {
+		if a == "--allow" || strings.HasPrefix(a, "--allow=") || a == "--policy" || strings.HasPrefix(a, "--policy=") {
+			t.Errorf("argv carries an egress-policy surface (bypass): %v", args)
+		}
 	}
 }
 
 // TestServeGuardDenyPrecedesSandbox pins the PDP ordering in the serve
 // wiring: the faust guard verdict still precedes execution — a deny blocks
-// the command before the sandbox boundary is reached (no captured wire
-// params, no local execution), and the loop failure is served honestly
-// (502, exitCode 2, the guard error).
+// the command before the sandbox boundary is reached (no captured argv, no
+// local execution), and the loop failure is served honestly (502, exitCode
+// 2, the guard error).
 func TestServeGuardDenyPrecedesSandbox(t *testing.T) {
 	showDoc, marker := markerCommand(t)
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, showDoc, 0), 0)
 	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
-	capture := declareSandboxServer(t, "success")
+	capture := declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "") // unset: the sandbox is the default
 
 	h := newFaustHandler(t, f)
@@ -227,13 +177,13 @@ func TestServeGuardDenyPrecedesSandbox(t *testing.T) {
 // TestServeSandboxOptOutRunsLocalShell pins the explicit opt-out at the
 // serve seam: with PIP_EXEC_SANDBOX=0 the gated wiring falls back to the
 // local shell executor — the declared command runs locally (the marker file
-// exists) and the sandbox boundary is never reached (no captured wire
-// params). The opt-out is explicit: it is the only way off the sandbox.
+// exists) and the sandbox boundary is never reached (no captured argv). The
+// opt-out is explicit: it is the only way off the sandbox.
 func TestServeSandboxOptOutRunsLocalShell(t *testing.T) {
 	showDoc, marker := markerCommand(t)
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, showDoc, 0), 0)
-	capture := declareSandboxServer(t, "success")
+	capture := declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "0")
 
 	h := newFaustHandler(t, f)
@@ -262,7 +212,7 @@ func TestServeInvalidSandboxExecConfigFailsHonest(t *testing.T) {
 	showDoc, marker := markerCommand(t)
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, showDoc, 0), 0)
-	declareSandboxServer(t, "success")
+	declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "maybe")
 
 	h := newFaustHandler(t, f)

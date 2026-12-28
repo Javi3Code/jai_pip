@@ -1,43 +1,55 @@
-// Package sandboxmcp is PIP's client for the jai_sandbox MCP boundary: one
-// isolated exec over the jai_sandbox MCP server's (Go, cmd/jai-sandbox-mcp)
-// stdio surface, in Go stdlib only.
+// Package sandboxmcp is PIP's client for the jai_sandbox boundary: one
+// isolated exec per command through the jai-sandbox CLI, in Go stdlib only.
 //
-// PIP consumes jai_sandbox strictly as a separate binary over the shared
-// JAI_SANDBOX_MCP_BIN convention (jai_sandbox README, "MCP boundary —
-// client convention (consumers)"): this client spawns the server binary,
-// performs the `initialize` handshake (protocolVersion 2025-06-18) over
-// newline-delimited JSON-RPC 2.0 on stdio, and drives one `tools/call
-// sandbox_exec`. PIP never builds or vendors the server; the runtime
-// dependency is the microsandbox `msb` CLI on PATH, which the server
-// itself requires.
+// The package keeps its historical name (the seam's original home), but the
+// jai_sandbox MCP stdio surface was RETIRED by user decision — consumers
+// integrate by invoking the Go CLI binary `jai-sandbox` (cmd/jai-sandbox)
+// with flags and reading the JSON result from stdout (jai_sandbox README,
+// "CLI integration contract (consumers)"). This client spawns the CLI once
+// per exec — `jai-sandbox exec [--timeout-ms N] -- <argv...>` — and maps its
+// documented contract fail closed. PIP never builds or vendors the CLI; the
+// runtime dependency is the microsandbox `msb` CLI on PATH (or
+// JAI_SANDBOX_MSB_BIN), which the CLI itself requires.
+//
+// The CLI contract (jai_sandbox README): stdout carries ONLY one JSON
+// result document; all diagnostics go to stderr; exit codes 0/1/2 —
+//
+//   - exit 0: the boundary answered — the success document
+//     {exitCode, signal, stdout, stderr}; a non-zero GUEST exit code is
+//     DATA inside the well-formed result (the CLI still exits 0);
+//   - exit 1: denied/error — {"isError": true, "denied": "<reason>"}: a
+//     verdict, not a transport error (like the faust guard deny);
+//   - exit 2: usage/invalid input — {"isError": true, "denied":
+//     "usage: <msg>"} on stdout (the message also on stderr): the client
+//     built a bad invocation, never a success.
 //
 // Binary resolution mirrors pip's flag→env→PATH convention: the explicit
-// Bin (a flag, when wired) wins, then env PIP_SANDBOX_MCP_BIN, then the
-// shared convention env JAI_SANDBOX_MCP_BIN, then PATH — first the legacy
-// name jai_sandbox_mcp_server, then the shipped name jai-sandbox-mcp (the
-// binary the jai_sandbox repo builds from cmd/jai-sandbox-mcp). A missing
-// binary is an honest *BinaryError naming the resolution surface — never a
-// silent fallback, never a fake success.
+// Bin (a flag, when wired) wins, then env PIP_SANDBOX_BIN, then PATH
+// jai-sandbox (the binary the jai_sandbox repo builds from
+// cmd/jai-sandbox). The retired MCP resolution surfaces (JAI_SANDBOX_MCP_BIN,
+// jai_sandbox_mcp_server, jai-sandbox-mcp) are deliberately NOT resolved —
+// they name a dead surface. A missing binary is an honest *BinaryError
+// naming the resolution surface, the retired MCP seam and what the owner
+// must do — never a silent fallback, never a fake success.
 //
-// Fail-closed mapping (the convention's client rule: only a complete,
-// well-formed response line may be trusted):
+// Fail-closed mapping (the contract's consumer rule: only exit 0 with a
+// complete, well-formed JSON document on stdout may be trusted):
 //
-//   - success result {exitCode, signal, stdout, stderr} → Outcome success
-//     (a non-zero exit code is data, still a success outcome);
-//   - deny result {isError:true, denied} → Outcome denied — a verdict,
-//     not an error (like the faust guard deny);
-//   - JSON-RPC error, session timeout, transport loss, unexpected EOF,
-//     malformed stdout, a foreign initialize handshake, an abnormal server
-//     exit, or a missing binary → Outcome error, NEVER success.
+//   - exit 0 + complete success result {exitCode, signal, stdout, stderr}
+//     → Outcome success (a non-zero guest exit code is data);
+//   - exit 1 + {"isError": true, "denied"} → Outcome denied — a verdict,
+//     not an error;
+//   - exit 2 (usage), a non-zero CLI exit, malformed/empty stdout, a
+//     deny-shaped document at exit 0, session timeout, spawn failure, or a
+//     missing binary → Outcome error, NEVER success.
 //
-// The egress policy is derived SERVER-SIDE from the allow list only. This
-// client always sends allow=[] (deny-by-default) and never sends any
-// client-supplied policy: a policy object is a bypass the server rejects
-// with JSON-RPC error -32602, and PIP never offers one.
+// The egress policy is derived SERVER-SIDE from the --allow flags only. This
+// client NEVER passes --allow (or any policy surface): an empty allow list
+// means no egress at all — deny-by-default — and there is no flag that can
+// supply a policy object (an unknown flag is a usage error, never executed).
 package sandboxmcp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -45,53 +57,51 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
-// ProtocolVersion is the MCP protocol version the boundary speaks (the
-// shared convention, jai_sandbox README).
-const ProtocolVersion = "2025-06-18"
+// BinEnvVar is pip's override for the jai-sandbox CLI binary path (flag →
+// env → PATH). The retired MCP convention env (JAI_SANDBOX_MCP_BIN) is
+// deliberately not honored: it names the retired server binary.
+const BinEnvVar = "PIP_SANDBOX_BIN"
 
-// The binary resolution surface: the shared convention env var and pip's
-// override env var, then PATH.
-const (
-	// SharedBinEnvVar is the shared convention: the absolute path to the
-	// built MCP server binary (jai_sandbox README).
-	SharedBinEnvVar = "JAI_SANDBOX_MCP_BIN"
-	// BinEnvVar is pip's override of the shared convention.
-	BinEnvVar = "PIP_SANDBOX_MCP_BIN"
-	// pathBinaryName and pathBinaryNameAlt are the PATH fallback names,
-	// tried in this order. pathBinaryNameAlt is the shipped name: the
-	// jai_sandbox repo builds cmd/jai-sandbox-mcp (hyphenated); the
-	// underscore name is the legacy fallback. PATH is a convenience
-	// fallback only — the client never builds or vendors the server.
-	pathBinaryName    = "jai_sandbox_mcp_server"
-	pathBinaryNameAlt = "jai-sandbox-mcp"
-)
+// pathBinaryName is the PATH fallback name: the binary the jai_sandbox repo
+// builds from cmd/jai-sandbox. PATH is a convenience fallback only — the
+// client never builds or vendors the CLI.
+const pathBinaryName = "jai-sandbox"
 
 // DefaultTimeout is the session timeout when Client.Timeout is unset: a
 // cold sandbox image pull can be slow (the jai_sandbox reference client
-// allows 5 minutes).
+// allows 5 minutes). It bounds the whole CLI invocation, including the
+// guest timeout the CLI enforces itself.
 const DefaultTimeout = 5 * time.Minute
 
-// maxLineSize bounds one JSON-RPC line on stdout; a larger line is a
-// transport anomaly and fails closed.
-const maxLineSize = 16 * 1024 * 1024
+// maxStdoutBytes bounds the CLI's stdout result document; a larger document
+// is a transport anomaly and fails closed (the guest output bound the
+// executor applies sits lower). maxStderrBytes bounds the captured stderr
+// diagnostics the same way.
+const (
+	maxStdoutBytes = 4 << 20
+	maxStderrBytes = 256 << 10
+)
 
-// Kind is the fail-closed outcome kind of one sandbox_exec.
+// Kind is the fail-closed outcome kind of one CLI exec.
 type Kind int
 
 const (
-	// KindSuccess is a complete, well-formed success result. A non-zero
-	// exit code inside it is data, not a failure of the boundary.
+	// KindSuccess is a complete, well-formed success document at exit 0. A
+	// non-zero guest exit code inside it is data, not a failure of the
+	// boundary.
 	KindSuccess Kind = iota
-	// KindDenied is the server's fail-closed deny verdict
-	// {isError:true, denied} — a verdict, not an error.
+	// KindDenied is the boundary's fail-closed deny verdict (exit 1,
+	// {"isError":true,"denied"}) — a verdict, not an error.
 	KindDenied
-	// KindError is every other failure: a JSON-RPC error, a session
-	// timeout, transport loss, unexpected EOF, malformed stdout, a foreign
-	// handshake, an abnormal server exit, or a missing binary. Never a
+	// KindError is every other failure: a usage error (exit 2), a non-zero
+	// CLI exit, malformed or empty stdout, a deny-shaped document at exit 0,
+	// a session timeout, a spawn failure, or a missing binary. Never a
 	// success.
 	KindError
 )
@@ -108,9 +118,9 @@ func (k Kind) String() string {
 	return fmt.Sprintf("kind(%d)", int(k))
 }
 
-// Result is the sandbox_exec success payload: {exitCode, signal, stdout,
-// stderr}. exitCode/signal are null when the process was signal-killed or
-// the exit status is unknown.
+// Result is the exec success payload: {exitCode, signal, stdout, stderr}.
+// exitCode/signal are null when the process was signal-killed or the exit
+// status is unknown.
 type Result struct {
 	ExitCode *int   `json:"exitCode"`
 	Signal   *int   `json:"signal"`
@@ -118,9 +128,8 @@ type Result struct {
 	Stderr   string `json:"stderr"`
 }
 
-// Outcome is the fail-closed result of one sandbox_exec: exactly one of
-// Result (KindSuccess), Denied (KindDenied) or Err (KindError) is
-// populated.
+// Outcome is the fail-closed result of one exec: exactly one of Result
+// (KindSuccess), Denied (KindDenied) or Err (KindError) is populated.
 type Outcome struct {
 	Kind   Kind
 	Result *Result
@@ -128,8 +137,8 @@ type Outcome struct {
 	Err    error
 }
 
-// BinaryError is a local condition: the jai_sandbox MCP server binary
-// could not be found or run. It never masquerades as a server verdict.
+// BinaryError is a local condition: the jai-sandbox CLI binary could not be
+// found or run. It never masquerades as a boundary verdict.
 type BinaryError struct {
 	Path string
 	Err  error
@@ -137,39 +146,26 @@ type BinaryError struct {
 
 func (e *BinaryError) Error() string {
 	if e.Err != nil {
-		return fmt.Sprintf("sandboxmcp: cannot run jai_sandbox MCP server binary %q: %v", e.Path, e.Err)
+		return fmt.Sprintf("sandboxmcp: cannot run jai-sandbox CLI binary %q: %v", e.Path, e.Err)
 	}
-	return fmt.Sprintf("sandboxmcp: jai_sandbox MCP server binary not found: set %s (the shared convention) or %s, or put %q or %q on PATH", SharedBinEnvVar, BinEnvVar, pathBinaryName, pathBinaryNameAlt)
+	return fmt.Sprintf("sandboxmcp: jai-sandbox CLI binary not found: the jai_sandbox MCP stdio surface was retired (consumers integrate by invoking the jai-sandbox CLI); set %s to the built jai-sandbox binary (build it in the jai_sandbox repo: npm run build:go) or put %q on PATH", BinEnvVar, pathBinaryName)
 }
 
 func (e *BinaryError) Unwrap() error { return e.Err }
 
-// RPCError is a JSON-RPC error object from the server (e.g. -32602 for a
-// client-supplied policy — the server rejects the bypass, never executes
-// it).
-type RPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-func (e *RPCError) Error() string {
-	return fmt.Sprintf("JSON-RPC error %d: %s", e.Code, e.Message)
-}
-
-// Client invokes the jai_sandbox MCP server over its stdio surface. Bin is
-// the server binary path (a flag, when wired); when empty it is resolved
-// from env PIP_SANDBOX_MCP_BIN, then the shared convention env
-// JAI_SANDBOX_MCP_BIN, then PATH (jai_sandbox_mcp_server, then the shipped
-// name jai-sandbox-mcp) at call time. Timeout bounds one session
-// (initialize + tools/call); zero or negative selects DefaultTimeout.
+// Client invokes the jai-sandbox CLI: one spawn per exec. Bin is the CLI
+// binary path (a flag, when wired); when empty it is resolved from env
+// PIP_SANDBOX_BIN, then PATH (jai-sandbox) at call time. Timeout bounds one
+// invocation; zero or negative selects DefaultTimeout.
 type Client struct {
 	Bin     string
 	Timeout time.Duration
 }
 
-// binary resolves the server binary: Bin → PIP_SANDBOX_MCP_BIN →
-// JAI_SANDBOX_MCP_BIN → PATH jai_sandbox_mcp_server → PATH jai-sandbox-mcp.
-// A missing binary is an honest *BinaryError naming the resolution surface.
+// binary resolves the CLI binary: Bin → PIP_SANDBOX_BIN → PATH jai-sandbox.
+// The retired MCP resolution surfaces are deliberately not consulted. A
+// missing binary is an honest *BinaryError naming the resolution surface,
+// the retired MCP seam and the owner action.
 func (c *Client) binary() (string, error) {
 	if c.Bin != "" {
 		return c.Bin, nil
@@ -177,79 +173,63 @@ func (c *Client) binary() (string, error) {
 	if v := os.Getenv(BinEnvVar); v != "" {
 		return v, nil
 	}
-	if v := os.Getenv(SharedBinEnvVar); v != "" {
-		return v, nil
-	}
-	for _, name := range []string{pathBinaryName, pathBinaryNameAlt} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := exec.LookPath(pathBinaryName); err == nil {
+		return path, nil
 	}
 	return "", &BinaryError{}
 }
 
-// execArguments is the sandbox_exec argument object, nested under
-// `arguments` in the standard MCP tools/call envelope. Allow is always the
-// empty list (deny-by-default): the egress policy is derived server-side
-// from allow only, and a client-supplied policy is a bypass the server
-// rejects.
-type execArguments struct {
-	Command   []string `json:"command"`
-	Allow     []string `json:"allow"`
-	TimeoutMs *int     `json:"timeoutMs,omitempty"`
+// capBuffer is a stdout/stderr capture that fails closed past its bound: the
+// writer's error propagates through cmd.Run, failing the session — a hostile
+// or runaway result document never buffers without limit.
+type capBuffer struct {
+	buf   bytes.Buffer
+	limit int
+	name  string
 }
 
-// toolsCallParams is the standard MCP envelope: the tool name flat on
-// params, the tool arguments nested under `arguments`.
-type toolsCallParams struct {
-	Name      string        `json:"name"`
-	Arguments execArguments `json:"arguments"`
+// boundError names the capture-bound breach: a transport anomaly, never a
+// binary condition.
+type boundError struct{ name string }
+
+func (e *boundError) Error() string {
+	return fmt.Sprintf("sandboxmcp: CLI %s exceeded the bound: fail closed", e.name)
 }
 
-// rpcRequest is one newline-delimited JSON-RPC 2.0 message. ID is omitted
-// for notifications (which owe no response).
-type rpcRequest struct {
-	JSONRPC string `json:"jsonrpc"`
-	ID      int    `json:"id,omitempty"`
-	Method  string `json:"method"`
-	Params  any    `json:"params,omitempty"`
+func (b *capBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.limit {
+		return 0, &boundError{name: b.name}
+	}
+	return b.buf.Write(p)
 }
 
-// rpcResponse is one response line from the server.
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  json.RawMessage `json:"result"`
-	Error   *RPCError       `json:"error"`
+// execArguments builds the CLI invocation: exec [--timeout-ms N] --
+// <command...>. The guest argv is opaque after the `--` terminator and is
+// carried as an argv array (never a shell string). No --allow and no policy
+// surface is ever passed: the egress policy is derived server-side from the
+// allow flags only, and an empty allow list means no egress at all
+// (deny-by-default).
+func execArguments(command []string, timeoutMs int) []string {
+	args := []string{"exec"}
+	if timeoutMs > 0 {
+		args = append(args, "--timeout-ms", strconv.Itoa(timeoutMs))
+	}
+	args = append(args, "--")
+	return append(args, command...)
 }
 
-// initializeParams is the MCP initialize handshake payload.
-type initializeParams struct {
-	ProtocolVersion string         `json:"protocolVersion"`
-	Capabilities    map[string]any `json:"capabilities"`
-	ClientInfo      clientInfo     `json:"clientInfo"`
-}
-
-type clientInfo struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
-// Exec runs ONE isolated exec through the boundary: it spawns the server,
-// performs the initialize handshake, and drives one `tools/call
-// sandbox_exec` with the standard nested envelope — allow always []
-// (deny-by-default), no client-supplied policy ever sent. timeoutMs is the
-// optional guest timeout in milliseconds; zero or negative omits it (the
-// server default applies).
+// Exec runs ONE isolated exec through the jai-sandbox CLI: it spawns
+// `jai-sandbox exec [--timeout-ms N] -- <command...>` once, captures the
+// single JSON result document from stdout, and maps the documented
+// contract fail closed. timeoutMs is the optional guest timeout in
+// milliseconds; zero or negative omits it (the CLI default applies).
 //
-// The mapping is fail closed: only a complete, well-formed success result
-// is a success outcome; the server's deny result is a denied verdict;
-// everything else (JSON-RPC error, timeout, transport loss, unexpected
-// EOF, malformed stdout, foreign handshake, abnormal server exit, missing
-// binary) is an error outcome — never a success.
-//
-// Every failure path reaps the child process and closes the pipes: a
-// failed session never leaves a zombie or a leaked stdout/stderr pipe.
+// The mapping is fail closed: only exit 0 with a complete, well-formed
+// success document is a success outcome (a non-zero guest exit code is
+// data); exit 1 with {"isError":true,"denied"} is a denied verdict;
+// everything else (usage error exit 2, a non-zero CLI exit, malformed or
+// empty stdout, a deny-shaped document at exit 0, timeout, spawn failure,
+// missing binary) is an error outcome — never a success.
 func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Outcome, error) {
 	fail := func(err error) (Outcome, error) {
 		return Outcome{Kind: KindError, Err: err}, err
@@ -259,7 +239,7 @@ func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Out
 		return fail(err)
 	}
 	if len(command) == 0 {
-		return fail(errors.New("sandboxmcp: sandbox_exec requires a non-empty command"))
+		return fail(errors.New("sandboxmcp: exec requires a non-empty command"))
 	}
 	timeout := c.Timeout
 	if timeout <= 0 {
@@ -268,241 +248,188 @@ func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Out
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, bin)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return fail(&BinaryError{Path: bin, Err: err})
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fail(&BinaryError{Path: bin, Err: err})
-	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	cmd := exec.Command(bin, execArguments(command, timeoutMs)...)
+	// The CLI runs in its OWN process group so a timed-out session can
+	// kill the CLI's whole tree — the CLI's own children (the msb guest
+	// invocation) with it: no orphan holds the result pipes open (which
+	// would block Wait past the deadline) and no sandboxed process keeps
+	// running after its session died.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var stdout, stderr capBuffer
+	stdout.limit, stdout.name = maxStdoutBytes, "stdout"
+	stderr.limit, stderr.name = maxStderrBytes, "stderr"
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return fail(&BinaryError{Path: bin, Err: err})
 	}
-	// reap closes the pipes and reaps the child process. EVERY failure
-	// path after Start must reap: returning without cmd.Wait() leaves the
-	// killed child a zombie and leaks its stdout/stderr copy goroutines
-	// (review advisory A2). The success path reaps exactly once, at step 3.
-	reap := func() {
-		stdin.Close()
-		_ = cmd.Wait()
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }() // Wait captures, waits and reaps: no zombie, no leaked pipes.
+	var runErr error
+	select {
+	case runErr = <-waitCh:
+	case <-ctx.Done():
+		// Deadline (or caller cancellation): kill the CLI's whole process
+		// group, then collect the reaped exit.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		runErr = <-waitCh
 	}
 
-	args := execArguments{Command: command, Allow: []string{}}
-	if timeoutMs > 0 {
-		args.TimeoutMs = &timeoutMs
-	}
-	requests := []rpcRequest{
-		{
-			JSONRPC: "2.0",
-			ID:      1,
-			Method:  "initialize",
-			Params: initializeParams{
-				ProtocolVersion: ProtocolVersion,
-				Capabilities:    map[string]any{},
-				ClientInfo:      clientInfo{Name: "pip", Version: "0.0.0"},
-			},
-		},
-		// The MCP initialized notification: it owes no response.
-		{JSONRPC: "2.0", Method: "notifications/initialized"},
-		{
-			JSONRPC: "2.0",
-			ID:      2,
-			Method:  "tools/call",
-			Params:  toolsCallParams{Name: "sandbox_exec", Arguments: args},
-		},
-	}
-	// Session shape (the jai_sandbox reference client): write the request
-	// lines in order, close stdin (EOF), collect the responses — the
-	// server flushes after every response.
-	for _, req := range requests {
-		line, err := json.Marshal(req)
-		if err != nil {
-			reap()
-			return fail(fmt.Errorf("sandboxmcp: encoding request %s: %w", req.Method, err))
-		}
-		if _, err := stdin.Write(append(line, '\n')); err != nil {
-			reap()
-			return fail(&transportError{Bin: bin, Err: fmt.Errorf("writing request %s: %w", req.Method, err), Stderr: stderrBuf.String()})
-		}
-	}
-	stdin.Close()
-
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 0, 64*1024), maxLineSize)
-
-	// 1. The initialize handshake: the response must be well-formed,
-	// carry our id, and negotiate the convention's protocol version.
-	initLine, err := nextLine(sc)
-	if err != nil {
-		reap()
-		return fail(&transportError{Bin: bin, Err: err, Stderr: stderrBuf.String()})
-	}
-	initResp, err := parseResponse(initLine)
-	if err != nil {
-		reap()
-		return fail(err)
-	}
-	if initResp.Error != nil {
-		reap()
-		return fail(fmt.Errorf("sandboxmcp: initialize failed: %w", initResp.Error))
-	}
-	if !idMatches(initResp.ID, 1) {
-		reap()
-		return fail(fmt.Errorf("sandboxmcp: initialize response id = %s, want 1: fail closed", initResp.ID))
-	}
-	var initResult struct {
-		ProtocolVersion string `json:"protocolVersion"`
-	}
-	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
-		reap()
-		return fail(fmt.Errorf("sandboxmcp: initialize result is malformed: %w", err))
-	}
-	if initResult.ProtocolVersion != ProtocolVersion {
-		reap()
-		return fail(fmt.Errorf("sandboxmcp: initialize negotiated protocolVersion %q, want %q: fail closed", initResult.ProtocolVersion, ProtocolVersion))
-	}
-
-	// 2. The tools/call response: well-formed, our id, mapped fail closed.
-	callLine, err := nextLine(sc)
-	if err != nil {
-		reap()
-		return fail(&transportError{Bin: bin, Err: err, Stderr: stderrBuf.String()})
-	}
-	callResp, err := parseResponse(callLine)
-	if err != nil {
-		reap()
-		return fail(err)
-	}
-	if callResp.Error != nil {
-		reap()
-		return fail(fmt.Errorf("sandboxmcp: sandbox_exec: %w", callResp.Error))
-	}
-	if !idMatches(callResp.ID, 2) {
-		reap()
-		return fail(fmt.Errorf("sandboxmcp: tools/call response id = %s, want 2: fail closed", callResp.ID))
-	}
-	outcome, err := mapToolResult(callResp.Result)
-	if err != nil {
-		reap()
-		return fail(err)
-	}
-
-	// 3. The session must end cleanly: a timeout, a killed server, or a
-	// non-zero exit is a transport-level failure — never a success.
-	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
-		return fail(fmt.Errorf("sandboxmcp: session timed out after %s: %w", timeout, ctx.Err()))
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fail(fmt.Errorf("sandboxmcp: session timed out after %s: %w", timeout, ctx.Err()))
+		}
+		return fail(fmt.Errorf("sandboxmcp: session canceled: %w", ctx.Err()))
 	}
-	if waitErr != nil {
-		return fail(&transportError{Bin: bin, Err: fmt.Errorf("MCP server exited abnormally: %w", waitErr), Stderr: stderrBuf.String()})
+	exitCode := 0
+	var exitErr *exec.ExitError
+	switch {
+	case runErr == nil:
+		// Exit 0: the boundary answered — stdout must carry the complete
+		// success document.
+		outcome, err := mapSuccessDoc(stdout.buf.Bytes(), stderr.buf.String())
+		if err != nil {
+			return fail(err)
+		}
+		return outcome, nil
+	case errors.As(runErr, &exitErr):
+		exitCode = exitErr.ExitCode()
+	default:
+		// A capture-bound breach is a transport anomaly; every other
+		// failure is a binary condition (the CLI could not be run: a
+		// missing or unrunnable binary) — an honest *BinaryError, never a
+		// masqueraded verdict and never a success.
+		var bound *boundError
+		if errors.As(runErr, &bound) {
+			return fail(fmt.Errorf("sandboxmcp: CLI invocation failed (%s): %v (stderr: %s)", bin, runErr, stderrTail(stderr.buf.String())))
+		}
+		return fail(&BinaryError{Path: bin, Err: runErr})
 	}
-	return outcome, nil
+
+	switch exitCode {
+	case 0:
+		// Unreachable (runErr == nil handled above), but fail closed if
+		// ever reached.
+		return fail(fmt.Errorf("sandboxmcp: CLI exited 0 without a result document: fail closed"))
+	case 1:
+		// Denied/error: the boundary's fail-closed verdict — a verdict,
+		// not a transport error. The stdout document must be the well-
+		// formed deny shape; anything else fails closed.
+		outcome, err := mapDeniedDoc(stdout.buf.Bytes(), exitCode, stderr.buf.String())
+		if err != nil {
+			return fail(err)
+		}
+		return outcome, nil
+	case 2:
+		// Usage/invalid input: the client built a bad invocation — an
+		// error outcome, never a success.
+		return fail(fmt.Errorf("sandboxmcp: CLI usage error (exit 2): %s", strings.TrimSpace(firstLine(stdout.buf.String(), stderr.buf.String()))))
+	default:
+		// Any other non-zero exit is a failure even when stdout carried a
+		// well-formed document — the consumer rule: a non-zero exit or
+		// unparsable stdout is failure, deny, never success.
+		return fail(fmt.Errorf("sandboxmcp: CLI exited abnormally (exit %d): %s", exitCode, stderrTail(stderr.buf.String())))
+	}
 }
 
-// transportError is a session-level transport failure: the server could
-// not be talked to (write failure, unexpected EOF, abnormal exit). Per the
-// convention it is a failure — deny, never success.
-type transportError struct {
-	Bin    string
-	Err    error
-	Stderr string
-}
-
-func (e *transportError) Error() string {
-	msg := fmt.Sprintf("sandboxmcp: MCP server transport failure (%s): %v", e.Bin, e.Err)
-	if tail := strings.TrimSpace(e.Stderr); tail != "" {
-		if len(tail) > 200 {
-			tail = tail[len(tail)-200:]
-		}
-		msg += fmt.Sprintf(" (stderr: %s)", tail)
+// mapSuccessDoc maps the exit-0 stdout fail closed: it must be exactly one
+// complete JSON object carrying every member {exitCode, signal, stdout,
+// stderr} and no isError (a deny-shaped document at exit 0 is an unexpected
+// shape — never a trusted verdict). A non-zero guest exit code inside the
+// document is data: still a success outcome.
+func mapSuccessDoc(raw []byte, stderr string) (Outcome, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return Outcome{}, fmt.Errorf("sandboxmcp: exec result is missing: the CLI exited 0 with empty stdout: fail closed (stderr: %s)", stderrTail(stderr))
 	}
-	return msg
-}
-
-func (e *transportError) Unwrap() error { return e.Err }
-
-// nextLine reads the next non-empty stdout line. An unexpected EOF or a
-// scanner failure is a transport loss.
-func nextLine(sc *bufio.Scanner) (string, error) {
-	for sc.Scan() {
-		if line := strings.TrimSpace(sc.Text()); line != "" {
-			return line, nil
-		}
+	keys, err := resultKeys(trimmed)
+	if err != nil {
+		return Outcome{}, err
 	}
-	if err := sc.Err(); err != nil {
-		return "", fmt.Errorf("reading server stdout: %w", err)
-	}
-	return "", errors.New("unexpected EOF: the server closed stdout without a complete response line")
-}
-
-// parseResponse parses one response line as JSON-RPC 2.0. Anything else —
-// invalid JSON, a foreign jsonrpc version — is malformed and fails closed.
-func parseResponse(line string) (*rpcResponse, error) {
-	var resp rpcResponse
-	if err := json.Unmarshal([]byte(line), &resp); err != nil {
-		return nil, fmt.Errorf("sandboxmcp: malformed response line: %w (line: %q)", err, truncate(line, 120))
-	}
-	if resp.JSONRPC != "2.0" {
-		return nil, fmt.Errorf("sandboxmcp: malformed response line: jsonrpc = %q, want 2.0", resp.JSONRPC)
-	}
-	return &resp, nil
-}
-
-// idMatches reports whether a response id equals the wanted request id.
-func idMatches(id json.RawMessage, want int) bool {
-	var got int
-	return id != nil && json.Unmarshal(id, &got) == nil && got == want
-}
-
-// mapToolResult maps the tools/call result fail closed:
-//
-//   - {isError:true, denied} → denied verdict;
-//   - a complete success result {exitCode, signal, stdout, stderr} →
-//     success (a non-zero exit code is data);
-//   - anything else (a missing or malformed result, a deny without a
-//     denied reason) → error, never success.
-func mapToolResult(raw json.RawMessage) (Outcome, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return Outcome{}, fmt.Errorf("sandboxmcp: sandbox_exec result is missing")
-	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &keys); err != nil {
-		return Outcome{}, fmt.Errorf("sandboxmcp: sandbox_exec result is malformed: %w", err)
-	}
-	if rawIsError, ok := keys["isError"]; ok {
-		var isError bool
-		if err := json.Unmarshal(rawIsError, &isError); err != nil {
-			return Outcome{}, fmt.Errorf("sandboxmcp: sandbox_exec result isError is malformed: %w", err)
-		}
-		if !isError {
-			return Outcome{}, fmt.Errorf("sandboxmcp: sandbox_exec result isError=false: unexpected shape, fail closed")
-		}
-		deniedRaw, ok := keys["denied"]
-		if !ok {
-			return Outcome{}, fmt.Errorf("sandboxmcp: deny result carries no denied reason: fail closed")
-		}
-		var denied string
-		if err := json.Unmarshal(deniedRaw, &denied); err != nil {
-			return Outcome{}, fmt.Errorf("sandboxmcp: deny result denied is malformed: %w", err)
-		}
-		return Outcome{Kind: KindDenied, Denied: denied}, nil
+	if _, ok := keys["isError"]; ok {
+		return Outcome{}, fmt.Errorf("sandboxmcp: exit-0 result carries isError: unexpected shape, fail closed (stderr: %s)", stderrTail(stderr))
 	}
 	// A success result must carry every member; a partial document is
 	// malformed and fails closed.
 	for _, key := range []string{"exitCode", "signal", "stdout", "stderr"} {
 		if _, ok := keys[key]; !ok {
-			return Outcome{}, fmt.Errorf("sandboxmcp: success result missing %q: fail closed", key)
+			return Outcome{}, fmt.Errorf("sandboxmcp: success result missing %q: fail closed (stderr: %s)", key, stderrTail(stderr))
 		}
 	}
 	var res Result
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return Outcome{}, fmt.Errorf("sandboxmcp: success result is malformed: %w", err)
+	if err := json.Unmarshal(trimmed, &res); err != nil {
+		return Outcome{}, fmt.Errorf("sandboxmcp: success result is malformed: %w (stderr: %s)", err, stderrTail(stderr))
 	}
 	return Outcome{Kind: KindSuccess, Result: &res}, nil
+}
+
+// mapDeniedDoc maps the exit-1 stdout fail closed: it must be exactly one
+// JSON object with isError:true and a denied reason; anything else (a
+// malformed document, a missing reason, isError=false) fails closed.
+func mapDeniedDoc(raw []byte, exitCode int, stderr string) (Outcome, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return Outcome{}, fmt.Errorf("sandboxmcp: denied result (exit %d) is missing: the CLI exited 1 with empty stdout: fail closed (stderr: %s)", exitCode, stderrTail(stderr))
+	}
+	keys, err := resultKeys(trimmed)
+	if err != nil {
+		return Outcome{}, err
+	}
+	isErrorRaw, ok := keys["isError"]
+	if !ok {
+		return Outcome{}, fmt.Errorf("sandboxmcp: denied result (exit %d) carries no isError: fail closed (stderr: %s)", exitCode, stderrTail(stderr))
+	}
+	var isError bool
+	if err := json.Unmarshal(isErrorRaw, &isError); err != nil || !isError {
+		return Outcome{}, fmt.Errorf("sandboxmcp: denied result (exit %d) isError is not true: fail closed (stderr: %s)", exitCode, stderrTail(stderr))
+	}
+	deniedRaw, ok := keys["denied"]
+	if !ok {
+		return Outcome{}, fmt.Errorf("sandboxmcp: deny result carries no denied reason: fail closed (stderr: %s)", stderrTail(stderr))
+	}
+	var denied string
+	if err := json.Unmarshal(deniedRaw, &denied); err != nil {
+		return Outcome{}, fmt.Errorf("sandboxmcp: deny result denied is malformed: %w (stderr: %s)", err, stderrTail(stderr))
+	}
+	return Outcome{Kind: KindDenied, Denied: denied}, nil
+}
+
+// resultKeys parses one JSON object document and returns its top-level
+// keys. Anything else — invalid JSON, trailing garbage, a non-object — is
+// malformed and fails closed (the consumer rule: only a complete,
+// well-formed JSON document may be trusted).
+func resultKeys(trimmed []byte) (map[string]json.RawMessage, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &keys); err != nil {
+		return nil, fmt.Errorf("sandboxmcp: malformed result document: %w (document: %q)", err, truncate(string(trimmed), 120))
+	}
+	return keys, nil
+}
+
+// stderrTail trims the captured stderr diagnostics for an error message
+// (the CLI puts all diagnostics on stderr).
+func stderrTail(stderr string) string {
+	if tail := strings.TrimSpace(stderr); tail != "" {
+		if len(tail) > 200 {
+			tail = tail[len(tail)-200:]
+		}
+		return tail
+	}
+	return "-"
+}
+
+// firstLine returns the first non-empty line of stdout, falling back to the
+// stderr diagnostics.
+func firstLine(stdout, stderr string) string {
+	for _, line := range strings.Split(stdout, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed
+		}
+	}
+	if tail := strings.TrimSpace(stderr); tail != "" {
+		return tail
+	}
+	return "(no diagnostics)"
 }
 
 func truncate(s string, n int) string {

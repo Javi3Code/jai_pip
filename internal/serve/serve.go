@@ -7,11 +7,13 @@
 //
 // The environment declarations the CLI honors apply here too: isolated
 // execution is the DEFAULT — the gated wiring's inner executor is the
-// jai_sandbox MCP boundary unless the owner opts out explicitly with env
-// PIP_EXEC_SANDBOX=0 (or "off"); any other PIP_EXEC_SANDBOX value fails the
-// run with the named configuration error, never a silent local-shell
-// fallback (the guard verdict still precedes every command; any sandbox
-// failure fails closed), env PIP_EVENT_LOG=<file> / PIP_EVENTS=1 emit the
+// jai_sandbox CLI boundary (the `jai-sandbox exec` CLI; the MCP stdio
+// surface was retired by the sibling) unless the owner opts out explicitly
+// with env PIP_EXEC_SANDBOX=0 (or "off"); any other PIP_EXEC_SANDBOX value
+// fails the run with the named configuration error, never a silent
+// local-shell fallback (the guard verdict still precedes every command; any
+// sandbox failure fails closed), env PIP_EVENT_LOG=<file> / PIP_EVENTS=1
+// emit the
 // structured session event stream — silent by default, and a broken sink is
 // counted and ignored: emission never fails a run — and the durable
 // session state record (the S3 store) is written under the run's session
@@ -1178,7 +1180,8 @@ func (s *Server) handleGadgets(w http.ResponseWriter, r *http.Request) {
 // command line through the guard gate, the stub wiring keeps the
 // deterministic stub resolver for tests.
 //
-// The inner executor of the gated wiring is the jai_sandbox MCP boundary by
+// The inner executor of the gated wiring is the jai_sandbox CLI boundary
+// (`jai-sandbox exec`; the MCP stdio surface was retired by the sibling) by
 // DEFAULT (isolated execution is on unless the owner opts out explicitly
 // with PIP_EXEC_SANDBOX=0/off): the guard verdict precedes every command.
 // An invalid PIP_EXEC_SANDBOX value is the named configuration error,
@@ -1220,7 +1223,9 @@ func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *sess
 		return agent.RunEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID, s.opts.Memory, tv)
 	default: // "faust": production wiring
 		client := &faust.Client{Bin: s.opts.FaustBin}
-		// The inner executor is the jai_sandbox MCP boundary by DEFAULT
+		// The inner executor is the jai_sandbox CLI boundary
+		// (`jai-sandbox exec`; the MCP stdio surface was retired by the
+		// sibling) by DEFAULT
 		// (explicit opt-out: PIP_EXEC_SANDBOX=0/off); an invalid value is
 		// the named configuration error — served honestly, never a silent
 		// local-shell fallback.

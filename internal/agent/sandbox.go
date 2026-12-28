@@ -1,13 +1,14 @@
 package agent
 
 // Isolated execution: the opt-out switch and the sandbox executor that
-// runs every guarded command line through the jai_sandbox MCP boundary
-// (internal/sandboxmcp) instead of the local shell. Isolated execution is
-// the DEFAULT: every command the gated loop executes runs sandboxed unless
-// the owner explicitly opts out. The faust guard remains the PDP and runs
-// first (GatedExecutor); the sandbox adds isolation at the PEP. Fail-closed
-// everywhere: any sandbox failure is a named error, never a silent fallback
-// to the local shell.
+// runs every guarded command line through the jai_sandbox CLI boundary
+// (internal/sandboxmcp, the `jai-sandbox exec` CLI — the MCP stdio surface
+// was retired by the sibling) instead of the local shell. Isolated
+// execution is the DEFAULT: every command the gated loop executes runs
+// sandboxed unless the owner explicitly opts out. The faust guard remains
+// the PDP and runs first (GatedExecutor); the sandbox adds isolation at the
+// PEP. Fail-closed everywhere: any sandbox failure is a named error, never
+// a silent fallback to the local shell.
 
 import (
 	"context"
@@ -19,7 +20,7 @@ import (
 )
 
 // SandboxExecEnvVar is the explicit opt-out switch for isolated execution:
-// the sandbox is the DEFAULT. Unset (or "1") enables the jai_sandbox MCP
+// the sandbox is the DEFAULT. Unset (or "1") enables the jai-sandbox CLI
 // boundary for every command line the gated loop executes; "0" or "off"
 // disables it explicitly (the local shell executor); any other value is a
 // named configuration error (ErrSandboxExecConfig) surfaced to the caller —
@@ -53,54 +54,56 @@ func SandboxExecEnabled() (bool, error) {
 // The named fail-closed errors of the sandbox exec path.
 var (
 	// ErrSandboxExec is the named error for every sandbox execution
-	// failure: transport error, missing binary, timeout, malformed
-	// response, abnormal server exit. It never falls back to the local
-	// shell.
+	// failure: CLI invocation failure, missing binary, timeout, malformed
+	// result, usage error, abnormal CLI exit. It never falls back to the
+	// local shell.
 	ErrSandboxExec = errors.New("sandbox execution failed")
-	// ErrSandboxDenied is the named error for the sandbox server's
-	// fail-closed deny verdict {isError:true, denied} — a verdict, not a
+	// ErrSandboxDenied is the named error for the boundary's fail-closed
+	// deny verdict (exit 1 {isError:true, denied}) — a verdict, not a
 	// transport error: the command is blocked, never executed.
 	ErrSandboxDenied = errors.New("sandbox denied the command")
 	// ErrSandboxAttrsUnsupported is the named error for a declared
 	// command carrying cwd/env attributes across the sandbox boundary:
-	// the sandbox_exec wire surface carries only command and timeoutMs,
-	// so the attributes cannot be honored. The command does not run —
-	// silently dropping a declared cwd or env would execute it in the
-	// wrong place, so the boundary fails closed.
+	// the jai-sandbox CLI exec surface carries only the command argv and
+	// the guest timeout, so the attributes cannot be honored. The command
+	// does not run — silently dropping a declared cwd or env would
+	// execute it in the wrong place, so the boundary fails closed.
 	ErrSandboxAttrsUnsupported = errors.New("sandbox execution cannot honor declared cwd/env attributes")
 )
 
-// SandboxExecutor executes a command line through the jai_sandbox MCP
+// SandboxExecutor executes a command line through the jai_sandbox CLI
 // boundary: one isolated exec per command, fail-closed. It is the inner
 // executor of the gated production wiring by DEFAULT (isolated execution is
 // on unless PIP_EXEC_SANDBOX=0/off opts out); the faust guard verdict still
 // precedes every command (GatedExecutor), unchanged.
 type SandboxExecutor struct {
-	// Client is the jai_sandbox MCP boundary client. A nil client fails
+	// Client is the jai_sandbox CLI boundary client (`jai-sandbox exec`).
+	// A nil client fails
 	// closed with a named error — never a fallback to the local shell.
 	Client *sandboxmcp.Client
 }
 
 // Execute implements Executor: the command line runs as one isolated exec
-// through the sandbox boundary. Declared timeout_s rides as the guest
-// timeoutMs; declared cwd/env attributes are rejected fail-closed
-// (ErrSandboxAttrsUnsupported) because the wire surface cannot carry them.
+// through the sandbox boundary (`jai-sandbox exec -- sh -c <cmdline>`). The
+// declared timeout_s rides as the guest --timeout-ms; declared cwd/env
+// attributes are rejected fail-closed (ErrSandboxAttrsUnsupported) because
+// the CLI surface cannot carry them.
 func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
 	if s.Client == nil {
 		return "", fmt.Errorf("%w: sandbox executor has no client: the command does not run (fail closed, never a local-shell fallback)", ErrSandboxExec)
 	}
 	if attrs.Cwd != "" || len(attrs.Env) > 0 {
-		// The sandbox_exec wire surface carries only command and
-		// timeoutMs: a declared cwd or env cannot be honored across the
-		// boundary. Silently dropping them would execute the command in
-		// the wrong place with the wrong environment, so the boundary
-		// fails closed with a named error.
+		// The jai-sandbox CLI exec surface carries only the command argv
+		// and the guest timeout: a declared cwd or env cannot be honored
+		// across the boundary. Silently dropping them would execute the
+		// command in the wrong place with the wrong environment, so the
+		// boundary fails closed with a named error.
 		return "", fmt.Errorf("%w: declared cwd %q / env %v cannot be honored across the sandbox boundary; the command does not run (fail closed)",
 			ErrSandboxAttrsUnsupported, attrs.Cwd, attrs.Env)
 	}
-	// Declared timeout_s rides as the guest timeout; zero means the
-	// server default applies (the client's session timeout bounds the
-	// MCP session itself).
+	// Declared timeout_s rides as the guest timeout (--timeout-ms); zero
+	// means the CLI default applies (the client's session timeout bounds
+	// the CLI invocation itself).
 	var timeoutMs int
 	if attrs.TimeoutS > 0 {
 		timeoutMs = attrs.TimeoutS * 1000
@@ -110,14 +113,14 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 	// local executor runs it through the system shell.
 	outcome, err := s.Client.Exec(ctx, []string{"sh", "-c", cmdline}, timeoutMs)
 	if err != nil {
-		// Transport error, missing binary, timeout, malformed response,
-		// abnormal server exit: the named fail-closed error. Never a
+		// CLI failure, missing binary, timeout, malformed result, usage
+		// error, abnormal exit: the named fail-closed error. Never a
 		// silent fallback to the local shell.
 		return "", fmt.Errorf("%w: %q: %w", ErrSandboxExec, cmdline, err)
 	}
 	switch outcome.Kind {
 	case sandboxmcp.KindDenied:
-		// The server's fail-closed deny verdict: a verdict, not a
+		// The boundary's fail-closed deny verdict: a verdict, not a
 		// transport error — the command is blocked, never executed.
 		return "", fmt.Errorf("%w %q: %s", ErrSandboxDenied, cmdline, outcome.Denied)
 	case sandboxmcp.KindSuccess:
@@ -160,13 +163,13 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 // session bound is set explicitly to the documented DefaultTimeout, so
 // the timeout guarantee never rests on an unpinned zero value. Bin is
 // deliberately left empty: the client resolves it at call time per the
-// documented convention (Bin → PIP_SANDBOX_MCP_BIN → JAI_SANDBOX_MCP_BIN →
-// PATH jai_sandbox_mcp_server → PATH jai-sandbox-mcp), and an unresolvable
-// binary is an honest fail-closed *sandboxmcp.BinaryError naming the
-// resolution surface — never a silent fallback to the local shell. Both
-// guarantees are pinned by the TestProductionSandboxWiring* tests in
-// sandbox_test.go, which exercise this exact construction (the wiring
-// cmd/pip uses), not injected fully-configured clients.
+// documented convention (Bin → PIP_SANDBOX_BIN → PATH jai-sandbox), and an
+// unresolvable binary is an honest fail-closed *sandboxmcp.BinaryError
+// naming the resolution surface and the retired MCP seam — never a silent
+// fallback to the local shell. Both guarantees are pinned by the
+// TestProductionSandboxWiring* tests in sandbox_test.go, which exercise
+// this exact construction (the wiring cmd/pip uses), not injected
+// fully-configured clients.
 func GatedInnerExecutor(dir string) (Executor, error) {
 	enabled, err := SandboxExecEnabled()
 	if err != nil {
