@@ -211,6 +211,49 @@ The `error` state is defined here (the references do not show it): the cyan
 accents — eye glow, visor rim, mic bar, HUD dot — shift to a warning
 amber/red, and a warning glyph appears in the visor.
 
+### State wire-up (built)
+
+The six named states are derived from the real runtime signals by the pure
+module `web/src/mascot/state.ts` (`deriveMascotState`, precedence
+`error` > `listening` > `speaking` > `focused` > `prompt-open` > `idle`;
+`failing` = a capture failure or a submit/provider failure, `working` = a
+submit in flight) and applied to the scene through its pose table
+(`MASCOT_POSES`):
+
+| State | Visibly built now |
+|---|---|
+| `idle` | Rest face, ticks floating upper-left, full breath, gaze drift + pointer attention |
+| `focused` | Ticks hidden, reduced breathing, slight forward lean, steady bright eyes |
+| `prompt-open` | Wide-open dark mouth cavity (cyan rim, blue inner glow), eyes widened 1.22× and held in place, ticks visible, prompt panel open |
+| `listening` | Alert eyes (1.16×), wide mouth cavity, mic capsule bar brightened, STT pill waveform/dot active |
+| `speaking` | Relaxed eyes (0.62× vertical), mouth driven by the speech rhythm, TTS indicator lit |
+| `error` | Cyan accents shifted to warning amber (eyes, visor rim, mic bar, halo), warning glyph in the visor; recovery by pressing the visor or the STT pill |
+
+Reduced motion (`prefers-reduced-motion: reduce`): eyes hold at rest, the
+eat chomp and juice motion are dropped, and the animated CSS affordances
+(STT waveform bars + dot, TTS speaking dot, session-running dot, generic
+active dot) hold steady.
+
+### Visual validation overrides (off by default)
+
+For deterministic automated visual validation the app honours two additive
+URL query parameters on boot, parsed by the pure module
+`web/src/mascot/preview.ts` (`parsePreviewQuery`):
+
+- `?pip-state=<idle|focused|prompt-open|listening|speaking|error>` — forces
+the named mascot state; an unknown value is ignored (never guessed). With
+`prompt-open` the prompt panel is also opened so the real panel appears
+beside the ball.
+- `?pip-reduced-motion=1|true|0|false` — forces the reduced-motion pose on or
+off independent of the OS media query and sets
+`data-pip-reduced-motion="1"` on `<html>` so the CSS affordances hold steady
+as well.
+
+With no parameters the app behaves exactly as before. The active named state
+is always reflected on the stage root element as
+`data-mascot-state="<state>"`. These are validation hooks, not a visible
+control: no UI exposes them.
+
 ## 3D / pipeline notes
 
 - The mascot is a real-time 3D scene: body, visor, eyes, mouth, headphones,
@@ -230,7 +273,11 @@ opened by pressing the visor, the eat-the-prompt animation on send, and the
 session model (client-held session ids, the "+" new-session icon, the
 active-sessions icon with its simplified selector, and continue/discard for
 completed sessions). The 3D scene, physics, gadgets and state machine of this
-contract exist in `web/`.
+contract exist in `web/`, including the six named states driving distinct
+poses through the pure state table (`web/src/mascot/state.ts`), the
+prompt-open/listening wide mouth cavity, the listening mic-bar boost, the
+focused lean/reduced breath/steady eyes and the URL visual-validation
+overrides (`web/src/mascot/preview.ts`, off by default).
 
 Still specified, not built: the progression layer (XP/levels, mood/emotional
 state, evolution, juice, bonding, persistent local save) and the meta layer
