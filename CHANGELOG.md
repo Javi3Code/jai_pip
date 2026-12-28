@@ -84,6 +84,38 @@ External review P2 «gadget API / distribución» (`odd/tasks/pip-gadget-sdk.md`
   atomic no-clobber — `ea0e4b4`.
 - Review correction findings closed across the wave — `eaaea65`.
 
+### Added / fixed — machine preset review follow-ups (2026-12-28) — `2516e98`
+
+- **`pip resume` preset wiring:** a resumed run now resolves the
+  machine-scoped preset with the same declaration as run/serve (`-preset`
+  > env `PIP_PRESET_FILE` > the gitignored local default) and delivers the
+  delimited «User reflection» data block — a resumed run never silently
+  loses it; a corrupt, unsupported or unreadable preset fails the resumed
+  run honestly (exit 2, the store's named error) before the session
+  reference (`odd/tasks/pip-machine-preset.md` L8 follow-up; resume wiring
+  and the honest-error and end-to-end reflection-delivery tests in
+  `cmd/pip/main.go`, `cmd/pip/resume_test.go`).
+- **Honest preset help:** the run and serve help no longer claim
+  unconditionally that an instanced preset rides into the prompts — it
+  rides into the prompts of the connectors that consume it (today the
+  `jai_inference` provider, the default) as the delimited reflection data
+  block; other declared connectors stay inert — consistent with the
+  README's Delivery section (backlog R2-002; the new resume help carries
+  the same honest wording).
+- **Corrupt-preset no-transport assertion fixed:** the provider delivery
+  test (`TestCorruptPresetFailsHonestly`) checked the fake client's calls
+  log in the preset file's directory — a file that can never exist there
+  regardless of whether the transport ran, so the boundary was never
+  actually verified; the assertion now checks the fake client's own log
+  directory (`$FAKE_OMLX_DIR/calls.log`), where the transport would
+  actually write, so a corrupt preset that still invoked the transport
+  fails it (backlog R3-004; `internal/provider/preset_prompt_test.go`).
+- **Packaging follow-ups:** the durable packaging test gated on the
+  sha256-utility prerequisite chain with a hermetic no-hash failure probe,
+  and the staging wording corrected — the npm build runs in `web/` writing
+  `web/dist` outside staging — in `scripts/package-pet_test.sh`,
+  `scripts/package-pet.sh` and the README — `e02a5a1`.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
