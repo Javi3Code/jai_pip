@@ -20,7 +20,7 @@
  * invents an expression the mood does not carry.
  */
 
-import { EXPRESSION } from './contract.ts';
+import { EXPRESSION, PALETTE } from './contract.ts';
 
 export { EXPRESSION };
 
@@ -58,6 +58,31 @@ export const MOOD_EXPRESSIONS: Readonly<Record<Mood, MoodExpression>> = {
 /** The face target for a mood. Pure. */
 export function expressionForMood(mood: Mood): MoodExpression {
   return MOOD_EXPRESSIONS[mood];
+}
+
+/**
+ * The mouth colour for the current state (`error` shares the warning amber
+ * accent; every other state keeps the smile pink or the active skin's mouth
+ * colour, so idle / focused / speaking smiles stay intact). Pure.
+ */
+export function mouthColorFor(warn: boolean, skinMouth: string | null): string {
+  if (warn) return PALETTE.warningAmber;
+  return skinMouth ?? PALETTE.smilePink;
+}
+
+/** The mouth scale where the wide-open cavity takes over from the smile arc. */
+export const MOUTH_CAVITY_SCALE = 1.4;
+
+/**
+ * Which mouth layer renders at a given mouth scale: the wide cavity (dark
+ * opening + cyan rim) and the pink smile arc are mutually exclusive — the
+ * smile is hidden as soon as the cavity is meaningfully open, so no stray
+ * pink band shows under an open mouth (prompt-open and speech articulation
+ * alike). Pure.
+ */
+export function mouthLayers(scale: number): { cavity: boolean; smile: boolean } {
+  const cavity = Number.isFinite(scale) && scale > MOUTH_CAVITY_SCALE;
+  return { cavity, smile: !cavity };
 }
 
 /** The fresh expression state: the neutral rest face. */

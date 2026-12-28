@@ -5,10 +5,14 @@ import assert from 'node:assert/strict';
 
 import {
   MOOD_EXPRESSIONS,
+  MOUTH_CAVITY_SCALE,
   createExpressionState,
   expressionForMood,
+  mouthColorFor,
+  mouthLayers,
   stepExpression,
 } from './expression.ts';
+import { PALETTE } from './contract.ts';
 import type { Mood } from '../progression/mood.ts';
 
 const MOODS: readonly Mood[] = ['happy', 'neutral', 'sad', 'excited', 'tired', 'love'];
@@ -101,4 +105,27 @@ test('stepExpression with non-positive dt leaves the state untouched', () => {
   const current = expressionForMood('excited');
   assert.equal(stepExpression(current, expressionForMood('sad'), 0), current);
   assert.equal(stepExpression(current, expressionForMood('sad'), -1), current);
+});
+
+test('the mouth tint turns warning amber in error and keeps the smile otherwise', () => {
+  assert.equal(mouthColorFor(true, null), PALETTE.warningAmber);
+  assert.equal(mouthColorFor(true, '#b9ffd9'), PALETTE.warningAmber, 'error overrides the skin mouth');
+  assert.equal(mouthColorFor(false, null), PALETTE.smilePink);
+  assert.equal(mouthColorFor(false, '#b9ffd9'), '#b9ffd9', 'idle/focused/speaking keep skin smiles');
+});
+
+test('smile and cavity layers are mutually exclusive (no pink band under an open mouth)', () => {
+  for (const scale of [0.8, 1, 1.2, MOUTH_CAVITY_SCALE]) {
+    const layers = mouthLayers(scale);
+    assert.equal(layers.smile, true, `${scale} keeps the smile`);
+    assert.equal(layers.cavity, false, `${scale} has no cavity`);
+  }
+  for (const scale of [MOUTH_CAVITY_SCALE + 0.01, 1.6, 2.2, 2.6, 3.1]) {
+    const layers = mouthLayers(scale);
+    assert.equal(layers.cavity, true, `${scale} opens the cavity`);
+    assert.equal(layers.smile, false, `${scale} hides the smile`);
+  }
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -2]) {
+    assert.deepEqual(mouthLayers(bad), { cavity: false, smile: true }, String(bad));
+  }
 });

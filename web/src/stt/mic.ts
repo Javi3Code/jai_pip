@@ -8,12 +8,19 @@
  * end-to-end by e2e tests with fake media devices, not by unit tests.
  */
 
+import { bufferRms, normalizeLevel, stepLevel } from '../mascot/listen.ts';
+
 /** A live mic capture session. */
 export interface MicSession {
   /** The AudioContext sample rate the samples were captured at (Hz). */
   readonly sampleRate: number;
   /** Stop the mic and resolve with everything captured so far. */
   stop(): Promise<Float32Array>;
+  /**
+   * Current real input level 0..1 (RMS normalized and smoothed by the pure
+   * helpers in ../mascot/listen.ts); 0 when silent or before any chunk.
+   */
+  level(): number;
 }
 
 /**
@@ -31,8 +38,14 @@ export async function startMicCapture(): Promise<MicSession> {
   const processor = ctx.createScriptProcessor(4096, 1, 1);
 
   const chunks: Float32Array[] = [];
+  let currentLevel = 0;
   processor.onaudioprocess = (e: AudioProcessingEvent) => {
-    chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    const data = e.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(data));
+    // Real level derived from the captured input (never a fake meter): RMS
+    // normalized and attack/release smoothed with the chunk duration.
+    const dt = data.length / ctx.sampleRate;
+    currentLevel = stepLevel(currentLevel, normalizeLevel(bufferRms(data)), dt);
   };
   source.connect(processor);
   // The processor must reach a destination for its callback to fire.
@@ -49,7 +62,11 @@ export async function startMicCapture(): Promise<MicSession> {
     return ctx.close().then(() => concatChunks(chunks));
   };
 
-  return { sampleRate: ctx.sampleRate, stop };
+  return {
+    sampleRate: ctx.sampleRate,
+    stop,
+    level: () => currentLevel,
+  };
 }
 
 function concatChunks(chunks: Float32Array[]): Float32Array {

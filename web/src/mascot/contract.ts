@@ -181,8 +181,8 @@ export const GAZE = {
 export const EVOLUTION = {
   /** Levels at which the form changes (ascending). */
   thresholds: [5, 10, 20, 35] as readonly number[],
-  /** Body scale multiplier per stage (index-aligned). */
-  scales: [1, 1.05, 1.1, 1.16, 1.22] as readonly number[],
+  /** Body scale multiplier per stage (index-aligned, restrained to fit the frame). */
+  scales: [1, 1.04, 1.08, 1.12, 1.16] as readonly number[],
   /** Accent glow multiplier per stage (index-aligned). */
   glow: [1, 1.15, 1.3, 1.5, 1.7] as readonly number[],
   /** Accessory rendered per stage (index-aligned). */
@@ -191,6 +191,35 @@ export const EVOLUTION = {
   orbiters: [false, false, false, true, true] as readonly boolean[],
   /** Stable stage ids, index-aligned. */
   names: ['spark', 'glow', 'pulse', 'surge', 'zenith'] as readonly string[],
+} as const;
+
+/**
+ * Evolution accessory layout tunables (design/pip-mascot.md, "Evolution and
+ * skin layout"): the halo, crown and orbiting sparks sit INSIDE the camera
+ * frame for every stage. The pure frame-fit check in ./layout.ts proves the
+ * bounds against the camera; the scene reads these constants so nothing is
+ * baked twice. Sizes are in root-local scene units (the evolution scale and
+ * the floor-preserving lift apply on top).
+ */
+export const EVOLUTION_LAYOUT = {
+  /** Root lift per evolution scale unit — keeps the feet on the floor. */
+  liftPerScale: 1.3,
+  /** Orbiting sparks (surge/zenith): count, orbit radius, vertical bob, spark radius. */
+  orbiterCount: 3,
+  orbiterRadius: 1.15,
+  orbiterBob: 0.1,
+  orbiterSize: 0.045,
+  /** Halo ring (pulse/surge): height above the body centre, ring + tube radius. */
+  haloY: 1.2,
+  haloRadius: 0.34,
+  haloTube: 0.024,
+  /** Crown (zenith): band height/radius/tube, and the point cone size and offset. */
+  crownY: 1.13,
+  crownRadius: 0.28,
+  crownTube: 0.03,
+  crownConeRadius: 0.06,
+  crownConeHeight: 0.12,
+  crownConeY: 0.05,
 } as const;
 
 /**
