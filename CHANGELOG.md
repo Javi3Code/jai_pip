@@ -389,6 +389,47 @@ and in a 520x480 pet window; DOM assertions for focus/aria/Escape passed;
 the independent verifier MET. Pure logic under test, states rendered and
 captured — no claim of manual browser interaction.
 
+### Fixed — voice bridge: cold-load timeouts, live audio proof, TTS content-type honesty (2026-12-28) — `9cbfb1b`, `507c9e3`, `9080f85`
+
+The real local STT/TTS validation wave: the voice bridge was proven against
+the real local models, honestly.
+
+- **Timeouts cover cold local model loads and are operator-set**
+  (`9cbfb1b`): `DefaultSTTTimeout` 60s → 3m and `DefaultTTSTimeout` 60s →
+  5m — observed warm STT ~31s / TTS ~11s, while a cold TTS load exceeded the
+  old 60s default and failed with an honest 502; `pip serve` gains
+  `-stt-timeout` / `-tts-timeout` (positive durations, validated, wired into
+  `Options`, reported on the startup line); the frozen contracts and the
+  honest 502 envelope naming the URL + configured duration are unchanged and
+  test-pinned, and the help text documents the flags + the cold-load
+  caveat.
+- **Opt-in live STT/TTS round-trip** (`507c9e3`): `TestLiveAudioRoundTrip`
+  skips unless `PIP_AUDIO_LIVE=1`; a real serve instance with generous
+  timeouts posts synthesized audio to `/api/tts` (200 `audio/wav`, RIFF/WAVE
+  magic) and multipart-posts it to `/api/stt` for a real transcript
+  (`{"ok":true,"text":…}`), with the frozen model names
+  `parakeet-tdt-0.6b-v3` (STT) and `Qwen3-TTS-12Hz-0.6B-Base-8bit` (TTS);
+  observed live run PASS 82.45s — TTS 52.1s cold-ish, STT 30.3s, transcript
+  «Hola, soy Pipe.».
+- **Web TTS client requires `audio/wav`** (`9080f85`): a 200 response must
+  carry `audio/wav` (or `audio/x-wav`, params allowed); JSON/HTML/untyped
+  bodies are rejected with a named honest error, and the non-200 envelope
+  path is unchanged — web suite 441/441 with typecheck and build green.
+
+Real-model simulation evidence, recorded honestly: through `pip serve` with
+the stub loop backend, an Electron-driven prompt submission spoke the
+response via the real Qwen3-TTS model — state focused 0.5s → prompt-open
+14.6s → speaking 48.7s with the TTS pill speaking and real mouth
+articulation across captured frames (Electron offscreen captures + DOM
+assertions; no manual browser interaction claim). STT capture with an
+Electron fake media stream entered the real listening state (captured
+listening pose + STT pill active) and stopped back to prompt-open cleanly,
+but the fake-device capture produced no transcript — honest gap: UI STT
+transcription under fake media is not demonstrated; the real STT model path
+is proven by the live bridge round-trip. The local installation preset was
+instanced at the gitignored `tmp/pip-preset.json` with local model notes —
+never committed.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the

@@ -398,6 +398,7 @@ bridges the browser prompt shell to the loop.
 ```sh
 pip serve -repo <path> [-addr <host:port>] [-dist <dir>]
     [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>]
+    [-stt-timeout <dur>] [-tts-timeout <dur>]
     [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
     [-preset <path>]
 ```
@@ -413,7 +414,14 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
 - `POST /api/stt` / `POST /api/tts` — bridge the STT and TTS gadgets to
   the host's omlx upstream (`-stt-url` / `-tts-url`, default
   `http://127.0.0.1:8082`); honest 400s and 502s, never fake text or
-  audio.
+  audio. The voice-bridge timeouts default to 3m STT / 5m TTS
+  (`-stt-timeout` / `-tts-timeout`: positive durations, validated, reported
+  on the startup line) — generous enough to cover cold local model loads (a
+  cold TTS load exceeded the old 60s default and failed with an honest 502);
+  the 502 envelope names the URL and the configured duration. The web TTS
+  client requires `audio/wav` (or `audio/x-wav`, params allowed) on a 200
+  and rejects JSON/HTML/untyped bodies with a named honest error
+  (commits `9cbfb1b`, `9080f85`).
 - `GET /api/gadgets` — the faust-declared gadget connectors with honest
   grant status (see [Faust-declared gadget
   connectors](#faust-declared-gadget-connectors)).
@@ -425,6 +433,14 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   over env `PIP_SESSION_DIR`, over the gitignored local default
   `tmp/pip-sessions`; every prompt run writes its record at step
   boundaries and the success response returns the run's session id.
+
+Opt-in live audio validation: the serve suite's `TestLiveAudioRoundTrip`
+runs a real STT/TTS round-trip through the voice bridge against the local
+omlx server (`http://127.0.0.1:8082`) with the frozen model names
+`parakeet-tdt-0.6b-v3` (STT) and `Qwen3-TTS-12Hz-0.6B-Base-8bit` (TTS):
+`POST /api/tts` must answer 200 `audio/wav` (RIFF/WAVE magic), and that
+audio is multipart-posted to `/api/stt` for a real transcript. It skips
+unless `PIP_AUDIO_LIVE=1` (commit `507c9e3`).
 
 Isolated execution is the default with the faust resolver, and a declared
 trust manifest is verified before each prompt run's first command — the
@@ -580,7 +596,9 @@ never authority** — it grants nothing and enables nothing.
 over env `PIP_PRESET_FILE`, over the gitignored local default
 `tmp/pip-preset.json` (relative to the process working directory — like the
 session dir convention, local state never enters the repo; `tmp/` is
-gitignored). The run and serve paths resolve the same declaration.
+gitignored). The run and serve paths resolve the same declaration. The
+local installation carries an instanced preset with local model notes at
+that path — local-only state, never committed.
 
 **Schema.** Strict version 1: `{"version":1,"user":{...},"updated_at"?}`.
 The user fields are `name`, `reply_language` and `address` (each capped at
