@@ -228,19 +228,36 @@ The core is implemented on `main` (commits through the hardening units):
   show|init|clear`, delivered to the inference prompts as the delimited
   «User reflection» data block, data-only and never authority (see
   [Machine preset (PIP-13)](#machine-preset-pip-13)).
+- **Machine preset follow-ups** (commits `2516e98`, `6aab141`..`5328f40`):
+  `pip resume` resolves the preset with the same declaration as run/serve,
+  the preset store's reads are bounded and the packaging finalize is
+  serialized with an atomic lock; the declared preset location is re-read
+  at every `pip serve` request boundary (see [Machine preset
+  (PIP-13)](#machine-preset-pip-13)).
+- **E2E audit wave** (commits `c7fe38a`, `ce5ee65`): the answering model
+  identity is captured from the provider reply envelope and recorded in
+  every e2e artifact — an absent model is an honest failure, never a
+  guessed value — and `pip-e2e-validate` checks it per task artifact plus
+  a run-level consistency annotation (see [End-to-end
+  results](#end-to-end-results)).
+- **Serve memory-context race fix** (commit `db9c520`): the retrieved
+  memory context is delivered per call through the request context into
+  `Plan` and every `Act` — concurrent `pip serve` runs on one shared
+  provider never race on it and never fold one request's context into
+  another's prompts; pinned with durable `-race` probes.
 
-All planned work units are delivered. The current state: the
-provider-agnostic mini loop and `pip` CLI, the declared provider
-connector, the faust harness and guard gate, the config flow, deployable
-isolated packaging, the web mascot surfaces (3D mascot, the eye → mouth
-prompt shell, STT gadget, TTS mode), the declared adapter set (inference,
-memory, trust), the memory adapter over Rhizoma's public `rhiz` CLI, and
-the trust adapter over jai_istari's public CLI (`python3 -m
-istari.saruman`) — with the trust chain now running in the loop
-(`TRUST_VERIFIED`, `PIP_TRUST_MANIFEST`, fail-closed before any command)
-and exposed in the CLI (`pip trust record` / `pip trust verify`). The
-advisory follow-ups from the core review are closed. Nothing is
-published or installed; delivery remains the user's decision.
+The current state on `main`: the provider-agnostic mini loop and `pip`
+CLI, the declared provider connector, the faust harness and guard gate,
+the config flow, deployable isolated packaging, the web mascot product
+(slices A–E: the desktop-pet shell, session management, persistent
+progression, the meta layer, the agent integration), the gadget SDK with
+faust-declared connectors, the declared adapter set (inference, memory,
+trust) with the trust chain running in the loop and exposed in the CLI
+(`pip trust record` / `pip trust verify`), the personality prompt and the
+machine preset with its follow-ups — and the real-loop e2e harness whose
+validated artifacts are committed under `e2e-results/`. The machine
+preset, gadget SDK and e2e audit review follow-ups are closed on `main`.
+Nothing is published or installed; delivery remains the user's decision.
 
 ### Build and run
 
@@ -270,6 +287,80 @@ unavailable `omlx-client` transport, a trust verification failure, or an
 unresolvable jai_sandbox MCP server binary with the sandbox on). The faust
 wiring resolves the contract through `jai_faust` and gates every command
 line through `guard --stage pre-tool`.
+
+### Serve
+
+`pip serve` is a shipped command, not just a development surface: it
+bridges the browser prompt shell to the loop.
+
+```sh
+pip serve -repo <path> [-addr <host:port>] [-dist <dir>]
+    [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>]
+    [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+    [-preset <path>]
+```
+
+It binds loopback by default (`127.0.0.1:8798`, `-addr`), serves the
+built web assets (`-dist`, default `web/dist`; a missing build fails
+`GET /` with 503 naming it) and exposes only its routes:
+
+- `POST /api/prompt` — runs the mini loop once per prompt with the same
+  wiring as `pip -prompt` (declared connector + resolver) and answers the
+  frozen JSON contract, the loop's honest error on failure; a
+  client-supplied session id is validated at the boundary.
+- `POST /api/stt` / `POST /api/tts` — bridge the STT and TTS gadgets to
+  the host's omlx upstream (`-stt-url` / `-tts-url`, default
+  `http://127.0.0.1:8082`); honest 400s and 502s, never fake text or
+  audio.
+- `GET /api/gadgets` — the faust-declared gadget connectors with honest
+  grant status (see [Faust-declared gadget
+  connectors](#faust-declared-gadget-connectors)).
+- Sessions — `GET /api/sessions` lists the durable session records,
+  `POST /api/cancel` cancels a running task by session id and
+  `POST /api/sessions/discard` deletes a session's record (cancel it
+  first); continuing a session preserves its prior conversation. Sessions
+  persist by default (always-save): the state directory is `-session-dir`,
+  over env `PIP_SESSION_DIR`, over the gitignored local default
+  `tmp/pip-sessions`; every prompt run writes its record at step
+  boundaries and the success response returns the run's session id.
+
+Isolated execution is the default with the faust resolver, and a declared
+trust manifest is verified before each prompt run's first command — the
+same disciplines as the CLI (see [Trust
+boundary](#trust-boundary) and [Build and
+run](#build-and-run)). Exit codes: `0` the server is listening, `1` usage
+error (including an unknown or empty declared connector or adapter), `2`
+server failure (the listener could not start or died).
+
+## End-to-end results
+
+The real agentic loop has been run end-to-end over this repository and
+its validated result artifacts are committed under
+[`e2e-results/`](e2e-results/README.md). The harness itself is local-only
+scaffolding — the gitignored `e2e/` Go module — and never enters the
+repo; only its results are tracked. The full artifact contract, the
+validator's checks and the run history are documented in
+[`e2e-results/README.md`](e2e-results/README.md).
+
+Regenerate (prerequisites: the Go toolchain, `omlx-client` on PATH with
+the omlx server reachable at `http://127.0.0.1:8082`, and a `jai_faust`
+binary resolved through `PIP_FAUST_BIN`):
+
+```sh
+cd e2e
+PIP_FAUST_BIN=<path to jai_faust> go run ./cmd/pip-e2e-run  # runs the loop, writes the artifacts here
+go run ./cmd/pip-e2e-validate | tee ../e2e-results/validation.txt
+```
+
+The validator checks each artifact honestly: the run status ok, a guard
+verdict preceding every executed command, the expected commands executed
+(and nothing outside the expected set), the latency recorded, the
+answering model identity present and non-empty in every artifact
+(`wiring.model`, captured from the provider reply envelope, never
+guessed), and for the gofmt task the recorded `gofmt -l` output empty;
+the two git tasks carry the honest post-run working-tree snapshot. The
+committed `validation.txt` is its verdict over the committed artifacts:
+7 checks passed, 0 failed.
 
 ## Packaging
 
