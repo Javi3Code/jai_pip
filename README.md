@@ -422,10 +422,14 @@ provider builds as a clearly delimited «User reflection» data block
 anything and never overrides the guard: the faust decision gate and the
 owner's machine grants are untouched by the preset. Only declared fields
 ride, in the schema's order; a preset that declares no fields at all yields
-no block. No preset instanced keeps the prompts byte-identical; a corrupt,
-unsupported or unreadable preset fails the run (or the server start, exit 2)
-honestly with the store's named error — never a silent skip, never a fake
-success.
+no block. No preset instanced keeps the prompts byte-identical; under
+`pip serve` the declared location is re-read at each request boundary, so a
+preset instanced after serve started takes effect on the next request
+without a restart — the declared block reaches the connectors that consume
+it (today `jai_inference`) and is never silently inert — while `run` and
+`resume` still resolve the preset at startup. A corrupt, unsupported or
+unreadable preset fails the run (or the server start, exit 2) honestly with
+the store's named error — never a silent skip, never a fake success.
 
 ## Gadget SDK and faust-declared connectors
 

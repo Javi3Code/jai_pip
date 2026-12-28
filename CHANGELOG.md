@@ -116,6 +116,32 @@ External review P2 «gadget API / distribución» (`odd/tasks/pip-gadget-sdk.md`
   `web/dist` outside staging — in `scripts/package-pet_test.sh`,
   `scripts/package-pet.sh` and the README — `e02a5a1`.
 
+### Fixed — machine preset review follow-ups, second wave (2026-12-28) — `6aab141`, `37060ec`, `5328f40`
+
+Follow-up wave after the machine-preset / gadget-sdk review
+(`odd/tasks/pip-preset-followups.md`):
+
+- **Bounded preset file reads:** the preset store and loader never permit an
+  unbounded read — `Exists` rejects non-regular locations (named
+  `ErrNotRegularFile`) and `Load` reads bounded (pre-open stat, fstat
+  re-check, a 64 KiB `LimitReader`); oversized files fail with the named
+  `ErrFileTooLarge`; symlinks to regular files within the cap still load
+  (risk R1-002).
+- **Serve preset liveness:** an explicit preset declaration is never
+  silently inert — `resolveServePresetPath` validates an instanced preset at
+  startup (corrupt, unsupported or unreadable still fail with exit 2) but
+  hands the provider the declared location even when absent; the provider
+  re-reads it per request, so a preset instanced after serve started takes
+  effect on the next request without a restart; run and resume still resolve
+  at startup (resilience R4-002).
+- **Packaging finalize serialized:** two concurrent non-force invocations can
+  no longer both succeed — an atomic `mkdir` lock wraps the recheck and move;
+  exactly one winner reports the checksum of the created output, the loser
+  refuses with the existing overwrite message and never nests its staged tree
+  inside the output; the leftover staging probes now match the dot-separated
+  stage name the script creates (`.pip-pet-stage.*`) and a hermetic
+  concurrency probe pins the rule (risk R1-001/R4-001, reliability R3-001).
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
