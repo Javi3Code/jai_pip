@@ -120,6 +120,10 @@ The mascot lives in 3D and behaves with physics, not sprites:
 
 - **Breathing:** a slow idle amplitude loop (scale/translate) while at rest.
 - **Blink:** periodic eye blink on a randomized cadence.
+- **Gaze / attention:** at rest the eyes drift across the visor with subtle
+  micro-saccades on a randomized cadence and follow the pointer with damped
+  inertia, bounded to the visor; while the prompt panel is open they widen
+  and stay in place, and under `prefers-reduced-motion` they hold at rest.
 - **Sway / roll:** the ball responds to pointer drag with sway and roll; it
   has mass and carries motion.
 - **Damped settle:** inertia decays — a push or a roll does not stop
@@ -192,7 +196,7 @@ residues/data).
 
 | State | Meaning | Visor, eyes and mouth | Gadgets and prompt panel | Transitions to |
 |---|---|---|---|---|
-| `idle` | At rest, nothing pending | Visor dark with cyan rim; two cyan pill eyes open, blinking; small pink smile | Ticks float upper-left; STT pill idle (dot steady) | `focused` (task activity), `prompt-open` (visor press) |
+| `idle` | At rest, nothing pending | Visor dark with cyan rim; two cyan pill eyes open, blinking and drifting with the pointer; small pink smile | Ticks float upper-left; STT pill idle (dot steady) | `focused` (task activity), `prompt-open` (visor press) |
 | `focused` | The agent is working on a task | Eyes steady and bright, posture leans slightly toward the work; breathing reduced | Ticks hidden; STT pill idle | `idle` (done), `prompt-open` (visor press), `error` |
 | `prompt-open` | Prompt panel open beside the ball | Mouth wide open as the prompt-open reaction: dark cavity, cyan rim, soft blue glow inside its bottom; eyes widened with excited anticipation (about 1.22×) | Prompt panel open beside the ball, focused, taking typed/STT text; ticks visible | `listening` (STT pressed), `idle` (panel closed), `speaking` (TTS on, response spoken) |
 | `listening` | STT gadget capturing speech | Eyes alert; mouth open as in `prompt-open` | STT pill active: waveform bars animate, status dot pulses; mic capsule bar brightens; capture lands in the prompt panel | `prompt-open` (text captured), `error` (capture failed) |
@@ -213,8 +217,8 @@ amber/red, and a warning glyph appears in the visor.
   boom mic, feet and gadget meshes on a physics body (mass, damping,
   restitution).
 - Animation state maps 1:1 to the state table above; physics parameters
-  (breath amplitude, blink cadence, damping, restitution) are tunable
-  constants, not baked-in behavior.
+  (breath amplitude, blink cadence, gaze bounds, damping, restitution) are
+  tunable constants, not baked-in behavior.
 - Input is press/toggle on body elements; the prompt panel receives text from
   the keyboard or from STT.
 
