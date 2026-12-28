@@ -142,6 +142,35 @@ Follow-up wave after the machine-preset / gadget-sdk review
   stage name the script creates (`.pip-pet-stage.*`) and a hermetic
   concurrency probe pins the rule (risk R1-001/R4-001, reliability R3-001).
 
+### Added / fixed — E2E audit wave: model identity and harness follow-ups (2026-12-28)
+
+Audit of the real e2e harness against the running local omlx Qwen 4 and the
+recorded harness follow-ups (`odd/tasks/pip-e2e-audit.md`, T1–T5):
+
+- **Model identity (`c7fe38a`):** every run now records the model that
+  actually served it — `jai_inference` captures the envelope `model` field
+  (mutex-guarded; an absent model is recorded honestly as empty, never
+  guessed), `agent.Report`/`Render` expose it additively (a `model:` line
+  appears only when observed; no-model output stays byte-identical), the e2e
+  harness records `Wiring.Model` from the report line, and
+  `pip-e2e-validate` checks it is present and non-empty per task artifact
+  plus a run-level consistency annotation — so an audit can prove which
+  model answered.
+- **Durable provider regression pins (`3bc9690`):** the observed model
+  identity never goes stale across reused provider requests (including the
+  whitespace reset) and concurrent `Act` writers with `Model` readers are
+  race-free — pinned with `-race` green.
+- **Harness follow-ups (`95e0040`):** the refreshed rhiz fixtures now have
+  an envelope-drift detector with a mutation-table test (R3, fixture shape
+  pinned without adapter behavior change), and the versions-policy evidence
+  cites commit `6e40037` instead of machine-local paths and gitignored
+  `odd/` notes — repo-checkable (R2).
+- **Qwen 4 audit artifacts (`ce5ee65`):** the audit run against the running
+  Qwen 4 (stamp 20261228T092501Z: 6 tasks ok, 14.10s wall, validate 7
+  passed 0 failed) is committed under `e2e-results/` — `wiring.model=qwen4`
+  on every task artifact and the post-run git snapshot on the two git tasks
+  (R2-002, capture branch).
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the

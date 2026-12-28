@@ -60,7 +60,12 @@ committed artifacts (see below).
 checks: run status ok; a guard verdict precedes every executed command
 (same command line, allow outcome, sequence number before the
 execution); the expected commands executed (and nothing outside the
-expected set); latency recorded; and for the gofmt task, the recorded
+expected set); latency recorded; the model that served the run is
+recorded in every task artifact and checked present and non-empty
+(`wiring.model` — captured from the provider reply envelope, never guessed;
+an absent model is an honest failure, never a fake value), with a
+run-level consistency annotation when the task artifacts disagree about
+the model; and for the gofmt task, the recorded
 `gofmt -l` output is empty — the command ran AND the check is clean
 (exit status alone is not a clean verdict, since `gofmt -l` exits 0
 while listing unformatted files). A directory's `summary.json` is
