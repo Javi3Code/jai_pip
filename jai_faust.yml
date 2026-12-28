@@ -133,6 +133,13 @@ context:
   links:
     - title: jai_pip on GitHub
       url: https://github.com/Javi3Code/jai_pip
+    # The sibling family is linked by documentation, not by manifest links:
+    # the README's "Linked products" section is the canonical, repo-relative
+    # map (and context.docs already lists this README). The faust link schema
+    # accepts only http(s):// or file:// URLs, and machine-local absolute
+    # file:// paths would not be portable — so this tracked manifest carries
+    # no machine-local links; the linked-products task route below surfaces
+    # the repo context slice on sibling/fathom/synergy task phrases.
   # Routes from a task phrase to the contract slice `jai_faust show --task`
   # needs: the repo's real task vocabulary, budgeted per route.
   tasks:
@@ -150,6 +157,10 @@ context:
       budget_tokens: 600
     - id: version-policy
       triggers: [version, bump, upgrade]
+      sections: [context]
+      budget_tokens: 300
+    - id: linked-products
+      triggers: [fathom, rhizoma, istari, sandbox, inference, sibling, synergy, community, linked]
       sections: [context]
       budget_tokens: 300
 

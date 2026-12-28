@@ -48,13 +48,17 @@ strictly its own:
   what runs.
 - **jai_sandbox executes the isolated command.** Isolated execution is the
   **default**: every command line the guard allows runs as one isolated exec
-  through the jai_sandbox MCP boundary (`cmd/jai-sandbox-mcp` over stdio,
-  `sandbox_exec`, protocol `2025-06-18`) — never through the local shell.
-  The server binary resolves Bin → `PIP_SANDBOX_MCP_BIN` →
-  `JAI_SANDBOX_MCP_BIN` → PATH `jai_sandbox_mcp_server` → PATH
-  `jai-sandbox-mcp`. With the sandbox on and no resolvable binary, PIP fails
-  with a named error before any command runs — it never executes a command
-  unsandboxed as a fallback.
+  through the jai_sandbox CLI boundary (`jai-sandbox exec [--timeout-ms N]
+  -- <argv...>`, one JSON result document on stdout: exit 0 carries the
+  `{exitCode, signal, stdout, stderr}` result — a non-zero guest exit is
+  data; exit 1 is a named denial `{isError, denied}`; exit 2 usage) — never
+  through the local shell. Egress is deny-by-default: PIP never passes
+  `--allow` or any egress policy. The CLI binary resolves Bin →
+  `PIP_SANDBOX_BIN` → PATH `jai-sandbox`; the retired MCP stdio surface's
+  names are deliberately not resolved. With the sandbox on and no
+  resolvable binary, PIP fails with a named error (stating the retired seam
+  and the owner action) before any command runs — it never executes a
+  command unsandboxed as a fallback.
 - **PIP orchestrates (PEP).** The mini loop resolves the contract, passes
   every command line through the guard gate first, dispatches the allowed
   command to the sandbox executor, and reports the outcome honestly. PIP
@@ -83,7 +87,7 @@ PIP is built on pinned base versions:
 | jai_faust | `v2.1.5` | a separate binary; PIP reads its contract only through the public interfaces (`faust/v1` envelopes, exit codes 0-5, `guard --stage pre-tool` verdicts) — the v2.1.3–v2.1.5 delta on those surfaces is additive or faust-side only (profiles faces PIP does not invoke; the /v2 module path move and `faust.lock` are faust-side) |
 | Rhizoma | `v2.5.0` | a separate CLI (`rhiz`, built from the Rust workspace `rhizoma-cli` since v2.x); the default memory adapter consumes only its public CLI surface (`rhiz search`, `rhiz context`), never its internal modules — the pin is the version that surface was verified against; the exit-code contract (0/1/2) and the search/context flags and envelopes are unchanged since `v2.1.0` |
 | jai_istari | `v1.4.0` | a stdlib-only Python package with no binary; the default trust adapter consumes only its public CLI surface (`python3 -m istari.saruman sbom` / `verify`), never its Python modules — the pin is the version that surface was verified against (the latest tag equals the pin; the `sbom`/`verify` commands and the `istari.saruman.sbom/v1` manifest schema are unchanged since `v1.3.0`, the v1.4.0 delta on `istari.saruman` being the additive `resolved-sbom` subcommand) |
-| jai_sandbox | commit `a723904` | pre-tag (no remote); honest note: at this commit jai_sandbox retired its MCP stdio surface by user decision — only the `jai-sandbox` CLI remains (`cmd/jai-sandbox`) — so the isolated-exec consumption seam is being adapted to the CLI surface as a separate follow-up work unit; until that seam lands, PIP's current MCP path cannot resolve its server binary at this commit and fails honestly with a named error — never a fake success; the pin records the locally installed/checked-out state |
+| jai_sandbox | commit `a723904` | pre-tag (no remote); at this commit jai_sandbox retired its MCP stdio surface by user decision — only the `jai-sandbox` CLI remains (`cmd/jai-sandbox`) — and PIP's isolated-exec seam is adapted to that CLI surface (`jai-sandbox exec`, commit `8156374`): deny-by-default egress, the retired MCP names are not resolved, and an absent binary fails honestly with a named error stating the retired seam and the owner action — never a fake success; the pin records the locally installed/checked-out state |
 | jai-inference (`omlx-client`) | `v0.4.0` | a separate CLI (`omlx-client`); the default provider adapter consumes only its public CLI surface (`chat --envelope`), and the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port — the pin is the version that surface was verified against; `v0.4.0` is the latest release tag (the local checkout carries untagged commits past it; the pin stays the tag) |
 
 The pins live in code as the `FaustVersion`, `RhizomaVersion`,
@@ -92,11 +96,58 @@ The pins live in code as the `FaustVersion`, `RhizomaVersion`,
 on drift. A pin is a deliberate request: it is updated only by a future wave
 that re-checks the consumption surfaces (faust/v1 envelope, exit codes 0-5,
 `guard --stage pre-tool` verdict shape, ACP/connector surface, Rhizoma
-adapter, jai_istari CLI surface, jai-inference CLI surface, jai_sandbox MCP
+adapter, jai_istari CLI surface, jai-inference CLI surface, jai_sandbox CLI
 surface) — never silently. The upgrade/readaptation
 policy is documented in
 [`docs/versions-policy.md`](docs/versions-policy.md) — tracked in the repo,
 the single source of truth for the pins.
+
+## Linked products
+
+PIP lives in the `jai_org_tools` family of sibling products; the
+[Built on](#built-on) table above pins the versions PIP consumes. This
+section maps the family and the synergy, verified against each sibling's
+own docs (READMEs/skills). Every entry below is a consumption through the
+sibling's public surface only — PIP never modifies, patches or forks any of
+them.
+
+| Product | What it is | How PIP links it |
+| --- | --- | --- |
+| jai_faust | the guard/harness PDP: `guard --stage pre-tool` precedes every executed command; `faust/v1` envelopes on every read; stable exit codes 0-5 | a separate binary; PIP reads its contract only through the public interfaces (pin `v2.1.5`) |
+| Rhizoma | local-first memory and retrieval for agents | the default memory backend through the public `rhiz` CLI (`rhiz search` / `rhiz context`), never its internal modules (pin `v2.5.0`) |
+| jai_istari | zero-trust defensive-security agent system, stdlib-only Python | consumed via `python3 -m istari.saruman sbom` / `verify` — the trust/provenance adapter (pin `v1.4.0`) |
+| jai_sandbox | thin isolated-execution boundary with deny-by-default egress | the `jai-sandbox` CLI `exec` seam runs every guard-allowed command isolated; its MCP stdio surface was retired — the retired names are not resolved and an absent binary is a named error (pin `a723904`) |
+| jai-inference | the JAI inference control layer (`omlx-client`) | the declared inference provider via `omlx-client chat --envelope` (pin `v0.4.0`) |
+| jai_fathom | the intelligent thinking space: a visual canvas where humans and agents build knowledge together | linked by documentation/context only — see below |
+| jai_community_manager | agentic publishing framework: contract-validated content, published only through a pull request | recorded as a future publish-procedure candidate — not a wiring |
+
+**Fathom linkage (honest status).** jai_fathom is a canvas where an idea
+starts messy, develops through conversation with agents and ends as a
+designed system; its discipline mirrors PIP's guard gate: agent actions are
+proposals with preview and human approval, never silent writes. Its core
+ships a frozen 41-tool MCP surface plus a 7-tool discovery surface built
+for context-constrained agents, and optional Rhizoma memory tools reusing
+the same `rhiz` store PIP already consumes (Node >= 22, pnpm;
+Apache-2.0-NC). PIP's linkage to fathom today is documentary/contextual:
+this section carries it (the repo contract's `linked-products` task route
+surfaces the repo context slice on fathom/synergy task phrases); a code
+seam (e.g. an MCP discovery client role, following the sandbox CLI
+precedent) is a future candidate, not claimed as wired.
+
+**Community manager.** jai_community_manager gates publication behind a
+pull request — agents draft and validate content, but merging the PR is the
+publish event, never a direct write. PIP records it as a future
+publish-procedure candidate (a `procedures` route for a publish flow), not
+a wiring: nothing in this wave publishes anything.
+
+The family is also carried in the repo contract, portably:
+`jai_faust.yml`'s `context` section lists this README as a context doc and
+declares a `linked-products` task route, so `jai_faust show --task` on a
+sibling/fathom/synergy phrase injects the repo's context slice. The faust
+link schema accepts only `http(s)://` or `file://` URLs, so the tracked
+manifest carries no machine-local links — this section is the canonical,
+repo-relative family map. The pins and their re-check policy are above and
+in [`docs/versions-policy.md`](docs/versions-policy.md).
 
 ## Declared adapter set
 
@@ -302,7 +353,7 @@ set](#declared-adapter-set)). Exit codes: `0` ok, `1` usage error (including an
 unknown or explicitly empty declared connector or adapter, or an invalid
 `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard deny, an
 unavailable `omlx-client` transport, a trust verification failure, or an
-unresolvable jai_sandbox MCP server binary with the sandbox on). The faust
+unresolvable jai-sandbox CLI binary with the sandbox on). The faust
 wiring resolves the contract through `jai_faust` and gates every command
 line through `guard --stage pre-tool`.
 
@@ -412,14 +463,14 @@ working repo against before executing any command; unset means no
 manifest — an honest skipped `TRUST_VERIFIED`) and the trust transport's
 istari repo root `PIP_ISTARI_ROOT` (see [Trust
 commands](#trust-commands)), and the isolated-execution
-switch `PIP_EXEC_SANDBOX` (unset or `1`: the jai_sandbox MCP boundary — the
-default; `0` or `off`: explicit opt-out to the local shell; any other value:
-the named configuration error) with the sandbox binary resolution env vars
-`PIP_SANDBOX_MCP_BIN` / `JAI_SANDBOX_MCP_BIN` (see [Trust
+switch `PIP_EXEC_SANDBOX` (unset or `1`: the jai_sandbox CLI boundary —
+the `jai-sandbox exec` seam, the default; `0` or `off`: explicit opt-out to
+the local shell; any other value: the named configuration error) with the
+sandbox binary resolution env var `PIP_SANDBOX_BIN` (see [Trust
 boundary](#trust-boundary)). Exit codes: `0` ok, `1` usage error (including
 an invalid `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard
 deny, an unavailable transport, a trust verification failure, or an
-unresolvable jai_sandbox MCP server binary with the sandbox on).
+unresolvable jai-sandbox CLI binary with the sandbox on).
 
 **Isolation statement.** The artifact installs nothing into the host and
 keeps no hidden host state. The only configuration surface is `-provider` /
@@ -430,7 +481,7 @@ role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, the trust
 manifest declaration `PIP_TRUST_MANIFEST` and the trust transport's istari
 repo root `PIP_ISTARI_ROOT`, the
 isolated-execution switch `PIP_EXEC_SANDBOX` and the sandbox binary
-resolution env vars `PIP_SANDBOX_MCP_BIN` / `JAI_SANDBOX_MCP_BIN`, and
+resolution env var `PIP_SANDBOX_BIN`, and
 jai_faust's own `FAUST_STATE_DIR` (consumed by jai_faust itself, never by
 PIP). The only
 writes are the proposed `jai_faust.yml` manifest in the target repo (the
