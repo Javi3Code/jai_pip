@@ -331,7 +331,10 @@ The current state on `main`: the provider-agnostic mini loop and `pip`
 CLI, the declared provider connector, the faust harness and guard gate,
 the config flow, deployable isolated packaging, the web mascot product
 (slices A–E: the desktop-pet shell, session management, persistent
-progression, the meta layer, the agent integration), the gadget SDK with
+progression, the meta layer, the agent integration), the mascot's idle
+gaze and pointer-following attention (commit `d33d4ec`: pure gaze logic +
+wiring, 12 new node tests — 397 total; not browser-verified visually),
+the gadget SDK with
 faust-declared connectors, the declared adapter set (inference, memory,
 trust) with the trust chain running in the loop and exposed in the CLI
 (`pip trust record` / `pip trust verify`), the personality prompt and the

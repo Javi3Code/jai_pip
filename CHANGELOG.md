@@ -301,6 +301,21 @@ bounding a runaway loop; the real protections (always-blocked tier shapes,
 the real binary: `validate --json` ok:true, and `show --task` untruncated
 (`over_budget`/`truncated` false) on all 28 declared trigger words.
 
+### Added — mascot idle gaze and pointer-following attention (2026-12-28) — `d33d4ec`
+
+The mascot's eyes were fixed at the origin; the gaze module gives them
+attention: seeded idle drift with micro-saccades, pointer-following through
+a spring-damped inertia bounded to the visor, a hold while the prompt is
+open, and a rest state under `prefers-reduced-motion`. Pure logic in
+`web/src/mascot/gaze.ts` with additive `GAZE` constants in the mascot
+contract (`web/src/mascot/contract.ts`) and wiring in `Mascot.tsx`
+(pointer position normalized +y up, leave/blur returns to idle, live
+reduced-motion initialized synchronously, eyes aim at the head world
+position each frame via `stepGaze`) — 12 new node tests, `web` npm test
+397/397 with typecheck and build green; specified in `design/pip-mascot.md`
+(local-only design doc, not committed). Pure logic + wiring only — not
+browser-verified visually.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
