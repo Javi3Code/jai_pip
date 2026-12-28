@@ -33,11 +33,14 @@ import (
 // p is the resumed run's provider when it speaks one (nil in the gated
 // wiring, where the executor runs the command lines): its re-run steps'
 // Act calls carry the retrieved memory context through the per-call
-// context (WithMemoryContext). mem carries the resolved memory adapter
-// (S3): the loop retrieves the memory context bundle for the record's
-// prompt before the first model call (the re-run steps' Act) —
-// best-effort, reported honestly; a nil adapter is an honest skip,
-// exactly like the fresh run.
+// context (WithMemoryContext). The resumed report carries the model
+// identity the provider observed in its re-run reply envelopes (S6),
+// exactly like the fresh run: re-read after every completed re-run step,
+// never guessed, never a previous run's observation. mem carries the
+// resolved memory adapter (S3): the loop retrieves the memory context
+// bundle for the record's prompt before the first model call (the re-run
+// steps' Act) — best-effort, reported honestly; a nil adapter is an
+// honest skip, exactly like the fresh run.
 //
 // tv carries the trust verification declaration (S4): when the trust
 // adapter is resolved and a manifest is declared, the resumed run verifies
@@ -209,6 +212,13 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 		})
 		results = append(results, fmt.Sprintf("%s => %s", step, out))
 		rep.Results = results
+		// Model identity (S6), mirroring the fresh run: re-read after every
+		// completed re-run step — a later reply envelope is the most recent
+		// observation, and the resumed report carries the models its own
+		// re-run actually observed, never a guessed or configured value. A
+		// provider without a model concept (or the gated wiring's nil
+		// provider) exposes none and the report carries no model.
+		rep.Model = observedModel(p)
 		persistState(st, stateRecord(rec.SessionID, rep, i, append([]string(nil), results...), session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{
