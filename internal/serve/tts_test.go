@@ -275,6 +275,9 @@ func TestTTSTimeout(t *testing.T) {
 	if !strings.Contains(strings.ToLower(pr.Error), "timed out") {
 		t.Errorf("error does not name the timeout condition:\n%s", pr.Error)
 	}
+	if !strings.Contains(pr.Error, "50ms") {
+		t.Errorf("error does not name the configured timeout duration (50ms):\n%s", pr.Error)
+	}
 }
 
 // TestTTSUpstreamBodyTooLarge pins the body cap: an upstream body beyond
@@ -351,6 +354,31 @@ func TestTTSDefaultUpstream(t *testing.T) {
 	if s.opts.TTSURL != DefaultTTSURL {
 		t.Errorf("resolved TTSURL = %q, want %q", s.opts.TTSURL, DefaultTTSURL)
 	}
+	if s.opts.TTSTimeout != DefaultTTSTimeout {
+		t.Errorf("resolved TTSTimeout = %s, want %s", s.opts.TTSTimeout, DefaultTTSTimeout)
+	}
+}
+
+// TestTTSDefaultTimeout pins the generous default bound for cold local
+// model loads/swaps: the exported constant is 5 minutes (observed warm TTS
+// is ~11.3s; the first call after a cold local TTS load failed at the
+// previous 60s bound with the load window running past 60s), and an
+// unset/empty TTSTimeout option resolves to it.
+func TestTTSDefaultTimeout(t *testing.T) {
+	if DefaultTTSTimeout != 5*time.Minute {
+		t.Errorf("DefaultTTSTimeout = %s, want 5m0s", DefaultTTSTimeout)
+	}
+	h, err := New(Options{
+		Dist:     t.TempDir(),
+		Repo:     fixtureRepo,
+		Provider: agent.StubProvider{},
+		Resolver: "stub",
+		// TTSTimeout intentionally zero: the default applies.
+	})
+	if err != nil {
+		t.Fatalf("New with the default TTS timeout: %v", err)
+	}
+	s := h.(*Server)
 	if s.opts.TTSTimeout != DefaultTTSTimeout {
 		t.Errorf("resolved TTSTimeout = %s, want %s", s.opts.TTSTimeout, DefaultTTSTimeout)
 	}

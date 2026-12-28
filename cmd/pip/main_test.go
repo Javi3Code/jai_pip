@@ -773,7 +773,7 @@ func TestRunServeHelpDescribesSubcommand(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (flag.ErrHelp; stderr: %s)", code, errBuf.String())
 	}
-	for _, want := range []string{"pip serve", "-addr", "127.0.0.1:8798", "-dist", "web/dist", "-stt-url", "127.0.0.1:8082", "POST /api/stt", "-repo", "-provider", "-resolver", "-faust-bin"} {
+	for _, want := range []string{"pip serve", "-addr", "127.0.0.1:8798", "-dist", "web/dist", "-stt-url", "127.0.0.1:8082", "-stt-timeout", "-tts-timeout", "3m0s", "5m0s", "POST /api/stt", "-repo", "-provider", "-resolver", "-faust-bin"} {
 		if !strings.Contains(errBuf.String(), want) {
 			t.Errorf("serve help does not mention %q:\n%s", want, errBuf.String())
 		}
@@ -815,6 +815,68 @@ func TestRunServeRejectsPositionalArgs(t *testing.T) {
 	code := run([]string{"serve", "-repo", fixtureRepo, "extra"}, &out, &errBuf)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+	}
+}
+
+// TestRunServeVoiceTimeoutFlagsWireIntoOptions pins the operator voice
+// timeout wiring: -stt-timeout/-tts-timeout (time.Duration) parse and land
+// in serve.Options — the startup line reports the resolved options, so it
+// proves the flag values reached Options, not just the flag variables.
+// The listener address carries an invalid port on purpose: the server
+// fails to start (exit 2) right after the wiring is reported, so the test
+// never binds a port and never blocks.
+func TestRunServeVoiceTimeoutFlagsWireIntoOptions(t *testing.T) {
+	t.Setenv("PIP_PRESET_FILE", filepath.Join(t.TempDir(), "absent-preset.json"))
+	var out, errBuf bytes.Buffer
+	code := run([]string{"serve", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub",
+		"-dist", t.TempDir(), "-addr", "127.0.0.1:99999",
+		"-stt-timeout", "90s", "-tts-timeout", "2m"}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (the invalid listener address fails the start; stderr: %s)", code, errBuf.String())
+	}
+	for _, want := range []string{"stt-timeout: 1m30s", "tts-timeout: 2m0s"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("startup line does not report the wired %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// TestRunServeInvalidVoiceTimeoutIsUsageError pins the honesty contract of
+// the voice timeout flags: a non-positive or unparseable -stt-timeout /
+// -tts-timeout is a usage error (exit 1) naming the flag — never a silent
+// fallback to the default and never a request-time surprise. (Negative
+// values use the -flag=value form: Go's flag package cannot take a
+// space-separated value starting with '-'.)
+func TestRunServeInvalidVoiceTimeoutIsUsageError(t *testing.T) {
+	t.Setenv("PIP_PRESET_FILE", filepath.Join(t.TempDir(), "absent-preset.json"))
+	cases := []struct {
+		name     string
+		flagArgs []string
+		flag     string
+	}{
+		{"zero stt timeout", []string{"-stt-timeout", "0s"}, "stt-timeout"},
+		{"negative stt timeout", []string{"-stt-timeout=-30s"}, "stt-timeout"},
+		{"zero tts timeout", []string{"-tts-timeout", "0s"}, "tts-timeout"},
+		{"negative tts timeout", []string{"-tts-timeout=-1m"}, "tts-timeout"},
+		{"unparseable stt timeout", []string{"-stt-timeout", "abc"}, "stt-timeout"},
+		{"unparseable tts timeout", []string{"-tts-timeout", "soon"}, "tts-timeout"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"serve", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub",
+				"-dist", t.TempDir(), "-addr", "127.0.0.1:99999"}, tc.flagArgs...)
+			var out, errBuf bytes.Buffer
+			code := run(args, &out, &errBuf)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1 (usage; stderr: %s)", code, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), tc.flag) {
+				t.Errorf("stderr does not name %q:\n%s", tc.flag, errBuf.String())
+			}
+			if out.Len() != 0 {
+				t.Errorf("stdout not empty on usage error: %q", out.String())
+			}
+		})
 	}
 }
 

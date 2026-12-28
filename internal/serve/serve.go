@@ -351,16 +351,27 @@ func ResolveSessionDir(flagValue string) string {
 const DefaultSTTURL = "http://127.0.0.1:8082"
 
 // DefaultSTTTimeout bounds the upstream STT call so a hung STT server
-// cannot pin the request.
-const DefaultSTTTimeout = 60 * time.Second
+// cannot pin the request. The default is a generous documented bound
+// covering cold local model loads/swaps: observed warm STT through the
+// bridge is ~31s (direct warm ~12s) and the frozen parakeet-tdt-0.6b-v3
+// cold load can exceed a minute, so 3 minutes covers the warm call with
+// ~6x headroom and cold swaps with generous margin. Operators override
+// it with `pip serve -stt-timeout`.
+const DefaultSTTTimeout = 3 * time.Minute
 
 // DefaultTTSURL is the default TTS upstream: the host's omlx audio runtime
 // loopback forwarder (stock local-audio-runtime).
 const DefaultTTSURL = "http://127.0.0.1:8082"
 
 // DefaultTTSTimeout bounds the upstream TTS call so a hung TTS server
-// cannot pin the request.
-const DefaultTTSTimeout = 60 * time.Second
+// cannot pin the request. The default is a generous documented bound
+// covering cold local model loads/swaps: observed warm TTS is ~11.3s and
+// the first call after a cold local TTS load failed at the previous 60s
+// bound (the load window ran past 60s and the retry succeeded ~11s
+// later), so 5 minutes covers the warm call with ~26x headroom and the
+// observed cold-load window many times over. Operators override it with
+// `pip serve -tts-timeout`.
+const DefaultTTSTimeout = 5 * time.Minute
 
 // sttModel is the frozen transcription model of the host's omlx runtime:
 // parakeet-tdt-0.6b-v3, model_type audio_stt.
@@ -417,12 +428,14 @@ type Options struct {
 	// STTURL is the STT upstream base URL the /api/stt bridge forwards to
 	// (the host's omlx forwarder; default http://127.0.0.1:8082).
 	STTURL string
-	// STTTimeout bounds the upstream STT call (default 60s).
+	// STTTimeout bounds the upstream STT call (default 3m — a generous
+	// bound covering cold local model loads; CLI: -stt-timeout).
 	STTTimeout time.Duration
 	// TTSURL is the TTS upstream base URL the /api/tts bridge forwards to
 	// (the host's omlx forwarder; default http://127.0.0.1:8082).
 	TTSURL string
-	// TTSTimeout bounds the upstream TTS call (default 60s).
+	// TTSTimeout bounds the upstream TTS call (default 5m — a generous
+	// bound covering cold local model loads/swaps; CLI: -tts-timeout).
 	TTSTimeout time.Duration
 }
 

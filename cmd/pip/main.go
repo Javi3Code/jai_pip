@@ -11,7 +11,7 @@
 //	pip preset clear [-preset <path>] --force
 //	pip trust record --out <manifest> [-repo <path>]
 //	pip trust verify --manifest <manifest> [-repo <path>]
-//	pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
+//	pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
 //
 // The `serve` subcommand bridges the browser prompt shell
 // to the loop: it serves the built web/dist assets and exposes
@@ -50,8 +50,9 @@
 // parakeet-tdt-0.6b-v3, answering {"ok": true, "text": ..., "exitCode": 0}
 // on success or {"ok": false, "error": ..., "exitCode": n} on failure —
 // honest 400s for a missing or non-wav capture, honest 502s when the STT
-// upstream fails, is unreachable or times out; never a silent fallback,
-// never fake text.
+// upstream fails, is unreachable or times out (the call is bounded by
+// -stt-timeout, default 3m0s — a generous bound covering cold local model
+// loads); never a silent fallback, never fake text.
 //
 // The TTS bridge adds POST /api/tts: JSON {"text": ...}
 // is forwarded to the host's omlx TTS upstream (-tts-url, default
@@ -59,8 +60,9 @@
 // Qwen3-TTS-12Hz-0.6B-Base-8bit, answering HTTP 200 audio/wav bytes on
 // success or {"ok": false, "error": ..., "exitCode": n} on failure —
 // honest 400s for empty/missing text, honest 502s when the TTS upstream
-// fails, is unreachable, times out or returns an empty body; never a
-// silent fallback, never fake audio.
+// fails, is unreachable, times out (the call is bounded by -tts-timeout,
+// default 5m0s — a generous bound covering cold local model loads/swaps)
+// or returns an empty body; never a silent fallback, never fake audio.
 //
 // The provider connector is declared, the provider is not baked in:
 // -provider names a registered connector (stub, echo, commands, or the
@@ -260,7 +262,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "       pip preset clear [-preset <path>] --force")
 		fmt.Fprintln(stderr, "       pip trust record --out <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip trust verify --manifest <manifest> [-repo <path>]")
-		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
+		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
@@ -493,6 +495,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	dist := fs.String("dist", "web/dist", "built web assets directory to serve (default: web/dist)")
 	sttURL := fs.String("stt-url", serve.DefaultSTTURL, "STT upstream base URL the /api/stt bridge forwards to (default: http://127.0.0.1:8082 — the host's omlx forwarder)")
 	ttsURL := fs.String("tts-url", serve.DefaultTTSURL, "TTS upstream base URL the /api/tts bridge forwards to (default: http://127.0.0.1:8082 — the host's omlx forwarder)")
+	sttTimeout := fs.Duration("stt-timeout", serve.DefaultSTTTimeout, "STT upstream call timeout — a generous bound covering cold local model loads (precedence: this flag > the default; must be positive)")
+	ttsTimeout := fs.Duration("tts-timeout", serve.DefaultTTSTimeout, "TTS upstream call timeout — a generous bound covering cold local model loads/swaps (precedence: this flag > the default; must be positive)")
 	sessionDir := fs.String("session-dir", "", "durable session state directory (precedence: this flag > env PIP_SESSION_DIR > the gitignored local default tmp/pip-sessions — sessions persist by default)")
 	repo := fs.String("repo", "", "path to the working repo the prompt loop runs against")
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
@@ -500,7 +504,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
+		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Serves the built web prompt shell (the -dist directory) and bridges the")
 		fmt.Fprintln(stderr, "browser to the agent loop: POST /api/prompt with body {\"prompt\": \"<text>\"}")
@@ -531,7 +535,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "is a success with \"text\": \"\") or {\"ok\": false, \"error\": ..., \"exitCode\": n}")
 		fmt.Fprintln(stderr, "on failure: 400 exitCode 1 for a missing or non-wav capture, 502 exitCode")
 		fmt.Fprintln(stderr, "2 when the STT upstream fails, is unreachable or times out — the error")
-		fmt.Fprintln(stderr, "names the failing component, never a silent fallback, never fake text.")
+		fmt.Fprintln(stderr, "names the failing component and the configured duration, never a silent")
+		fmt.Fprintln(stderr, "fallback, never fake text. The upstream call is bounded by -stt-timeout")
+		fmt.Fprintln(stderr, "(default 3m0s — a generous bound covering cold local model loads; the")
+		fmt.Fprintln(stderr, "observed warm call is ~31s); a non-positive value is a usage error.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "POST /api/tts bridges the TTS gadget: JSON body {\"text\": \"<text>\"}")
 		fmt.Fprintln(stderr, "is forwarded to the TTS upstream (-tts-url, default")
@@ -541,7 +548,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "success, or {\"ok\": false, \"error\": ..., \"exitCode\": n} on failure: 400")
 		fmt.Fprintln(stderr, "exitCode 1 for empty/missing text, 502 exitCode 2 when the TTS upstream")
 		fmt.Fprintln(stderr, "fails, is unreachable, times out or returns an empty body — the error")
-		fmt.Fprintln(stderr, "names the failing component, never a silent fallback, never fake audio.")
+		fmt.Fprintln(stderr, "names the failing component and the configured duration, never a silent")
+		fmt.Fprintln(stderr, "fallback, never fake audio. The upstream call is bounded by -tts-timeout")
+		fmt.Fprintln(stderr, "(default 5m0s — a generous bound covering cold local model loads/swaps;")
+		fmt.Fprintln(stderr, "the observed warm call is ~11s and a cold load exceeded the previous")
+		fmt.Fprintln(stderr, "60s bound); a non-positive value is a usage error.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "GET /api/gadgets lists the repo's faust-declared gadget connectors")
 		fmt.Fprintln(stderr, "(one per declared service, plus hook/procedure/budget), resolved")
@@ -582,7 +593,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the server is listening")
-		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter)")
+		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter,")
+		fmt.Fprintln(stderr, "     or a non-positive/unparseable -stt-timeout / -tts-timeout)")
 		fmt.Fprintln(stderr, "  2  server failure (the listener could not start or died)")
 		fs.PrintDefaults()
 	}
@@ -598,6 +610,21 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	case "faust", "stub":
 	default:
 		fmt.Fprintf(stderr, "pip serve: -resolver must be faust or stub, got %q\n", *resolver)
+		fs.Usage()
+		return 1
+	}
+	// The voice timeout flags are operator declarations with the same
+	// honesty as the rest: an unparseable value already fails the flag
+	// parse above (exit 1); a non-positive one is a named usage error here —
+	// never a silent fallback to the default and never a request-time
+	// surprise.
+	if *sttTimeout <= 0 {
+		fmt.Fprintf(stderr, "pip serve: -stt-timeout must be a positive duration, got %s\n", *sttTimeout)
+		fs.Usage()
+		return 1
+	}
+	if *ttsTimeout <= 0 {
+		fmt.Fprintf(stderr, "pip serve: -tts-timeout must be a positive duration, got %s\n", *ttsTimeout)
 		fs.Usage()
 		return 1
 	}
@@ -643,7 +670,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	}
 	applyRunPreset(p, declaredPresetPath)
 
-	handler, err := serve.New(serve.Options{
+	opts := serve.Options{
 		Dist:       *dist,
 		Repo:       *repo,
 		SessionDir: serve.ResolveSessionDir(*sessionDir),
@@ -654,13 +681,16 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		FaustBin:   *faustBin,
 		STTURL:     *sttURL,
 		TTSURL:     *ttsURL,
-	})
+		STTTimeout: *sttTimeout,
+		TTSTimeout: *ttsTimeout,
+	}
+	handler, err := serve.New(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, session-dir: %s, resolver: %s, provider: %s, stt-url: %s, tts-url: %s)\n",
-		*addr, *dist, *repo, serve.ResolveSessionDir(*sessionDir), *resolver, set.Inference, *sttURL, *ttsURL)
+	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, session-dir: %s, resolver: %s, provider: %s, stt-url: %s, tts-url: %s, stt-timeout: %s, tts-timeout: %s)\n",
+		*addr, *dist, *repo, opts.SessionDir, *resolver, set.Inference, opts.STTURL, opts.TTSURL, opts.STTTimeout, opts.TTSTimeout)
 	srv := &http.Server{Addr: *addr, Handler: handler}
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)

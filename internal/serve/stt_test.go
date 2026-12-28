@@ -280,6 +280,9 @@ func TestSTTTimeout(t *testing.T) {
 	if !strings.Contains(strings.ToLower(pr.Error), "timed out") {
 		t.Errorf("error does not name the timeout condition:\n%s", pr.Error)
 	}
+	if !strings.Contains(pr.Error, "50ms") {
+		t.Errorf("error does not name the configured timeout duration (50ms):\n%s", pr.Error)
+	}
 }
 
 // TestSTTRejectedRequests pins the 400 contract: a missing or empty file
@@ -367,5 +370,29 @@ func TestSTTDefaultUpstream(t *testing.T) {
 	s := h.(*Server)
 	if s.opts.STTURL != DefaultSTTURL {
 		t.Errorf("resolved STTURL = %q, want %q", s.opts.STTURL, DefaultSTTURL)
+	}
+}
+
+// TestSTTDefaultTimeout pins the generous default bound for cold local
+// model loads: the exported constant is 3 minutes (observed warm STT
+// through the bridge is ~31s; the cold parakeet-tdt-0.6b-v3 load can
+// exceed a minute), and an unset/empty STTTimeout option resolves to it.
+func TestSTTDefaultTimeout(t *testing.T) {
+	if DefaultSTTTimeout != 3*time.Minute {
+		t.Errorf("DefaultSTTTimeout = %s, want 3m0s", DefaultSTTTimeout)
+	}
+	h, err := New(Options{
+		Dist:     t.TempDir(),
+		Repo:     fixtureRepo,
+		Provider: agent.StubProvider{},
+		Resolver: "stub",
+		// STTTimeout intentionally zero: the default applies.
+	})
+	if err != nil {
+		t.Fatalf("New with the default STT timeout: %v", err)
+	}
+	s := h.(*Server)
+	if s.opts.STTTimeout != DefaultSTTTimeout {
+		t.Errorf("resolved STTTimeout = %s, want %s", s.opts.STTTimeout, DefaultSTTTimeout)
 	}
 }
