@@ -245,6 +245,23 @@ The core is implemented on `main` (commits through the hardening units):
   `Plan` and every `Act` — concurrent `pip serve` runs on one shared
   provider never race on it and never fold one request's context into
   another's prompts; pinned with durable `-race` probes.
+- **Config-flow follow-up wave** (commits `c5b88ca`, `c938bc8`): every
+  `jai_faust` call in the config flow runs under a bounded per-call
+  deadline (60s default, injectable `Options.CallTimeout`); `grant --propose`
+  retries at most 3 attempts only on failures the envelope marks retryable
+  (no sleep), and the exhaustion error names the owner's direct propose
+  command — PIP still never grants; a failed validate iteration rolls back
+  the manifest this run wrote (only its own bytes; the rollback is reported
+  on stderr, exit 2 unchanged, the violations named), a grant failure after
+  the manifest validated keeps the validated manifest and names the owner
+  command, and `invalid_purpose` truncates an out-of-range purpose or stops
+  honestly naming the real violation instead of burning the iteration
+  budget (see [Config flow](#config-flow)).
+- **Failure-report provenance** (commit `37b44b3`): failure returns carry
+  the provider name and, only where a reply was observed, the model the
+  provider actually reported — never guessed, never read from shared
+  provider state on pre-call paths; error texts, exit codes, event emission,
+  session records and serve envelopes are unchanged.
 
 The current state on `main`: the provider-agnostic mini loop and `pip`
 CLI, the declared provider connector, the faust harness and guard gate,
@@ -264,6 +281,7 @@ Nothing is published or installed; delivery remains the user's decision.
 ```sh
 go build -o pip ./cmd/pip   # Go 1.27 module, stdlib only; emits ./pip in the current directory
 ./pip -prompt "<text>" -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+    [-preset <path>]
 ```
 
 Declared connectors: `jai_inference` (default — jai-inference's
@@ -571,9 +589,16 @@ expertise flow:
    manifest is inspected and **never overwritten**.
 3. **Validate iteratively**: `validate --manifest <path> --json`; on exit 2
    the envelope's violations are parsed and known patterns fixed (name/short
-   re-sanitization, missing required fields) in a bounded loop (5
-   iterations). Unknown violations or budget exhaustion fail honestly,
-   naming the violations — never a fake success.
+   re-sanitization, missing required fields, an out-of-range purpose
+   truncated to 1000 characters) in a bounded loop (5
+   iterations). A purpose that already fits the accepted range cannot be
+   fixed by truncation: the loop stops honestly there, naming the real
+   violation instead of burning the budget. Unknown violations or budget
+   exhaustion fail honestly, naming the violations — never a fake success. A
+   failed iteration rolls back the manifest this run wrote — only the bytes
+   this run's own last write left, never foreign content and never a
+   pre-existing manifest — and reports the rollback on stderr; the failure
+   stays honest with the violations named and exit 2 unchanged.
 4. **Grant propose (propose-only)**: for the capabilities the proposed
    manifest declares (per jai_faust's declaration source — `commands.*` are
    guard-gated and `boundaries`/`budgets` are declarative, never
@@ -586,7 +611,20 @@ expertise flow:
    the owner runs `grant --allow`.* **PIP never runs `grant --allow`** —
    the agent never grants itself anything, on any path. A manifest that
    declares no capabilities reports zero proposals honestly instead of
-   faking one.
+   faking one. A transient failure is retried at most 3 attempts and only
+   when the faust envelope marks it retryable — no sleep, so the retries are
+   deterministic; a non-retryable failure, or a transient one that persists,
+   fails honestly: the exhaustion error names the failure, the attempts and
+   the owner's direct propose command
+   (`jai_faust grant --propose <cap-id> --requested-by pip --context "pip config flow"`),
+   and no proposal is ever faked. A grant failure after the manifest
+   validated keeps the validated manifest — it is not half-written state —
+   and the honest failure names the grant step and the owner command.
+
+Every `jai_faust` subprocess call of the flow runs under a bounded per-call
+deadline (60s default; `Options.CallTimeout` injects a shorter one, and a
+caller deadline earlier than the timeout wins): a hung binary fails
+honestly with a timeout error naming the bound, never a wait forever.
 
 Exit codes: `0` ok, `1` usage error, `2` loop failure (a manifest that does
 not validate, a failed grant proposal) — the same contract as the loop.

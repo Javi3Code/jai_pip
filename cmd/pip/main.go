@@ -2,15 +2,16 @@
 // loop on a repo and prints the report to stdout, and carries the faust
 // config expertise flow as the `config` subcommand.
 //
-// Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+// Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
 //
 //	pip config -repo <path> [-faust-bin <path>]
+//	pip resume [flags] <session-id>
 //	pip preset show [-preset <path>]
 //	pip preset init [-preset <path>] [-name <text>] [-reply-language <text>] [-address <text>] [-notes <text>] [--force]
 //	pip preset clear [-preset <path>] --force
 //	pip trust record --out <manifest> [-repo <path>]
 //	pip trust verify --manifest <manifest> [-repo <path>]
-//	pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+//	pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
 //
 // The `serve` subcommand bridges the browser prompt shell
 // to the loop: it serves the built web/dist assets and exposes
@@ -19,7 +20,22 @@
 // the frozen JSON contract {"ok": true, "response": ..., "exitCode": 0} on
 // success or {"ok": false, "error": ..., "exitCode": n} on failure — the
 // loop's honest error, never a silent fallback. It binds loopback by
-// default (127.0.0.1:8798) and exposes only those routes.
+// default (127.0.0.1:8798) and exposes only these routes: POST /api/prompt,
+// POST /api/stt, POST /api/tts, GET /api/gadgets, GET /api/sessions,
+// POST /api/cancel and POST /api/sessions/discard.
+//
+// The session management surface adds GET /api/sessions — lists the durable
+// session records in the declared session state directory, most recently
+// active first, with an honest empty list when the directory is not
+// declared or holds no records; POST /api/cancel — cancels a running run by
+// session id (the loop stops at the next step boundary or kills the current
+// step's child process, and the run answers through /api/prompt's existing
+// honest error path; an unknown or finished session is a named error, never
+// a fake success); and POST /api/sessions/discard — deletes a session's
+// record file, refusing a session with a run in flight (cancel it first —
+// a live run's record is never deleted under it). A prompt whose session id
+// already has a durable record continues that session's conversation; an
+// unknown session is a fresh run and no context is invented.
 //
 // GET /api/gadgets additionally lists the repo's faust-declared gadget
 // connectors (one per declared service, plus hook/procedure/budget) resolved
