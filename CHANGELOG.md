@@ -171,6 +171,29 @@ recorded harness follow-ups (`odd/tasks/pip-e2e-audit.md`, T1–T5):
   on every task artifact and the post-run git snapshot on the two git tasks
   (R2-002, capture branch).
 
+### Fixed — memory-context race on the shared provider (2026-12-28) — `db9c520`
+
+Closes the pre-existing concurrency advisory recorded in
+`odd/tasks/pip-preset-followups.md` L4 (risk item 4): `pip serve` keeps one
+provider instance across concurrent request handlers, and the loop set the
+retrieved memory context on the shared provider per run — concurrent runs
+could race on it and fold one request's memory context into another
+request's prompts.
+
+- **Per-call memory context:** the run's retrieved memory context is now
+delivered through the per-call context (`agent.WithMemoryContext` /
+`agent.MemoryContext(ctx)`) into `Plan` and every `Act`, including the
+resumed run's re-run steps — no shared provider state is mutated per run;
+the `jai_inference` provider's memory field and setter and the
+`agent.MemorySink` capability are removed, and prompts stay byte-identical
+with and without memory context (`internal/agent`, `internal/provider`).
+- **Durable concurrency probes:** 8 concurrent fresh runs on one shared
+provider and a concurrent resume + fresh run, each asserting it observes
+only its own retrieved document — clean under `go test -race`
+(`internal/agent/verifier_concurrency_probe_test.go`); the docs
+(`internal/agent/README.md`, the `internal/agent/faust.go` comment) describe
+the per-call seam.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
