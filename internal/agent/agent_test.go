@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
 const fixtureRepo = "testdata/fixture-repo"
@@ -251,6 +253,204 @@ func (p failingProvider) Act(ctx context.Context, prompt string, step string) (s
 		return "", fmt.Errorf("boom")
 	}
 	return "done: " + step, nil
+}
+
+// planFailingModelProvider observes a model identity in its Plan reply
+// envelope and then fails Plan: the provider/model provenance already
+// observed must survive the failure path — a run that fails at Plan still
+// proves which provider was wired and which model answered.
+type planFailingModelProvider struct {
+	modelProvider
+}
+
+func (p *planFailingModelProvider) Plan(ctx context.Context, prompt string, c Contract) ([]string, error) {
+	p.model = "qwen4" // the reply envelope was parsed: the model is observed
+	return nil, fmt.Errorf("plan envelope rejected")
+}
+
+// TestReportProvenanceOnPlanFailure pins the failure-path provenance rule:
+// when the loop fails at Plan, the returned report carries the provider
+// identity and the model the provider actually observed in its reply
+// envelope — the provenance is never discarded with the bare report — and
+// the error text stays exactly as before.
+func TestReportProvenanceOnPlanFailure(t *testing.T) {
+	rep, err := Run(context.Background(), "p", fixtureRepo, &planFailingModelProvider{}, StubResolver{})
+	if err == nil {
+		t.Fatal("Run with a failing Plan: expected error, got nil")
+	}
+	if !strings.HasPrefix(err.Error(), "plan: ") {
+		t.Errorf("error text changed: %q", err.Error())
+	}
+	if rep.Provider != "modelled" {
+		t.Errorf("failed Plan Report.Provider = %q, want %q", rep.Provider, "modelled")
+	}
+	if rep.Model != "qwen4" {
+		t.Errorf("failed Plan Report.Model = %q, want %q (the model observed in the reply envelope)", rep.Model, "qwen4")
+	}
+}
+
+// planFailingProvider fails Plan and exposes no model concept: the report
+// still carries the provider identity, and the model stays the honest
+// empty state.
+type planFailingProvider struct{}
+
+func (planFailingProvider) Name() string { return "planfail" }
+
+func (planFailingProvider) Plan(ctx context.Context, prompt string, c Contract) ([]string, error) {
+	return nil, fmt.Errorf("boom")
+}
+
+func (planFailingProvider) Act(ctx context.Context, prompt string, step string) (string, error) {
+	return "done: " + step, nil
+}
+
+// TestReportProvenanceOnPlanFailureWithoutModel pins the honest-none half
+// of the rule: a provider without a model concept (or one that observed no
+// model) fails Plan with the provider identity carried and no model — the
+// report never guesses a model.
+func TestReportProvenanceOnPlanFailureWithoutModel(t *testing.T) {
+	rep, err := Run(context.Background(), "p", fixtureRepo, planFailingProvider{}, StubResolver{})
+	if err == nil {
+		t.Fatal("Run with a failing Plan: expected error, got nil")
+	}
+	if rep.Provider != "planfail" {
+		t.Errorf("failed Plan Report.Provider = %q, want %q", rep.Provider, "planfail")
+	}
+	if rep.Model != "" {
+		t.Errorf("failed Plan Report.Model = %q, want the honest empty state", rep.Model)
+	}
+}
+
+// failingResolver fails every contract resolution.
+type failingResolver struct{}
+
+func (failingResolver) Resolve(ctx context.Context, repoPath string) (Contract, error) {
+	return Contract{}, fmt.Errorf("no contract here")
+}
+
+// TestReportProvenanceOnResolveFailure pins the pre-call failure rule: a
+// resolve failure carries the provider identity, and no model — no provider
+// call was made in this run, so no reply envelope was observed, and a
+// shared provider instance's earlier observation belongs to another run,
+// never to this report.
+func TestReportProvenanceOnResolveFailure(t *testing.T) {
+	rep, err := Run(context.Background(), "p", fixtureRepo, &modelProvider{model: "qwen4"}, failingResolver{})
+	if err == nil {
+		t.Fatal("Run with a failing resolver: expected error, got nil")
+	}
+	if !strings.HasPrefix(err.Error(), "resolve contract: ") {
+		t.Errorf("error text changed: %q", err.Error())
+	}
+	if rep.Provider != "modelled" {
+		t.Errorf("resolve failure Report.Provider = %q, want %q", rep.Provider, "modelled")
+	}
+	if rep.Model != "" {
+		t.Errorf("resolve failure Report.Model = %q, want the honest empty state (no reply observed in this run)", rep.Model)
+	}
+}
+
+// TestReportProvenanceOnTrustFailure pins the same pre-call rule on the
+// trust gate: a fail-closed trust verification stops the run before any
+// provider call, and the report carries the provider identity with no
+// model.
+func TestReportProvenanceOnTrustFailure(t *testing.T) {
+	manifest := writeManifestFile(t, t.TempDir())
+	a := &fakeTrustAdapter{err: fmt.Errorf("verify failed")}
+	rep, err := RunEventsPersisted(context.Background(), "p", fixtureRepo, &modelProvider{model: "qwen4"}, StubResolver{}, nil, nil, "", nil, TrustVerify{Adapter: a, Manifest: manifest})
+	if err == nil {
+		t.Fatal("Run with a failing trust adapter: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "trust verify") {
+		t.Errorf("error text changed: %q", err.Error())
+	}
+	if a.calls != 1 {
+		t.Errorf("trust Verify called %d times, want 1", a.calls)
+	}
+	if rep.Provider != "modelled" {
+		t.Errorf("trust failure Report.Provider = %q, want %q", rep.Provider, "modelled")
+	}
+	if rep.Model != "" {
+		t.Errorf("trust failure Report.Model = %q, want the honest empty state (no reply observed in this run)", rep.Model)
+	}
+}
+
+// TestResumeFailureReportCarriesProvenance pins the resume mirror of the
+// rule: a resumed run that fails before any re-run step (an inconsistent
+// record) still carries the provider identity on the report — the
+// provenance is never discarded with the bare report — and no model, no
+// reply envelope having been observed in the resumed run.
+func TestResumeFailureReportCarriesProvenance(t *testing.T) {
+	rec := session.Record{
+		SessionID:     "pip-bad-provenance",
+		Repo:          fixtureRepo,
+		Prompt:        "p",
+		Provider:      "recorded-provider",
+		Plan:          []string{"step one", "step two"},
+		LastCompleted: 5,
+		Results:       []string{"a", "b", "c", "d", "e", "f"},
+	}
+	p := &modelProvider{model: "qwen4"}
+	rep, err := Resume(context.Background(), rec, p, StubResolver{}, nil, nil, nil, TrustVerify{})
+	if err == nil {
+		t.Fatal("Resume with an inconsistent record: expected error, got nil")
+	}
+	if rep.Provider != "modelled" {
+		t.Errorf("resumed failure Report.Provider = %q, want %q", rep.Provider, "modelled")
+	}
+	if rep.Model != "" {
+		t.Errorf("resumed failure Report.Model = %q, want the honest empty state", rep.Model)
+	}
+}
+
+// TestResumeGatedFailureReportCarriesRecordedProvider pins the gated
+// resume mirror: the gated wiring speaks no provider, so the session's
+// recorded provider identity is the honest provenance carried on the
+// failure report — never discarded, never invented.
+func TestResumeGatedFailureReportCarriesRecordedProvider(t *testing.T) {
+	rec := session.Record{
+		SessionID:     "pip-bad-provenance-gated",
+		Repo:          fixtureRepo,
+		Prompt:        "p",
+		Provider:      "recorded-provider",
+		Plan:          []string{"step one", "step two"},
+		LastCompleted: 5,
+		Results:       []string{"a", "b", "c", "d", "e", "f"},
+	}
+	rep, err := ResumeGated(context.Background(), rec, StubResolver{}, nil, nil, nil, nil, TrustVerify{})
+	if err == nil {
+		t.Fatal("ResumeGated with an inconsistent record: expected error, got nil")
+	}
+	if rep.Provider != "recorded-provider" {
+		t.Errorf("gated resumed failure Report.Provider = %q, want %q", rep.Provider, "recorded-provider")
+	}
+	if rep.Model != "" {
+		t.Errorf("gated resumed failure Report.Model = %q, want the honest empty state", rep.Model)
+	}
+}
+
+// TestResumeResolveFailureReportCarriesProvenance pins the resume resolve
+// mirror: a resumed run whose contract resolution fails carries the
+// provider identity and no model — no provider call was made in the
+// resumed run.
+func TestResumeResolveFailureReportCarriesProvenance(t *testing.T) {
+	rec := session.Record{
+		SessionID:     "pip-resolve-bad",
+		Repo:          fixtureRepo,
+		Prompt:        "p",
+		Provider:      "recorded-provider",
+		Plan:          []string{"step one"},
+		LastCompleted: -1,
+	}
+	rep, err := Resume(context.Background(), rec, &modelProvider{model: "qwen4"}, failingResolver{}, nil, nil, nil, TrustVerify{})
+	if err == nil {
+		t.Fatal("Resume with a failing resolver: expected error, got nil")
+	}
+	if rep.Provider != "modelled" {
+		t.Errorf("resumed resolve failure Report.Provider = %q, want %q", rep.Provider, "modelled")
+	}
+	if rep.Model != "" {
+		t.Errorf("resumed resolve failure Report.Model = %q, want the honest empty state", rep.Model)
+	}
 }
 
 // TestRunPreservesCompletedStepsOnFailure pins the single-loop handoff: the

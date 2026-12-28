@@ -1226,7 +1226,11 @@ func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *sess
 		// local-shell fallback.
 		inner, err := agent.GatedInnerExecutor(s.opts.Repo)
 		if err != nil {
-			return agent.Report{}, err
+			// Failure provenance: no provider call was made — the report
+			// carries the configured provider identity and no model. The
+			// frozen error path (error text, exitCode 2, HTTP 502) is
+			// unchanged: the handler surfaces err, never this report.
+			return agent.Report{Provider: s.opts.Provider.Name()}, err
 		}
 		guarded := agent.GatedExecutor{
 			Guard:  agent.FaustGuard{Client: client, Dir: s.opts.Repo},

@@ -68,7 +68,12 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 			"duration_ms": durationMS(loopStart),
 			"error":       err.Error(),
 		})
-		return Report{}, fmt.Errorf("resolve contract: %w", err)
+		// Failure provenance (mirroring the fresh run): no provider call was
+		// made yet — the report carries the provider identity (the resumed
+		// run's provider, or the session's recorded provider in the gated
+		// wiring) and no model: no reply envelope was observed in the
+		// resumed run.
+		return failureProvenance(p, rec.Provider), fmt.Errorf("resolve contract: %w", err)
 	}
 	em.Emit(events.ContextResolved, map[string]any{
 		"outcome":     "ok",
@@ -87,7 +92,10 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 			"duration_ms": durationMS(loopStart),
 			"error":       err.Error(),
 		})
-		return Report{}, err
+		// Failure provenance (mirroring the fresh run): the resume stopped
+		// before any re-run step — the report carries the provider identity
+		// and no model (honest none).
+		return failureProvenance(p, rec.Provider), err
 	}
 	// Memory retrieval (S3), mirroring the fresh run: the loop retrieves
 	// the memory context bundle for the record's prompt through the
@@ -107,10 +115,16 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 	// line up with its plan fails honestly — never a silently wrong resume.
 	plan := rec.Plan
 	if rec.LastCompleted >= len(plan) || rec.LastCompleted < -1 {
-		return Report{}, fmt.Errorf("resume session %q: record inconsistent: last_completed %d out of range for a plan of %d step(s)", rec.SessionID, rec.LastCompleted, len(plan))
+		// Failure provenance (mirroring the fresh run): the record fails
+		// before any re-run step — the report carries the provider identity
+		// and no model (honest none).
+		return failureProvenance(p, rec.Provider), fmt.Errorf("resume session %q: record inconsistent: last_completed %d out of range for a plan of %d step(s)", rec.SessionID, rec.LastCompleted, len(plan))
 	}
 	if len(rec.Results) < rec.LastCompleted+1 {
-		return Report{}, fmt.Errorf("resume session %q: record inconsistent: %d result(s) for %d completed step(s)", rec.SessionID, len(rec.Results), rec.LastCompleted+1)
+		// Failure provenance (mirroring the fresh run): the record fails
+		// before any re-run step — the report carries the provider identity
+		// and no model (honest none).
+		return failureProvenance(p, rec.Provider), fmt.Errorf("resume session %q: record inconsistent: %d result(s) for %d completed step(s)", rec.SessionID, len(rec.Results), rec.LastCompleted+1)
 	}
 	em.Emit(events.PlanCreated, map[string]any{
 		"outcome":     "ok",

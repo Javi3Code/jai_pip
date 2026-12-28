@@ -188,6 +188,22 @@ func observedModel(p Provider) string {
 	return ""
 }
 
+// failureProvenance builds the additive report carried on a failure path
+// that fails before the loop observes any provider reply envelope: the
+// provider identity — the provider the run speaks when it has one, the
+// session's recorded provider otherwise — and no model identity. No reply
+// was observed in this run, so the report never carries a model it did not
+// observe: a shared provider instance's earlier observation belongs to
+// another run, never to this report. The failure paths stay byte-identical
+// on the wire (the CLI and serve discard the report on error and surface
+// the same error text and exit code); only the returned Report is enriched.
+func failureProvenance(p Provider, recorded string) Report {
+	if p != nil {
+		return Report{Provider: p.Name()}
+	}
+	return Report{Provider: recorded}
+}
+
 // Report is the loop's final output. Render is deterministic: the same
 // input always produces byte-identical text.
 type Report struct {
@@ -307,7 +323,10 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			"duration_ms": durationMS(loopStart),
 			"error":       err.Error(),
 		})
-		return Report{}, fmt.Errorf("resolve contract: %w", err)
+		// Failure provenance: no provider call was made yet — the report
+		// carries the provider identity and no model (honest none: no reply
+		// envelope was observed in this run).
+		return failureProvenance(p, ""), fmt.Errorf("resolve contract: %w", err)
 	}
 	em.Emit(events.ContextResolved, map[string]any{
 		"outcome":     "ok",
@@ -329,7 +348,9 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			"duration_ms": durationMS(loopStart),
 			"error":       err.Error(),
 		})
-		return Report{}, err
+		// Failure provenance: the run stopped before any provider call — the
+		// report carries the provider identity and no model (honest none).
+		return failureProvenance(p, ""), err
 	}
 	// Memory retrieval (S3): the loop retrieves the memory context bundle
 	// for the user's request through the declared memory adapter before the
@@ -362,7 +383,12 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			"duration_ms": durationMS(loopStart),
 			"error":       err.Error(),
 		})
-		return Report{}, fmt.Errorf("plan: %w", err)
+		// Failure provenance: the Plan call already ran — a provider that
+		// observed a model identity in its reply envelope carries it on the
+		// report (honest, never guessed); a provider without a model concept
+		// (or that observed none) carries the honest empty state. The error
+		// text and the exit code stay exactly as before.
+		return Report{Provider: p.Name(), Model: observedModel(p)}, fmt.Errorf("plan: %w", err)
 	}
 	em.Emit(events.PlanCreated, map[string]any{
 		"outcome":     "ok",
