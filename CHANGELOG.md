@@ -286,6 +286,21 @@ record):
   (the faust link schema accepts only http(s):// or file:// URLs; absolute
   file paths are not portable); `validate --json` stays ok:true.
 
+### Fixed — faust route budget fits its real injected content (2026-12-28) — `d6b6586`
+
+The `version-policy` task route truncated because its 300-token budget was
+far below the ~7176 tokens the route actually injects (the context section
+lists the docs and the `version-policy` procedure injects the full
+`docs/versions-policy.md`; the procedure's triggers cover every trigger of
+the route, so nothing was duplicated and no doc content was dropped). The
+route budget now fits the measured injection with honest headroom (300 →
+8000), and `max_writes_bytes` was relaxed 10 MiB → 50 MiB because 10 MiB
+blocked legitimate bulk writes (web build output, e2e artifacts) while still
+bounding a runaway loop; the real protections (always-blocked tier shapes,
+`deny_paths`, `protected_paths`) and `tooling` are unchanged. Verified with
+the real binary: `validate --json` ok:true, and `show --task` untruncated
+(`over_budget`/`truncated` false) on all 28 declared trigger words.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
