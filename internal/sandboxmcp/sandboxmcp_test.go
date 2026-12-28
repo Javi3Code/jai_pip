@@ -70,6 +70,7 @@ empty) exit 0 ;;
 abnormal) printf '%s\n' '{"exitCode":0,"signal":null,"stdout":"hi\n","stderr":""}'; exit 3 ;;
 iserror-at-zero) printf '%s\n' '{"isError":true,"denied":"weird deny at exit 0"}'; exit 0 ;;
 timeout) ( sleep 60 ) & cp=$!; if [ -n "$` + fakeCLIChildPidEnv + `" ]; then printf '%s' "$cp" > "$` + fakeCLIChildPidEnv + `"; fi; sleep 60 ;;
+mount-denied) printf '%s\n' '{"isError":true,"denied":"usage: --mount requires JAI_SANDBOX_MOUNT_ROOTS to include the mount source"}'; printf '%s\n' 'usage: --mount requires JAI_SANDBOX_MOUNT_ROOTS to include the mount source' >&2; exit 2 ;;
 *) printf '%s\n' 'fake cli: unknown mode' >&2; exit 2 ;;
 esac
 `
@@ -155,6 +156,119 @@ func TestExecTimeoutFlagSent(t *testing.T) {
 	}
 	if idx != 3 || args[1] != "--timeout-ms" || args[2] != "1500" {
 		t.Errorf("argv = %v, want [exec --timeout-ms 1500 -- echo hi]", args)
+	}
+}
+
+// TestExecOptionsMountsRendered pins the mount rendering (S2): each mount
+// rides as its own `--mount <src>:<dst>[:ro]` flag+value pair between the
+// optional --timeout-ms and the `--` terminator, in order, and NEVER
+// --allow (deny-by-default egress — a mount is a filesystem surface, never
+// an egress-policy surface).
+func TestExecOptionsMountsRendered(t *testing.T) {
+	bin, capture := fakeCLI(t, "success")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+	opts := ExecOptions{Mounts: []Mount{
+		{Src: "/host/repo", Dst: "/work", ReadOnly: true},
+		{Src: "/host/tools", Dst: "/tools"},
+	}}
+	outcome, err := c.ExecWithOptions(context.Background(), []string{"sh", "-c", "echo hi"}, 1500, opts)
+	if err != nil {
+		t.Fatalf("ExecWithOptions: unexpected error: %v", err)
+	}
+	if outcome.Kind != KindSuccess {
+		t.Fatalf("outcome kind = %v, want success", outcome.Kind)
+	}
+	args := readCapture(t, capture)
+	want := []string{"exec", "--timeout-ms", "1500",
+		"--mount", "/host/repo:/work:ro",
+		"--mount", "/host/tools:/tools",
+		"--", "sh", "-c", "echo hi"}
+	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("argv = %v, want %v", args, want)
+	}
+	for _, a := range args {
+		if a == "--allow" || strings.HasPrefix(a, "--allow=") || a == "--policy" || strings.HasPrefix(a, "--policy=") {
+			t.Errorf("argv carries an egress-policy surface (bypass): %v", args)
+		}
+	}
+}
+
+// TestExecOptionsZeroValueByteIdentical pins the PRESERVE rule of the
+// options seam: the zero ExecOptions renders exactly the plain argv —
+// byte-identical to Exec without options (exec [--timeout-ms N] -- argv).
+func TestExecOptionsZeroValueByteIdentical(t *testing.T) {
+	bin, capture := fakeCLI(t, "success")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+	if _, err := c.ExecWithOptions(context.Background(), []string{"echo", "hi"}, 0, ExecOptions{}); err != nil {
+		t.Fatalf("ExecWithOptions: unexpected error: %v", err)
+	}
+	args := readCapture(t, capture)
+	want := []string{"exec", "--", "echo", "hi"}
+	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("argv = %v, want %v (zero options must be byte-identical to the plain exec)", args, want)
+	}
+}
+
+// TestExecMountValidationFailsClosed pins the mount validation: a mount
+// with a relative or empty src/dst, or carrying whitespace, control
+// characters or a colon (ambiguous inside the single `src:dst[:ro]` argv
+// element), fails closed with the named ErrMountInvalid BEFORE any spawn.
+func TestExecMountValidationFailsClosed(t *testing.T) {
+	cases := []struct {
+		name  string
+		mount Mount
+	}{
+		{"empty src", Mount{Src: "", Dst: "/work"}},
+		{"empty dst", Mount{Src: "/host/repo", Dst: ""}},
+		{"relative src", Mount{Src: "repo", Dst: "/work"}},
+		{"relative dst", Mount{Src: "/host/repo", Dst: "work"}},
+		{"src whitespace", Mount{Src: "/ho st", Dst: "/work"}},
+		{"dst whitespace", Mount{Src: "/host/repo", Dst: "/wo rk"}},
+		{"src colon", Mount{Src: "/ho:st", Dst: "/work"}},
+		{"dst colon", Mount{Src: "/host/repo", Dst: "/wo:rk"}},
+		{"src control char", Mount{Src: "/ho\nst", Dst: "/work"}},
+		{"dst control char", Mount{Src: "/host/repo", Dst: "/wo\t/rk"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, capture := fakeCLI(t, "success") // would answer fine; must never be reached
+			c := &Client{Bin: bin, Timeout: 15 * time.Second}
+			outcome, err := c.ExecWithOptions(context.Background(), []string{"echo", "hi"}, 0, ExecOptions{Mounts: []Mount{tc.mount}})
+			if err == nil {
+				t.Fatal("invalid mount returned no error")
+			}
+			if outcome.Kind != KindError {
+				t.Errorf("outcome kind = %v, want error", outcome.Kind)
+			}
+			if !errors.Is(err, ErrMountInvalid) {
+				t.Errorf("error does not wrap ErrMountInvalid: %v", err)
+			}
+			if _, statErr := os.Stat(capture); statErr == nil {
+				t.Error("the CLI was spawned despite the invalid mount")
+			}
+		})
+	}
+}
+
+// TestExecUsageErrorSurfacesMountRootsDenial pins the honest surfacing of a
+// CLI mount denial (exit 2 usage): the CLI denial text names the owner
+// action (JAI_SANDBOX_MOUNT_ROOTS) and surfaces verbatim in the error —
+// never hidden, never a fallback.
+func TestExecUsageErrorSurfacesMountRootsDenial(t *testing.T) {
+	bin, _ := fakeCLI(t, "mount-denied")
+	c := &Client{Bin: bin, Timeout: 15 * time.Second}
+	outcome, err := c.ExecWithOptions(context.Background(), []string{"sh", "-c", "echo hi"}, 0,
+		ExecOptions{Mounts: []Mount{{Src: "/host/repo", Dst: "/work", ReadOnly: true}}})
+	if err == nil {
+		t.Fatal("mount denial returned no error")
+	}
+	if outcome.Kind != KindError {
+		t.Errorf("outcome kind = %v, want error", outcome.Kind)
+	}
+	for _, want := range []string{"usage", "JAI_SANDBOX_MOUNT_ROOTS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %q: %v", want, err)
+		}
 	}
 }
 

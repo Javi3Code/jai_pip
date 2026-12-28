@@ -6,10 +6,10 @@
 // integrate by invoking the Go CLI binary `jai-sandbox` (cmd/jai-sandbox)
 // with flags and reading the JSON result from stdout (jai_sandbox README,
 // "CLI integration contract (consumers)"). This client spawns the CLI once
-// per exec — `jai-sandbox exec [--timeout-ms N] -- <argv...>` — and maps its
-// documented contract fail closed. PIP never builds or vendors the CLI; the
-// runtime dependency is the microsandbox `msb` CLI on PATH (or
-// JAI_SANDBOX_MSB_BIN), which the CLI itself requires.
+// per exec — `jai-sandbox exec [--timeout-ms N] [--mount <src>:<dst>[:ro]]*
+// -- <argv...>` — and maps its documented contract fail closed. PIP never
+// builds or vendors the CLI; the runtime dependency is the microsandbox
+// `msb` CLI on PATH (or JAI_SANDBOX_MSB_BIN), which the CLI itself requires.
 //
 // The CLI contract (jai_sandbox README): stdout carries ONLY one JSON
 // result document; all diagnostics go to stderr; exit codes 0/1/2 —
@@ -57,10 +57,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // BinEnvVar is pip's override for the jai-sandbox CLI binary path (flag →
@@ -203,16 +205,106 @@ func (b *capBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-// execArguments builds the CLI invocation: exec [--timeout-ms N] --
-// <command...>. The guest argv is opaque after the `--` terminator and is
-// carried as an argv array (never a shell string). No --allow and no policy
+// Mount is one host→guest directory mount for a single exec, rendered on
+// the CLI invocation as its own `--mount <src>:<dst>[:ro]` flag+value pair.
+// A mount exposes a host directory to the guest; consumers mount
+// directories read-only when the source must not be writable from inside
+// the guest. A mount is a filesystem surface, never an egress-policy
+// surface: the client never passes --allow for one.
+type Mount struct {
+	// Src is the absolute host path.
+	Src string
+	// Dst is the absolute guest path.
+	Dst string
+	// ReadOnly mounts the source read-only (`:ro`).
+	ReadOnly bool
+}
+
+// ExecOptions carries per-exec options beyond the command argv and the
+// guest timeout. The zero value is the plain exec: the rendered argv is
+// byte-identical to Exec without options.
+type ExecOptions struct {
+	// Mounts are the host→guest directory mounts, in order.
+	Mounts []Mount
+}
+
+// ErrMountInvalid is the named fail-closed error for an invalid mount
+// specification: the source and destination must both be absolute, and
+// neither may carry whitespace, control characters or a colon (the
+// `src:dst[:ro]` rendering is one argv element — an ambiguous path could
+// not be represented honestly). An invalid mount fails closed BEFORE any
+// spawn: the exec does not run rather than guess.
+var ErrMountInvalid = errors.New("sandboxmcp: invalid mount specification")
+
+// validateMounts fails closed on the first invalid mount specification.
+func validateMounts(mounts []Mount) error {
+	for i, m := range mounts {
+		if err := validateMount(m); err != nil {
+			return fmt.Errorf("mount #%d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// validateMount validates one mount specification fail closed: absolute
+// src/dst, and no character that cannot be represented honestly inside the
+// single `src:dst[:ro]` argv element.
+func validateMount(m Mount) error {
+	switch {
+	case m.Src == "":
+		return fmt.Errorf("%w: source is empty", ErrMountInvalid)
+	case m.Dst == "":
+		return fmt.Errorf("%w: destination is empty", ErrMountInvalid)
+	case !filepath.IsAbs(m.Src):
+		return fmt.Errorf("%w: source %q is not absolute", ErrMountInvalid, m.Src)
+	case !filepath.IsAbs(m.Dst):
+		return fmt.Errorf("%w: destination %q is not absolute", ErrMountInvalid, m.Dst)
+	case mountPathAmbiguous(m.Src):
+		return fmt.Errorf("%w: source %q carries whitespace, control characters or a colon", ErrMountInvalid, m.Src)
+	case mountPathAmbiguous(m.Dst):
+		return fmt.Errorf("%w: destination %q carries whitespace, control characters or a colon", ErrMountInvalid, m.Dst)
+	}
+	return nil
+}
+
+// mountPathAmbiguous reports whether p carries a character that cannot be
+// represented honestly inside the single `--mount <src>:<dst>[:ro]` argv
+// element: a colon (it would corrupt the src:dst[:ro] shape), any
+// whitespace, or any control character.
+func mountPathAmbiguous(p string) bool {
+	for _, r := range p {
+		if r == ':' || unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// renderMount renders one mount as the `src:dst[:ro]` shape the CLI
+// consumes.
+func renderMount(m Mount) string {
+	s := m.Src + ":" + m.Dst
+	if m.ReadOnly {
+		s += ":ro"
+	}
+	return s
+}
+
+// execArguments builds the CLI invocation: exec [--timeout-ms N]
+// [--mount <src>:<dst>[:ro]]* -- <command...>. Mounts ride between the
+// optional timeout and the `--` terminator, one flag+value pair each, in
+// order. The guest argv is opaque after the `--` terminator and is carried
+// as an argv array (never a shell string). No --allow and no policy
 // surface is ever passed: the egress policy is derived server-side from the
 // allow flags only, and an empty allow list means no egress at all
 // (deny-by-default).
-func execArguments(command []string, timeoutMs int) []string {
+func execArguments(command []string, timeoutMs int, opts ExecOptions) []string {
 	args := []string{"exec"}
 	if timeoutMs > 0 {
 		args = append(args, "--timeout-ms", strconv.Itoa(timeoutMs))
+	}
+	for _, m := range opts.Mounts {
+		args = append(args, "--mount", renderMount(m))
 	}
 	args = append(args, "--")
 	return append(args, command...)
@@ -222,7 +314,9 @@ func execArguments(command []string, timeoutMs int) []string {
 // `jai-sandbox exec [--timeout-ms N] -- <command...>` once, captures the
 // single JSON result document from stdout, and maps the documented
 // contract fail closed. timeoutMs is the optional guest timeout in
-// milliseconds; zero or negative omits it (the CLI default applies).
+// milliseconds; zero or negative omits it (the CLI default applies). This
+// is the plain exec: the rendered argv is byte-identical to
+// ExecWithOptions with the zero ExecOptions (no mounts).
 //
 // The mapping is fail closed: only exit 0 with a complete, well-formed
 // success document is a success outcome (a non-zero guest exit code is
@@ -231,8 +325,24 @@ func execArguments(command []string, timeoutMs int) []string {
 // empty stdout, a deny-shaped document at exit 0, timeout, spawn failure,
 // missing binary) is an error outcome — never a success.
 func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Outcome, error) {
+	return c.ExecWithOptions(ctx, command, timeoutMs, ExecOptions{})
+}
+
+// ExecWithOptions runs ONE isolated exec with per-exec options: each mount
+// in opts.Mounts rides as its own `--mount <src>:<dst>[:ro]` flag+value
+// pair between the optional --timeout-ms and the `--` terminator. Mount
+// validation is local and fails closed BEFORE any spawn (ErrMountInvalid);
+// a CLI mount denial (usage exit 2) surfaces the CLI denial text verbatim
+// (it names the owner action, e.g. JAI_SANDBOX_MOUNT_ROOTS). The zero
+// ExecOptions renders the plain exec argv — byte-identical to Exec.
+//
+// The fail-closed mapping is exactly the one Exec documents.
+func (c *Client) ExecWithOptions(ctx context.Context, command []string, timeoutMs int, opts ExecOptions) (Outcome, error) {
 	fail := func(err error) (Outcome, error) {
 		return Outcome{Kind: KindError, Err: err}, err
+	}
+	if err := validateMounts(opts.Mounts); err != nil {
+		return fail(err)
 	}
 	bin, err := c.binary()
 	if err != nil {
@@ -248,7 +358,7 @@ func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Out
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.Command(bin, execArguments(command, timeoutMs)...)
+	cmd := exec.Command(bin, execArguments(command, timeoutMs, opts)...)
 	// The CLI runs in its OWN process group so a timed-out session can
 	// kill the CLI's whole tree — the CLI's own children (the msb guest
 	// invocation) with it: no orphan holds the result pipes open (which
@@ -322,8 +432,20 @@ func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Out
 		return outcome, nil
 	case 2:
 		// Usage/invalid input: the client built a bad invocation — an
-		// error outcome, never a success.
-		return fail(fmt.Errorf("sandboxmcp: CLI usage error (exit 2): %s", strings.TrimSpace(firstLine(stdout.buf.String(), stderr.buf.String()))))
+		// error outcome, never a success. The CLI denial text surfaces
+		// verbatim (it names the owner action — e.g. JAI_SANDBOX_MOUNT_ROOTS
+		// for a mount the configured roots do not allow), parsed from the
+		// denied field when stdout carries the usage document.
+		msg := firstLine(stdout.buf.String(), stderr.buf.String())
+		if trimmed := bytes.TrimSpace(stdout.buf.Bytes()); len(trimmed) > 0 {
+			var doc struct {
+				Denied string `json:"denied"`
+			}
+			if json.Unmarshal(trimmed, &doc) == nil && strings.TrimSpace(doc.Denied) != "" {
+				msg = doc.Denied
+			}
+		}
+		return fail(fmt.Errorf("sandboxmcp: CLI usage error (exit 2): %s", strings.TrimSpace(msg)))
 	default:
 		// Any other non-zero exit is a failure even when stdout carried a
 		// well-formed document — the consumer rule: a non-zero exit or

@@ -15,6 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 
 	"github.com/Javi3Code/jai_pip/internal/sandboxmcp"
 )
@@ -55,21 +60,38 @@ func SandboxExecEnabled() (bool, error) {
 var (
 	// ErrSandboxExec is the named error for every sandbox execution
 	// failure: CLI invocation failure, missing binary, timeout, malformed
-	// result, usage error, abnormal CLI exit. It never falls back to the
-	// local shell.
+	// result, usage error, abnormal CLI exit, a CLI mount denial (whose
+	// denial text — naming the JAI_SANDBOX_MOUNT_ROOTS owner action —
+	// surfaces verbatim inside it). It never falls back to the local shell.
 	ErrSandboxExec = errors.New("sandbox execution failed")
 	// ErrSandboxDenied is the named error for the boundary's fail-closed
 	// deny verdict (exit 1 {isError:true, denied}) — a verdict, not a
 	// transport error: the command is blocked, never executed.
 	ErrSandboxDenied = errors.New("sandbox denied the command")
-	// ErrSandboxAttrsUnsupported is the named error for a declared
-	// command carrying cwd/env attributes across the sandbox boundary:
-	// the jai-sandbox CLI exec surface carries only the command argv and
-	// the guest timeout, so the attributes cannot be honored. The command
-	// does not run — silently dropping a declared cwd or env would
-	// execute it in the wrong place, so the boundary fails closed.
-	ErrSandboxAttrsUnsupported = errors.New("sandbox execution cannot honor declared cwd/env attributes")
+	// ErrSandboxRepoDirMissing is the named fail-closed error for a
+	// declared cwd/env that requires the repo-root mount when the executor
+	// has no existing repo root directory to mount: the command does not
+	// run — an unmountable boundary fails closed, never a host-shell
+	// fallback.
+	ErrSandboxRepoDirMissing = errors.New("sandbox execution requires an existing repo root directory to mount")
+	// ErrSandboxEnvInvalid is the named fail-closed error for a declared
+	// env key that is not a valid POSIX identifier
+	// (^[A-Za-z_][A-Za-z0-9_]*$): the guest wrapper exports keys verbatim
+	// and a non-identifier cannot be exported honestly, so the command does
+	// not run.
+	ErrSandboxEnvInvalid = errors.New("declared env key is not a valid POSIX identifier")
+	// ErrSandboxCwdUnrepresentable is the named fail-closed error for a
+	// declared cwd that passed the containment boundary but cannot be
+	// mapped to a guest path under the read-only repo mount: the command
+	// does not run rather than guess the mapping.
+	ErrSandboxCwdUnrepresentable = errors.New("declared cwd cannot be represented inside the sandbox guest")
 )
+
+// guestRepoMountDst is the guest path the repo root is mounted at when a
+// declared cwd/env crosses the sandbox boundary (S2): the repo root is
+// mounted READ-ONLY there and the in-guest wrapper cds into the mapped
+// directory before the unchanged command line.
+const guestRepoMountDst = "/work"
 
 // SandboxExecutor executes a command line through the jai_sandbox CLI
 // boundary: one isolated exec per command, fail-closed. It is the inner
@@ -81,25 +103,28 @@ type SandboxExecutor struct {
 	// A nil client fails
 	// closed with a named error — never a fallback to the local shell.
 	Client *sandboxmcp.Client
+	// Dir is the repo root the executor was configured with: it anchors
+	// the declared cwd resolution exactly like ShellExecutor.Dir and is
+	// the host directory mounted READ-ONLY at the guest /work when a
+	// declared cwd/env crosses the boundary. Empty or not an existing
+	// directory fails closed (ErrSandboxRepoDirMissing) when the declared
+	// attrs require the mount.
+	Dir string
 }
 
 // Execute implements Executor: the command line runs as one isolated exec
-// through the sandbox boundary (`jai-sandbox exec -- sh -c <cmdline>`). The
-// declared timeout_s rides as the guest --timeout-ms; declared cwd/env
-// attributes are rejected fail-closed (ErrSandboxAttrsUnsupported) because
-// the CLI surface cannot carry them.
+// through the sandbox boundary. The declared timeout_s rides as the guest
+// --timeout-ms. Declared cwd/env attributes are HONORED across the boundary
+// (S2): the repo root is mounted read-only at the guest /work and the
+// guarded command line runs inside the guest shell from the mapped
+// directory with the declared env exported (POSIX-safe quoting; env keys
+// validated). Commands with NO declared cwd/env keep the plain argv path
+// (no mount, no wrapper). The guard verdict still precedes execution; the
+// command line itself is never rewritten on the host. Every failure fails
+// closed with a named error — never a fallback to the host shell.
 func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
 	if s.Client == nil {
 		return "", fmt.Errorf("%w: sandbox executor has no client: the command does not run (fail closed, never a local-shell fallback)", ErrSandboxExec)
-	}
-	if attrs.Cwd != "" || len(attrs.Env) > 0 {
-		// The jai-sandbox CLI exec surface carries only the command argv
-		// and the guest timeout: a declared cwd or env cannot be honored
-		// across the boundary. Silently dropping them would execute the
-		// command in the wrong place with the wrong environment, so the
-		// boundary fails closed with a named error.
-		return "", fmt.Errorf("%w: declared cwd %q / env %v cannot be honored across the sandbox boundary; the command does not run (fail closed)",
-			ErrSandboxAttrsUnsupported, attrs.Cwd, attrs.Env)
 	}
 	// Declared timeout_s rides as the guest timeout (--timeout-ms); zero
 	// means the CLI default applies (the client's session timeout bounds
@@ -111,11 +136,42 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 	// The command line runs as one isolated exec: sh -c preserves the
 	// command line's shell semantics inside the sandbox, exactly as the
 	// local executor runs it through the system shell.
-	outcome, err := s.Client.Exec(ctx, []string{"sh", "-c", cmdline}, timeoutMs)
+	command := []string{"sh", "-c", cmdline}
+	var opts sandboxmcp.ExecOptions
+	if attrs.Cwd != "" || len(attrs.Env) > 0 {
+		// Declared attrs cross the boundary honestly (S2): the repo root
+		// is mounted read-only at the guest /work and the guest wrapper
+		// cds into the mapped directory with the declared env exported.
+		// The guard verdict already preceded; only the in-guest wrapper
+		// differs — the command line itself is unchanged. Every failure
+		// below fails closed with a named error, never a host-shell
+		// fallback.
+		if s.Dir == "" {
+			return "", fmt.Errorf("%w: the sandbox executor has no repo root directory; the declared cwd/env cannot be mounted into the guest; the command does not run (fail closed)", ErrSandboxRepoDirMissing)
+		}
+		if fi, statErr := os.Stat(s.Dir); statErr != nil {
+			return "", fmt.Errorf("%w: repo root %q: %v; the command does not run (fail closed)", ErrSandboxRepoDirMissing, s.Dir, statErr)
+		} else if !fi.IsDir() {
+			return "", fmt.Errorf("%w: repo root %q is not a directory; the command does not run (fail closed)", ErrSandboxRepoDirMissing, s.Dir)
+		}
+		guestCwd, err := sandboxGuestCwd(s.Dir, attrs.Cwd)
+		if err != nil {
+			return "", err
+		}
+		exports, err := sandboxEnvExports(attrs.Env)
+		if err != nil {
+			return "", err
+		}
+		command = []string{"sh", "-c", wrapGuestCommand(guestCwd, exports, cmdline)}
+		opts = sandboxmcp.ExecOptions{Mounts: []sandboxmcp.Mount{{Src: s.Dir, Dst: guestRepoMountDst, ReadOnly: true}}}
+	}
+	outcome, err := s.Client.ExecWithOptions(ctx, command, timeoutMs, opts)
 	if err != nil {
 		// CLI failure, missing binary, timeout, malformed result, usage
-		// error, abnormal exit: the named fail-closed error. Never a
-		// silent fallback to the local shell.
+		// error (including a CLI mount denial — its text naming
+		// JAI_SANDBOX_MOUNT_ROOTS surfaces verbatim inside), abnormal exit:
+		// the named fail-closed error. Never a silent fallback to the local
+		// shell.
 		return "", fmt.Errorf("%w: %q: %w", ErrSandboxExec, cmdline, err)
 	}
 	switch outcome.Kind {
@@ -138,7 +194,14 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 		if *res.ExitCode != 0 {
 			// A non-zero exit code is data inside a well-formed
 			// success result — but at the executor seam it is a failed
-			// command, named honestly with its output.
+			// command, named honestly with its output. The guest stderr
+			// detail rides too (S3): a missing guest toolchain (a bare
+			// alpine guest has no gofmt: exit 127, `sh: gofmt: not
+			// found`) must be visible and actionable — never hidden, never
+			// a fake success.
+			if detail := strings.TrimSpace(res.Stderr); detail != "" {
+				return output, fmt.Errorf("%q: sandbox exec exited with code %d (stderr: %s)", cmdline, *res.ExitCode, truncateErrorDetail(detail))
+			}
 			return output, fmt.Errorf("%q: sandbox exec exited with code %d", cmdline, *res.ExitCode)
 		}
 		return output, nil
@@ -147,6 +210,130 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 		// closed, never a success.
 		return "", fmt.Errorf("%w: %q: unknown sandbox outcome kind %v (fail closed)", ErrSandboxExec, cmdline, outcome.Kind)
 	}
+}
+
+// truncateErrorDetail caps a guest stderr detail in an error message so a
+// runaway stderr cannot bloat the surfaced error.
+func truncateErrorDetail(s string) string {
+	if len(s) > 200 {
+		return s[:200] + "…"
+	}
+	return s
+}
+
+// sandboxEnvKeyPattern is the valid declared env key shape: a POSIX
+// identifier (^[A-Za-z_][A-Za-z0-9_]*$). Any other key fails closed — the
+// guest wrapper exports keys verbatim and a non-identifier cannot be
+// exported honestly.
+var sandboxEnvKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// sandboxEnvExports renders the declared env as POSIX-safe exports for the
+// guest wrapper shell: keys sorted deterministically, values single-quoted
+// with the POSIX embedded-quote escape (each quote becomes quote,
+// backslash, quote, quote) — a value is never injected unquoted and the
+// host shell never interpolates it. Empty env → empty string (no export
+// segment in the wrapper).
+func sandboxEnvExports(env map[string]string) (string, error) {
+	if len(env) == 0 {
+		return "", nil
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // deterministic export order
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if !sandboxEnvKeyPattern.MatchString(k) {
+			return "", fmt.Errorf("%w: %q; the command does not run (fail closed)", ErrSandboxEnvInvalid, k)
+		}
+		parts = append(parts, "export "+k+"="+posixSingleQuote(env[k]))
+	}
+	return strings.Join(parts, " && "), nil
+}
+
+// posixSingleQuote quotes s for POSIX sh: single quotes with the embedded-
+// quote escape (each quote becomes quote, backslash, quote, quote). The
+// result is always single-quoted, so the content is literal — never
+// host-shell interpolation.
+func posixSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// wrapGuestCommand builds the in-guest wrapper: cd into the mapped
+// directory, export the declared env, then the UNCHANGED guarded command
+// line. The cd is always present — explicit even at the repo root (/work).
+func wrapGuestCommand(guestCwd, exports, cmdline string) string {
+	parts := []string{"cd " + posixSingleQuote(guestCwd)}
+	if exports != "" {
+		parts = append(parts, exports)
+	}
+	parts = append(parts, cmdline)
+	return strings.Join(parts, " && ")
+}
+
+// sandboxGuestCwd resolves a declared cwd against the repo root exactly
+// like ShellExecutor (rel against the repo root, abs used as-is; the same
+// symlink-resolving containment rule with ErrCwdEscapesRepo BEFORE any
+// sandbox spawn) and maps it to its guest path under the read-only repo
+// mount: the repo root → /work, an in-repo directory → /work/<rel>.
+func sandboxGuestCwd(repoRoot, declared string) (string, error) {
+	dir := declared
+	if !filepath.IsAbs(declared) {
+		dir = filepath.Join(repoRoot, declared)
+	}
+	// Fail-closed containment boundary, mirroring ShellExecutor: an
+	// escaping declared cwd is rejected with the named error BEFORE any
+	// sandbox spawn.
+	escapes, probeErr := cwdEscapesRepo(repoRoot, dir)
+	if escapes {
+		if probeErr != nil {
+			return "", fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q (case-sensitivity probe degraded, exact comparison applied: %v)",
+				ErrCwdEscapesRepo, declared, dir, repoRoot, probeErr)
+		}
+		return "", fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q",
+			ErrCwdEscapesRepo, declared, dir, repoRoot)
+	}
+	if filepath.Clean(dir) == filepath.Clean(repoRoot) {
+		return guestRepoMountDst, nil
+	}
+	rel, err := inRepoRel(repoRoot, dir)
+	if err != nil {
+		return "", fmt.Errorf("%w: declared cwd %q resolves to %q inside the repo root %q but cannot be mapped to a guest path (%v); the command does not run (fail closed)",
+			ErrSandboxCwdUnrepresentable, declared, dir, repoRoot, err)
+	}
+	return path.Join(guestRepoMountDst, filepath.ToSlash(rel)), nil
+}
+
+// inRepoRel computes the in-repo relative path of dir under repoRoot on
+// three footings, in order: the exact cleaned paths; the symlink-resolved
+// paths (a symlinked component must not break the mapping); and the
+// case-folded paths (a case-insensitive filesystem may allow a
+// case-differing in-repo cwd — cwdEscapesRepo corroborated directory
+// identity when it allowed via case folding; on a case-sensitive guest the
+// folded path may not exist and the guest fails honestly). The first
+// footing that does not escape wins; none → fail closed.
+func inRepoRel(repoRoot, dir string) (string, error) {
+	if rel, err := filepath.Rel(filepath.Clean(repoRoot), filepath.Clean(dir)); err == nil && !relEscapes(rel) {
+		return rel, nil
+	}
+	rRoot, rootOK := resolveExistingPath(repoRoot)
+	rDir, dirOK := resolveExistingPath(dir)
+	if rootOK && dirOK {
+		if rel, err := filepath.Rel(rRoot, rDir); err == nil && !relEscapes(rel) {
+			return rel, nil
+		}
+	}
+	fRel, err := filepath.Rel(strings.ToLower(filepath.Clean(repoRoot)), strings.ToLower(filepath.Clean(dir)))
+	if err == nil && !relEscapes(fRel) {
+		return fRel, nil
+	}
+	return "", errors.New("no non-escaping relative path on any footing")
+}
+
+// relEscapes reports whether rel points above its base.
+func relEscapes(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // GatedInnerExecutor returns the inner executor of the gated production
@@ -176,7 +363,10 @@ func GatedInnerExecutor(dir string) (Executor, error) {
 		return nil, err
 	}
 	if enabled {
-		return SandboxExecutor{Client: &sandboxmcp.Client{Timeout: sandboxmcp.DefaultTimeout}}, nil
+		// The repo root rides as Dir: it anchors the declared cwd
+		// resolution and is the host directory mounted read-only at the
+		// guest /work when declared attrs cross the boundary.
+		return SandboxExecutor{Dir: dir, Client: &sandboxmcp.Client{Timeout: sandboxmcp.DefaultTimeout}}, nil
 	}
 	return ShellExecutor{Dir: dir}, nil
 }

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,6 +56,8 @@ malformed) printf '%s\n' 'this is not JSON'; exit 0 ;;
 empty) exit 0 ;;
 abnormal) printf '%s\n' '{"exitCode":0,"signal":null,"stdout":"hi\n","stderr":""}'; exit 3 ;;
 timeout) sleep 30 ;;
+exit-127) printf '%s\n' '{"exitCode":127,"signal":null,"stdout":"","stderr":"sh: gofmt: not found\n"}'; exit 0 ;;
+mount-denied) printf '%s\n' '{"isError":true,"denied":"usage: --mount requires JAI_SANDBOX_MOUNT_ROOTS to include the mount source"}'; exit 2 ;;
 *) printf '%s\n' 'fake cli: unknown mode' >&2; exit 2 ;;
 esac
 `
@@ -391,35 +394,257 @@ func TestSandboxExecutorDeniedVerdictBlocks(t *testing.T) {
 	}
 }
 
-// TestSandboxExecutorRejectsDeclaredAttrs pins the declared-attribute rule:
-// a declared cwd or env cannot be honored across the CLI exec surface
-// (command + timeout only — no cwd/env flags), so the command is rejected
-// fail-closed with the named ErrSandboxAttrsUnsupported error — never
-// executed in the wrong place, never through the local shell.
-func TestSandboxExecutorRejectsDeclaredAttrs(t *testing.T) {
-	cmdline, marker := markerCmdline(t)
-	bin, _ := fakeSandboxCLI(t, "success")
-	s := SandboxExecutor{Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+// ---- S2: declared attrs are honored across the sandbox boundary ---------
+
+// TestSandboxExecutorHonorsDeclaredCwd pins the cwd honoring (S2): the repo
+// root is mounted read-only at the guest /work (`--mount <repo>:/work:ro`
+// between the optional --timeout-ms and the `--` terminator, NEVER
+// --allow), and the guest wrapper cds into the mapped directory before the
+// UNCHANGED guarded command line. The containment rule mirrors
+// ShellExecutor (symlink-resolved; ErrCwdEscapesRepo before any spawn).
+func TestSandboxExecutorHonorsDeclaredCwd(t *testing.T) {
+	repo := t.TempDir()
 	cases := []struct {
-		name  string
-		attrs DeclaredCommand
+		name     string
+		cwd      string
+		guestCwd string
 	}{
-		{"declared cwd", DeclaredCommand{Cwd: t.TempDir()}},
-		{"declared env", DeclaredCommand{Env: map[string]string{"PIP_TEST": "1"}}},
+		{"repo root", ".", "/work"},
+		{"subdir", "sub", "/work/sub"},
+		{"absolute in-repo", filepath.Join(repo, "sub"), "/work/sub"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := s.Execute(context.Background(), cmdline, tc.attrs)
-			if err == nil {
-				t.Fatal("declared attrs returned no error")
+			cmdline, marker := markerCmdline(t)
+			bin, capture := fakeSandboxCLI(t, "success")
+			s := SandboxExecutor{Dir: repo, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+			out, err := s.Execute(context.Background(), cmdline, DeclaredCommand{Cwd: tc.cwd})
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
 			}
-			if !errors.Is(err, ErrSandboxAttrsUnsupported) {
-				t.Errorf("error does not wrap ErrSandboxAttrsUnsupported: %v", err)
+			if out != "hi\n" {
+				t.Errorf("output = %q, want %q", out, "hi\n")
+			}
+			args := readCapture(t, capture)
+			want := []string{"exec", "--mount", repo + ":/work:ro", "--", "sh", "-c",
+				"cd '" + tc.guestCwd + "' && " + cmdline}
+			if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+				t.Errorf("argv = %v, want %v", args, want)
+			}
+			for _, a := range args {
+				if a == "--allow" || strings.HasPrefix(a, "--allow=") {
+					t.Errorf("argv carries an egress-policy surface (bypass): %v", args)
+				}
 			}
 			if _, statErr := os.Stat(marker); statErr == nil {
-				t.Error("the command ran despite the unsupported declared attrs")
+				t.Error("the command ran through the local shell instead of the sandbox")
 			}
 		})
+	}
+}
+
+// TestSandboxExecutorHonorsDeclaredEnv pins the env honoring (S2): the
+// declared env is exported inside the guest wrapper shell with POSIX-safe
+// single-quote escaping (each embedded quote becomes quote, backslash,
+// quote, quote) — the value is never injected unquoted and the host shell
+// never interpolates it. Cwd and env combine: cd first, then the exports,
+// then the unchanged command line.
+func TestSandboxExecutorHonorsDeclaredEnv(t *testing.T) {
+	repo := t.TempDir()
+	cases := []struct {
+		name    string
+		cwd     string
+		wrapped string
+	}{
+		{"cwd default + env", "",
+			`cd '/work' && export PIP_TEST='va'\''l ue' && echo hi`},
+		{"cwd subdir + env", "sub",
+			`cd '/work/sub' && export PIP_TEST='va'\''l ue' && echo hi`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, capture := fakeSandboxCLI(t, "success")
+			s := SandboxExecutor{Dir: repo, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+			attrs := DeclaredCommand{Cwd: tc.cwd, Env: map[string]string{"PIP_TEST": "va'l ue"}}
+			out, err := s.Execute(context.Background(), "echo hi", attrs)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if out != "hi\n" {
+				t.Errorf("output = %q, want %q", out, "hi\n")
+			}
+			args := readCapture(t, capture)
+			want := []string{"exec", "--mount", repo + ":/work:ro", "--", "sh", "-c", tc.wrapped}
+			if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+				t.Errorf("argv = %v, want %v", args, want)
+			}
+		})
+	}
+}
+
+// TestSandboxExecutorInvalidEnvKeyFailsClosed pins the env-key rule (S3): a
+// declared env key that is not a POSIX identifier (^[A-Za-z_][A-Za-z0-9_]*$)
+// fails closed with the named ErrSandboxEnvInvalid BEFORE any spawn — the
+// guest wrapper cannot export it honestly.
+func TestSandboxExecutorInvalidEnvKeyFailsClosed(t *testing.T) {
+	repo := t.TempDir()
+	for _, key := range []string{"9BAD", "BAD-KEY", "", "A B", "a.b"} {
+		t.Run("key "+key, func(t *testing.T) {
+			cmdline, marker := markerCmdline(t)
+			bin, capture := fakeSandboxCLI(t, "success")
+			s := SandboxExecutor{Dir: repo, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+			_, err := s.Execute(context.Background(), cmdline, DeclaredCommand{Env: map[string]string{key: "v"}})
+			if err == nil {
+				t.Fatal("invalid env key returned no error")
+			}
+			if !errors.Is(err, ErrSandboxEnvInvalid) {
+				t.Errorf("error does not wrap ErrSandboxEnvInvalid: %v", err)
+			}
+			if _, statErr := os.Stat(capture); statErr == nil {
+				t.Error("the CLI was spawned despite the invalid env key")
+			}
+			if _, statErr := os.Stat(marker); statErr == nil {
+				t.Error("the command ran despite the invalid env key")
+			}
+		})
+	}
+}
+
+// TestSandboxExecutorCwdEscapeFailsClosed pins the containment rule (S2):
+// a declared cwd that resolves outside the repo root — relative or
+// absolute — fails closed with ErrCwdEscapesRepo BEFORE any sandbox spawn
+// (the fake CLI is never invoked), and the command never runs.
+func TestSandboxExecutorCwdEscapeFailsClosed(t *testing.T) {
+	repo := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	for _, tc := range []struct{ name, cwd string }{
+		{"relative escape", ".."},
+		{"absolute outside", outside},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmdline, marker := markerCmdline(t)
+			bin, capture := fakeSandboxCLI(t, "success")
+			s := SandboxExecutor{Dir: repo, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+			_, err := s.Execute(context.Background(), cmdline, DeclaredCommand{Cwd: tc.cwd})
+			if err == nil {
+				t.Fatal("escaping declared cwd returned no error")
+			}
+			if !errors.Is(err, ErrCwdEscapesRepo) {
+				t.Errorf("error does not wrap ErrCwdEscapesRepo: %v", err)
+			}
+			if _, statErr := os.Stat(capture); statErr == nil {
+				t.Error("the CLI was spawned despite the escaping declared cwd (the escape must be caught BEFORE any sandbox spawn)")
+			}
+			if _, statErr := os.Stat(marker); statErr == nil {
+				t.Error("the command ran despite the escaping declared cwd")
+			}
+		})
+	}
+}
+
+// TestSandboxExecutorMissingRepoDirFailsClosed pins the mount precondition
+// (S3): a declared cwd/env that requires the repo-root mount fails closed
+// with the named ErrSandboxRepoDirMissing when the executor has no existing
+// repo root directory — never a spawn, never a host-shell fallback.
+func TestSandboxExecutorMissingRepoDirFailsClosed(t *testing.T) {
+	notDir := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(notDir, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write not-a-directory fixture: %v", err)
+	}
+	for _, tc := range []struct{ name, dir string }{
+		{"missing dir", filepath.Join(t.TempDir(), "no-such-repo")},
+		{"empty dir", ""},
+		{"not a directory", notDir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmdline, marker := markerCmdline(t)
+			bin, capture := fakeSandboxCLI(t, "success")
+			s := SandboxExecutor{Dir: tc.dir, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+			_, err := s.Execute(context.Background(), cmdline, DeclaredCommand{Cwd: "."})
+			if err == nil {
+				t.Fatal("missing repo dir returned no error")
+			}
+			if !errors.Is(err, ErrSandboxRepoDirMissing) {
+				t.Errorf("error does not wrap ErrSandboxRepoDirMissing: %v", err)
+			}
+			if _, statErr := os.Stat(capture); statErr == nil {
+				t.Error("the CLI was spawned despite the missing repo dir")
+			}
+			if _, statErr := os.Stat(marker); statErr == nil {
+				t.Error("the command ran despite the missing repo dir")
+			}
+		})
+	}
+}
+
+// TestSandboxExecutorMountDenialSurfacesHonest pins the CLI mount-denial
+// rule (S3): when the sandbox CLI denies the mount (usage exit 2), the
+// denial text — naming the JAI_SANDBOX_MOUNT_ROOTS owner action — surfaces
+// verbatim inside the named ErrSandboxExec error; never hidden, never a
+// fallback to the host shell.
+func TestSandboxExecutorMountDenialSurfacesHonest(t *testing.T) {
+	repo := t.TempDir()
+	bin, _ := fakeSandboxCLI(t, "mount-denied")
+	s := SandboxExecutor{Dir: repo, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+	_, err := s.Execute(context.Background(), "echo hi", DeclaredCommand{Cwd: "."})
+	if err == nil {
+		t.Fatal("mount denial returned no error")
+	}
+	if !errors.Is(err, ErrSandboxExec) {
+		t.Errorf("error does not wrap ErrSandboxExec: %v", err)
+	}
+	for _, want := range []string{"usage", "JAI_SANDBOX_MOUNT_ROOTS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %q (the owner action must be visible): %v", want, err)
+		}
+	}
+}
+
+// TestSandboxExecutorGuestNonZeroExitIncludesStderr pins the honest guest
+// exit rule (S3): a non-zero GUEST exit carries the guest code AND its
+// stderr detail — the missing-toolchain truth (a bare alpine guest has no
+// gofmt: exit 127, `sh: gofmt: not found`) is visible and actionable, never
+// hidden, never a fake success.
+func TestSandboxExecutorGuestNonZeroExitIncludesStderr(t *testing.T) {
+	bin, _ := fakeSandboxCLI(t, "exit-127")
+	s := SandboxExecutor{Dir: t.TempDir(), Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+	out, err := s.Execute(context.Background(), "gofmt -l .", DeclaredCommand{Cwd: "."})
+	if err == nil {
+		t.Fatal("guest 127 exit returned no error")
+	}
+	if !strings.Contains(err.Error(), "127") {
+		t.Errorf("error does not name the guest exit code: %v", err)
+	}
+	if !strings.Contains(err.Error(), "sh: gofmt: not found") {
+		t.Errorf("error does not carry the guest stderr detail (the missing toolchain must be visible): %v", err)
+	}
+	if out != "sh: gofmt: not found\n" {
+		t.Errorf("output = %q, want the guest stderr", out)
+	}
+}
+
+// TestGatedSandboxGuardDenyBlocksWithDeclaredAttrs pins the PDP ordering
+// with declared attrs: a faust guard deny blocks the command BEFORE the
+// sandbox executor is reached — the mount/wrapper path is never built and
+// the fake CLI is never invoked (no captured argv).
+func TestGatedSandboxGuardDenyBlocksWithDeclaredAttrs(t *testing.T) {
+	f, c := fausttest.New(t)
+	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
+	repo := t.TempDir()
+	bin, capture := fakeSandboxCLI(t, "success")
+	gx := GatedExecutor{
+		Guard: FaustGuard{Client: c, Dir: repo},
+		Inner: SandboxExecutor{Dir: repo, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}},
+	}
+	_, err := gx.Execute(context.Background(), "echo hi", DeclaredCommand{Cwd: "."})
+	if err == nil {
+		t.Fatal("Execute on guard deny with declared attrs: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "guard denied") {
+		t.Errorf("error does not name the guard deny: %v", err)
+	}
+	if _, statErr := os.Stat(capture); statErr == nil {
+		t.Error("the sandbox CLI was invoked despite the guard deny (capture file written)")
 	}
 }
 
@@ -604,5 +829,135 @@ func TestProductionWiringGuardAllowReachesSandbox(t *testing.T) {
 	}
 	if _, statErr := os.Stat(capture); statErr != nil {
 		t.Errorf("the guard allow did not reach the sandbox executor (no captured argv): %v", statErr)
+	}
+}
+
+// ---- opt-in real-boundary probes (the verified alpine guest) ------------
+
+// realBoundarySandbox resolves the real-boundary prerequisites and SKIPS
+// CLEANLY when any is absent: the jai-sandbox CLI (PIP_SANDBOX_BIN or PATH),
+// the msb microsandbox CLI, and the owner-configured JAI_SANDBOX_MOUNT_ROOTS
+// (mounting is disabled without it — the CLI denies with a usage message
+// naming it). A consumer skips cleanly when the boundary is absent; PIP
+// never fakes isolation.
+func realBoundarySandbox(t *testing.T) *sandboxmcp.Client {
+	t.Helper()
+	bin := os.Getenv(sandboxmcp.BinEnvVar)
+	if bin == "" {
+		if p, err := exec.LookPath("jai-sandbox"); err == nil {
+			bin = p
+		}
+	}
+	if bin == "" {
+		t.Skipf("set %s (or put jai-sandbox on PATH) to the built CLI binary to run the real-boundary test", sandboxmcp.BinEnvVar)
+	}
+	if _, err := exec.LookPath("msb"); err != nil {
+		t.Skip("msb not on PATH: the real boundary requires the microsandbox CLI")
+	}
+	if os.Getenv("JAI_SANDBOX_MOUNT_ROOTS") == "" {
+		t.Skip("JAI_SANDBOX_MOUNT_ROOTS not configured: the owner must allow the mount source for real-boundary mount tests")
+	}
+	return &sandboxmcp.Client{Bin: bin, Timeout: 5 * time.Minute}
+}
+
+// realBoundaryRepoRoot returns this repository's root (tests run in
+// internal/agent): the owner-configured JAI_SANDBOX_MOUNT_ROOTS must allow
+// it (or its parent) for the mounted probes to run.
+func realBoundaryRepoRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+	return root
+}
+
+// TestRealBoundaryMountedRepoVisibleInGuest is the opt-in mounted probe:
+// with the real boundary available and the mount roots configured, the
+// read-only mounted repo is visible in the guest — the executor honoring a
+// declared cwd runs a guest-available command (cat /work/go.mod via the
+// mapped directory) and its output flows back. It SKIPS CLEANLY when the
+// boundary or the mount roots are absent, and skips honestly (with the
+// denial text) when the configured roots do not allow this repo.
+func TestRealBoundaryMountedRepoVisibleInGuest(t *testing.T) {
+	client := realBoundarySandbox(t)
+	root := realBoundaryRepoRoot(t)
+	s := SandboxExecutor{Dir: root, Client: client}
+	out, err := s.Execute(context.Background(), "cat go.mod", DeclaredCommand{Cwd: "."})
+	if err != nil {
+		// A mount-roots denial is a boundary-configuration fact, not a
+		// regression: skip honestly with the denial text (the owner action
+		// it names stays visible).
+		if errors.Is(err, ErrSandboxDenied) || strings.Contains(err.Error(), "JAI_SANDBOX_MOUNT_ROOTS") {
+			t.Skipf("mount roots do not allow %q: %v", root, err)
+		}
+		t.Fatalf("real-boundary mounted exec failed: %v", err)
+	}
+	if !strings.Contains(out, "module") {
+		t.Errorf("stdout = %q, want it to carry the go.mod module line (the read-only mounted repo must be visible in the guest)", out)
+	}
+}
+
+// TestRealBoundaryMissingToolchainHonest127 is the opt-in toolchain probe:
+// the verified jai-sandbox guest is a fresh alpine image WITHOUT a Go
+// toolchain — a declared `gofmt -l .` must return the honest guest exit
+// 127 with its stderr detail (sh: gofmt: not found) surfaced by the
+// executor, never hidden and never a fake success. It SKIPS CLEANLY under
+// the same conditions as TestRealBoundaryMountedRepoVisibleInGuest.
+func TestRealBoundaryMissingToolchainHonest127(t *testing.T) {
+	client := realBoundarySandbox(t)
+	root := realBoundaryRepoRoot(t)
+	s := SandboxExecutor{Dir: root, Client: client}
+	_, err := s.Execute(context.Background(), "gofmt -l .", DeclaredCommand{Cwd: "."})
+	if err == nil {
+		t.Fatal("expected the honest guest failure (exit 127, missing gofmt), got success")
+	}
+	if errors.Is(err, ErrSandboxDenied) || strings.Contains(err.Error(), "JAI_SANDBOX_MOUNT_ROOTS") {
+		t.Skipf("mount roots do not allow %q: %v", root, err)
+	}
+	if !strings.Contains(err.Error(), "127") {
+		t.Errorf("error does not name the guest exit code 127: %v", err)
+	}
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("error does not carry the guest stderr detail (missing toolchain): %v", err)
+	}
+}
+
+// TestRealBoundaryEnvValuePassedLiterally is the opt-in injection-safety
+// probe (verifier-recommended durable pin): a declared env VALUE crosses
+// the boundary LITERALLY even when it carries shell metacharacters — the
+// guest output equals the declared value exactly, and the embedded command
+// text inside the value is NOT executed. This pins the wrapper's POSIX
+// single-quote escaping against the REAL boundary, not only the hermetic
+// argv shape. Test-first nuance: regression pin on verified behavior —
+// there is no meaningful RED (the quoting landed and was verified hermeti-
+// cally); non-vacuity is evident from the literal-vs-executed assertion:
+// broken quoting would change the guest output (an executed `echo`
+// produces a standalone INJECTED line and truncates the literal value),
+// so the exact-equality + standalone-line assertions fail on any regression.
+// It SKIPS CLEANLY under the same conditions as the other real-boundary
+// probes (binary, msb, mount roots).
+func TestRealBoundaryEnvValuePassedLiterally(t *testing.T) {
+	client := realBoundarySandbox(t)
+	root := realBoundaryRepoRoot(t)
+	s := SandboxExecutor{Dir: root, Client: client}
+	value := "va'l; echo INJECTED"
+	out, err := s.Execute(context.Background(), `printf '%s' "$PIP_PROBE"`,
+		DeclaredCommand{Cwd: ".", Env: map[string]string{"PIP_PROBE": value}})
+	if err != nil {
+		// A mount-roots denial is a boundary-configuration fact, not a
+		// regression: skip honestly with the denial text.
+		if errors.Is(err, ErrSandboxDenied) || strings.Contains(err.Error(), "JAI_SANDBOX_MOUNT_ROOTS") {
+			t.Skipf("mount roots do not allow %q: %v", root, err)
+		}
+		t.Fatalf("real-boundary env probe failed: %v", err)
+	}
+	if out != value {
+		t.Errorf("guest output = %q, want the literal declared value %q exactly (the value must not be shell-interpreted)", out, value)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "INJECTED" {
+			t.Errorf("the embedded command was executed by the guest (standalone INJECTED line): %q", out)
+		}
 	}
 }
