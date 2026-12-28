@@ -10,22 +10,22 @@ import (
 // documented request (see docs/versions-policy.md) — never a silent drift.
 func TestPinnedBaseVersions(t *testing.T) {
 	t.Run("jai_faust", func(t *testing.T) {
-		if got, want := FaustVersion, "v2.1.2"; got != want {
+		if got, want := FaustVersion, "v2.1.5"; got != want {
 			t.Errorf("FaustVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})
 	t.Run("Rhizoma", func(t *testing.T) {
-		if got, want := RhizomaVersion, "v2.1.0"; got != want {
+		if got, want := RhizomaVersion, "v2.5.0"; got != want {
 			t.Errorf("RhizomaVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})
 	t.Run("jai_istari", func(t *testing.T) {
-		if got, want := IstariVersion, "v1.3.0"; got != want {
+		if got, want := IstariVersion, "v1.4.0"; got != want {
 			t.Errorf("IstariVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})
 	t.Run("jai_sandbox", func(t *testing.T) {
-		if got, want := SandboxVersion, "6dc57e0"; got != want {
+		if got, want := SandboxVersion, "a723904"; got != want {
 			t.Errorf("SandboxVersion drifted: got %q, want %q (bump it deliberately per docs/versions-policy.md)", got, want)
 		}
 	})

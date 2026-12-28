@@ -80,11 +80,11 @@ PIP is built on pinned base versions:
 
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
-| jai_faust | `v2.1.2` | a separate binary; PIP reads its contract only through the public interfaces (`faust/v1` envelopes, exit codes 0-5, `guard --stage pre-tool` verdicts) |
-| Rhizoma | `v2.1.0` | a separate CLI (`rhiz`, built from the Rust workspace `rhizoma-cli` since v2.x); the default memory adapter consumes only its public CLI surface (`rhiz search`, `rhiz context`), never its internal modules — the pin is the version that surface was verified against |
-| jai_istari | `v1.3.0` | a stdlib-only Python package with no binary; the default trust adapter consumes only its public CLI surface (`python3 -m istari.saruman sbom` / `verify`), never its Python modules — the pin is the version that surface was verified against (unchanged: the latest tag equals the pin and the saruman CLI is unchanged since it) |
-| jai_sandbox | commit `6dc57e0` | pre-tag (0.1.0, no remote); the sandbox adapter consumes the MCP server the repo builds (`cmd/jai-sandbox-mcp`) over stdio — protocol `2025-06-18`, `sandbox_exec` — the pin is the commit that surface was verified against |
-| jai-inference (`omlx-client`) | `v0.4.0` | a separate CLI (`omlx-client`); the default provider adapter consumes only its public CLI surface (`chat --envelope`), and the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port — the pin is the version that surface was verified against |
+| jai_faust | `v2.1.5` | a separate binary; PIP reads its contract only through the public interfaces (`faust/v1` envelopes, exit codes 0-5, `guard --stage pre-tool` verdicts) — the v2.1.3–v2.1.5 delta on those surfaces is additive or faust-side only (profiles faces PIP does not invoke; the /v2 module path move and `faust.lock` are faust-side) |
+| Rhizoma | `v2.5.0` | a separate CLI (`rhiz`, built from the Rust workspace `rhizoma-cli` since v2.x); the default memory adapter consumes only its public CLI surface (`rhiz search`, `rhiz context`), never its internal modules — the pin is the version that surface was verified against; the exit-code contract (0/1/2) and the search/context flags and envelopes are unchanged since `v2.1.0` |
+| jai_istari | `v1.4.0` | a stdlib-only Python package with no binary; the default trust adapter consumes only its public CLI surface (`python3 -m istari.saruman sbom` / `verify`), never its Python modules — the pin is the version that surface was verified against (the latest tag equals the pin; the `sbom`/`verify` commands and the `istari.saruman.sbom/v1` manifest schema are unchanged since `v1.3.0`, the v1.4.0 delta on `istari.saruman` being the additive `resolved-sbom` subcommand) |
+| jai_sandbox | commit `a723904` | pre-tag (no remote); honest note: at this commit jai_sandbox retired its MCP stdio surface by user decision — only the `jai-sandbox` CLI remains (`cmd/jai-sandbox`) — so the isolated-exec consumption seam is being adapted to the CLI surface as a separate follow-up work unit; until that seam lands, PIP's current MCP path cannot resolve its server binary at this commit and fails honestly with a named error — never a fake success; the pin records the locally installed/checked-out state |
+| jai-inference (`omlx-client`) | `v0.4.0` | a separate CLI (`omlx-client`); the default provider adapter consumes only its public CLI surface (`chat --envelope`), and the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port — the pin is the version that surface was verified against; `v0.4.0` is the latest release tag (the local checkout carries untagged commits past it; the pin stays the tag) |
 
 The pins live in code as the `FaustVersion`, `RhizomaVersion`,
 `IstariVersion`, `SandboxVersion` and `InferenceVersion` constants in
@@ -106,7 +106,7 @@ adapter set:
 | Role | Declared adapter | Backend | Declaration |
 | --- | --- | --- | --- |
 | inference | `jai_inference` | jai-inference's `omlx-client` CLI | `-provider` / env `PIP_PROVIDER` |
-| memory | `rhizoma` | Rhizoma's public `rhiz` CLI (`v2.1.0`, pinned in `internal/version`) | env `PIP_MEMORY_ADAPTER` |
+| memory | `rhizoma` | Rhizoma's public `rhiz` CLI (`v2.5.0`, pinned in `internal/version`) | env `PIP_MEMORY_ADAPTER` |
 | trust / provenance | `jai_istari` | jai_istari's public CLI (`python3 -m istari.saruman sbom` / `verify`) | env `PIP_TRUST_ADAPTER` |
 
 Every adapter is replaceable by declaration alone — a declared name, never

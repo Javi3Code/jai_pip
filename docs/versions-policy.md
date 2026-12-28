@@ -11,11 +11,11 @@ pinned by `internal/version/version_test.go`.
 
 | Base | Pinned version | How PIP consumes it |
 | --- | --- | --- |
-| jai_faust | `v2.1.2` | separate binary; PIP reads the contract only through its public interfaces (`faust/v1` envelopes for `show`/`session`/`plan`/`validate`/`grant --propose`, exit codes 0-5, `guard --stage pre-tool --json` verdicts) |
-| Rhizoma (jai_rizhoma) | `v2.1.0` | the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search --query`, `rhiz context --query --max-tokens`), never its internal modules; since v2.x Rhizoma is a Rust workspace (`rhizoma-cli` builds the `rhiz` binary) |
-| jai_istari | `v1.3.0` (unchanged: the latest tag equals the pin and the `saruman sbom\|verify` CLI is unchanged since it) | the trust adapter (`internal/trust`) consumes it through the public CLI (`python3 -m istari.saruman sbom` / `verify`), never its Python modules |
-| jai_sandbox | commit `6dc57e0` (0.1.0, pre-tag, no remote) | the sandbox adapter (`internal/sandboxmcp`) consumes the MCP server the repo builds (`cmd/jai-sandbox-mcp`) over stdio: protocol `2025-06-18`, `sandbox_exec` |
-| jai-inference (`omlx-client`) | `v0.4.0` | the provider adapter (`internal/provider`) consumes its public `omlx-client` CLI (`chat --envelope`); the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port |
+| jai_faust | `v2.1.5` | separate binary; PIP reads the contract only through its public interfaces (`faust/v1` envelopes for `show`/`session`/`plan`/`validate`/`grant --propose`, exit codes 0-5, `guard --stage pre-tool --json` verdicts) |
+| Rhizoma (jai_rizhoma) | `v2.5.0` | the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search --query`, `rhiz context --query --max-tokens`), never its internal modules; Rhizoma is a Rust workspace (`rhizoma-cli` builds the `rhiz` binary) |
+| jai_istari | `v1.4.0` | the trust adapter (`internal/trust`) consumes it through the public CLI (`python3 -m istari.saruman sbom` / `verify`), never its Python modules |
+| jai_sandbox | commit `a723904` (pre-tag, no remote) | the isolated-exec consumption seam: at this commit jai_sandbox retired its MCP stdio surface (`cmd/jai-sandbox-mcp` deleted by user decision; only the `cmd/jai-sandbox` CLI remains); the adapter seam is being adapted to the CLI surface as a separate follow-up work unit — until it lands, the current `internal/sandboxmcp` MCP path cannot resolve its server binary at this commit and fails honestly with a named error |
+| jai-inference (`omlx-client`) | `v0.4.0` | the provider adapter (`internal/provider`) consumes its public `omlx-client` CLI (`chat --envelope`); the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port; `v0.4.0` is the latest release tag |
 
 Verified (2026-12-23): jai_faust tag
 `v1.7.1` (annotated tag → HEAD `b83205b`), Rhizoma tag `v0.7.0` (HEAD
@@ -218,6 +218,106 @@ jai-inference stays `v0.4.0`.
   before invoking (its own stricter policy, unchanged). The honest-failure
   behavior (missing binary, non-zero exit, empty document, timeout) is
   unchanged and pinned by the memory tests.
+
+Verified (2026-12-26): jai_faust `v2.1.5` (tag → `034d06d`), Rhizoma
+`v2.5.0` (tag → `7f29107`), jai_istari `v1.4.0` (tag exists; the local
+checkout is exactly the tag), jai_sandbox commit `a723904` (local HEAD,
+pre-tag), jai-inference stays `v0.4.0` (still the latest release tag; the
+local checkout carries untagged commits past it — the pin is the tag). This
+is the local-install re-adaptation wave: every pin matches the sibling
+version installed locally, and each consumption surface was re-verified
+against it before the pin moved. The
+re-check evidence below is repo-checkable: sibling tags/commits, commands
+and exit codes — no machine-local or gitignored citations.
+
+- jai_faust v2.1.5: the re-check checklist was executed against the
+  installed binary on PATH and the tag tree. The installed binary reports
+  `jai_faust --version` → `dev` (a dev build, not a tag build — recorded
+  honestly); the local checkout is `v2.1.5-1-gaa522c4`, one docs commit past
+  the tag. Live probes against the jai_pip repo: `validate --manifest
+  jai_faust.yml --json` exit 0 with the faust/v1 envelope; `show --json`,
+  `session --json`, `plan --json` each exit 0 with exactly one faust/v1
+  document carrying the members PIP parses (`schema`, `command`, `ok`,
+  `data`, `warnings`, `error`, `meta`, `next`); `guard --stage pre-tool` on
+  stdin serves the unchanged verdict shape (`stage`/`decision`/
+  `violations`/`limits`/`provenance`, allow exit 0 `ok=true`). Exit codes
+  hold live: 0 (reads, guard allow), 1 (usage — too many arguments),
+  2 (`validate` on an invalid manifest), 3 (`show` in a repo without a
+  manifest). The deny verdict shape was verified at the source level at
+  tag v2.1.5 (`internal/guard/guard.go`: violation members
+  `code`/`pattern`/`input`/`boundary`/`rule`/`reason`; `always_blocked`
+  tier in `internal/guard/always_blocked.go`) — the live deny probe was
+  not run because the harness safety policy blocks the destructive command
+  literals the deny corpus needs, even though guard only judges and never
+  executes them. The v2.1.3–v2.1.5 delta on the consumed surfaces is
+  additive or faust-side only: v2.1.3 lands the composition→profiles chain
+  with `show`/`session --profile` faces PIP does not invoke (the envelope
+  members are additive); v2.1.4 is a README stability-tier docs change;
+  v2.1.5 moves the module path to `/v2` and commits `faust.lock` — both
+  faust-side (Go semantic import versioning; the module path and the lock
+  are not PIP consumption surfaces), a mechanical path move with no
+  behavior, flag, exit code, fingerprint or schema change. No
+  readaptation points; the pin moves.
+- Rhizoma v2.5.0: the consumption contract is unchanged and was re-verified
+  against the installed `rhiz` binary on PATH and the tag tree. `rhiz
+  --help` states the same contract the v2.1.0 record pinned (one JSON
+  document on stdout, exit codes 0/1/2). Live read-only probes: `rhiz
+  search --query "pip agent"` exit 0 with the top-level members
+  `abstain_reason`, `abstained`, `degraded_reason`, `degraded_reasons`,
+  `explanations`, `features`, `plan_trace`, `results` (identical to the
+  executable-pinned fixtures in `internal/memory`); `rhiz context --query
+  "pip agent" --max-tokens 500` exit 0 with the bundle document
+  (`command`, `query`, `text`, `items`, `dropped`, `tokens_used`,
+  `max_tokens`, `truncated`, `store`, `plan_id`, `semantic_provider`,
+  `degraded_reason`/`degraded_reasons`); usage error (`rhiz search` without
+  `--query`) exit 2. The parser delta `v2.1.0..v2.5.0`
+  (`rhizoma-cli/src/parser.rs`) leaves the exit-code epilogue byte-identical
+  and adds only the usage-ledger subcommands (`usage` readout, query
+  mining, compact, prune) — the `search`/`context` flags, envelopes and
+  exit codes are untouched; the repo skill records the CLI JSON/exit
+  contract as frozen. PIP's adapter returns the document verbatim and
+  checks only exit code + non-empty stdout, so no field-level contract
+  exists to drift; no readaptation was needed; the pin moves.
+- jai_istari v1.4.0: the pin is the tag (the local checkout is exactly
+  `v1.4.0`). The consumption surface was re-verified live from the repo
+  source with the module entry point (`PYTHONPATH` at the jai_istari root):
+  `python3 -m istari.saruman --help` exit 0 with the `sbom` / `verify`
+  subcommands; a read-only round-trip over a temp tree — `sbom <dir> --out
+  <manifest>` exit 0 emitting the manifest with schema
+  `istari.saruman.sbom/v1`, then `verify <dir> --manifest <manifest>` exit
+  0 (`verify ok`) — the exact surface `internal/trust` drives. The
+  fail-closed discipline is visible too: `sbom` refuses to write the
+  manifest inside the verified tree (exit 2, named). The `v1.3.0..v1.4.0`
+  diff on `istari/saruman` is additive only — the `resolved-sbom`
+  subcommand (`resolved_sbom.py`, operator-granted Syft grants) plus docs;
+  `sbom.py` is untouched and the `sbom`/`verify` commands and the manifest
+  schema the adapter parses are unchanged. No readaptation; the pin moves.
+- jai_sandbox `a723904`: the re-check found the MCP stdio surface retired
+  at this commit by user decision — the jai_sandbox README/ROADMAP record
+  it («No quiero MCP, me gustaría que integraran los que nos usen por
+  CLI»), `internal/mcp`, `cmd/jai-sandbox-mcp` and the MCP integration test
+  were deleted (commit `35f75e6`), and `cmd/` holds only `jai-sandbox`. The
+  pin moves to the locally installed/checked-out commit `a723904` (S2:
+  pins match the local install), with the honest representation recorded
+  here and in `internal/version`: the surface PIP's current `internal/
+  sandboxmcp` adapter consumes (MCP over stdio, protocol `2025-06-18`,
+  `sandbox_exec`) no longer exists at this commit, so the isolated-exec
+  consumption seam is being adapted to the `jai-sandbox` CLI surface as a
+  separate follow-up work unit; until
+  that seam lands, the current MCP path cannot resolve its server binary at
+  this commit and fails honestly with a named error — never a fake success,
+  never a silent unsandboxed fallback (`PIP_EXEC_SANDBOX=0` opt-out and the
+  guard-gate discipline unchanged). The MCP-surface checklist bullet below
+  stays the record of what the current adapter consumes until the seam
+  lands; the seam adaptation re-walks that checklist against the CLI
+  surface when it lands.
+- jai-inference stays `v0.4.0`: `v0.4.0` is the latest release tag (the
+  local checkout is untagged commits past it — the pin is the tag, per the
+  rule). The consumed surface was spot-checked at the tag tree: `chat`
+  carries `--envelope` (`providers/omlx/src/chat.rs`) and `serve` defaults
+  to port 8082 (`providers/omlx/src/config.rs`, `serve_defaults_to_8082`).
+  The `omlx-client` crate version (`omlx-client --version` prints `0.1.0`)
+  is internal to the repo, not a pin surface. No drift; the pin stands.
 
 ## The rule: the pin is a deliberate request, never silent
 
