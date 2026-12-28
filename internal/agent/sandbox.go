@@ -32,6 +32,22 @@ import (
 // never a silent fallback to the local shell.
 const SandboxExecEnvVar = "PIP_EXEC_SANDBOX"
 
+// SandboxImageEnvVar is the owner-declared sandbox image adapter: the
+// guest image every sandbox exec runs in, as a container image reference
+// (e.g. "golang:1.27"). When declared non-empty, the image rides as the
+// `--image <IMG>` flag+value pair on the jai-sandbox exec argv (after the
+// optional --timeout-ms, before the --mount pairs and the `--` terminator)
+// for sandbox runs WITH and WITHOUT declared attrs. When unset, no --image
+// is rendered at all: the CLI default image applies and the argv stays
+// byte-identical to the pre-adapter invocation. Image selection is
+// OPERATOR-OWNED — never fabricated, never passed unless declared — and a
+// non-empty declaration is validated fail closed (ErrSandboxImageInvalid)
+// BEFORE any spawn. The image is a guest-environment surface, never an
+// egress-policy surface: the client still never passes --allow (deny-by-
+// default egress), and the read-only repo mount and the guard-before-
+// execution ordering are unchanged.
+const SandboxImageEnvVar = "PIP_SANDBOX_IMAGE"
+
 // ErrSandboxExecConfig is the named configuration error for an invalid
 // PIP_EXEC_SANDBOX value: the switch accepts unset or "1" (sandbox on, the
 // default), "0" or "off" (explicitly off), and nothing else. An invalid
@@ -85,6 +101,15 @@ var (
 	// mapped to a guest path under the read-only repo mount: the command
 	// does not run rather than guess the mapping.
 	ErrSandboxCwdUnrepresentable = errors.New("declared cwd cannot be represented inside the sandbox guest")
+	// ErrSandboxImageInvalid is the named fail-closed error for an invalid
+	// PIP_SANDBOX_IMAGE declaration: the image is one argv value
+	// (`--image <IMG>`), so it must carry no whitespace, no control
+	// characters, and must not start with '-' (a leading '-' would let the
+	// value be parsed as a CLI flag — an image is data, never a flag). An
+	// invalid declaration fails closed BEFORE any spawn — the command does
+	// not run rather than guess (it wraps the client's named
+	// sandboxmcp.ErrImageInvalid).
+	ErrSandboxImageInvalid = fmt.Errorf("%w: %s declaration is invalid", sandboxmcp.ErrImageInvalid, SandboxImageEnvVar)
 )
 
 // guestRepoMountDst is the guest path the repo root is mounted at when a
@@ -119,12 +144,29 @@ type SandboxExecutor struct {
 // guarded command line runs inside the guest shell from the mapped
 // directory with the declared env exported (POSIX-safe quoting; env keys
 // validated). Commands with NO declared cwd/env keep the plain argv path
-// (no mount, no wrapper). The guard verdict still precedes execution; the
-// command line itself is never rewritten on the host. Every failure fails
-// closed with a named error — never a fallback to the host shell.
+// (no mount, no wrapper). The owner-declared image (env
+// PIP_SANDBOX_IMAGE, when non-empty) rides as --image <IMG> on every
+// sandbox exec, with or without declared attrs — validated fail closed
+// (ErrSandboxImageInvalid) BEFORE any spawn; unset keeps the argv
+// byte-identical (no --image). The guard verdict still precedes execution;
+// the command line itself is never rewritten on the host. Every failure
+// fails closed with a named error — never a fallback to the host shell.
 func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
 	if s.Client == nil {
 		return "", fmt.Errorf("%w: sandbox executor has no client: the command does not run (fail closed, never a local-shell fallback)", ErrSandboxExec)
+	}
+	// The operator-declared image adapter (S2): the env declaration is
+	// read at exec time (operator-owned, never fabricated) and validated
+	// fail closed BEFORE any spawn — on every sandbox exec, with or without
+	// declared attrs. An invalid declaration fails the command with the
+	// named error; an unset/empty declaration leaves the argv byte-identical
+	// (no --image; the CLI default image applies).
+	var opts sandboxmcp.ExecOptions
+	if image := os.Getenv(SandboxImageEnvVar); image != "" {
+		if err := sandboxmcp.ValidateImage(image); err != nil {
+			return "", fmt.Errorf("%w: %s=%q: the command does not run (fail closed)", ErrSandboxImageInvalid, SandboxImageEnvVar, image)
+		}
+		opts.Image = image
 	}
 	// Declared timeout_s rides as the guest timeout (--timeout-ms); zero
 	// means the CLI default applies (the client's session timeout bounds
@@ -137,7 +179,6 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 	// command line's shell semantics inside the sandbox, exactly as the
 	// local executor runs it through the system shell.
 	command := []string{"sh", "-c", cmdline}
-	var opts sandboxmcp.ExecOptions
 	if attrs.Cwd != "" || len(attrs.Env) > 0 {
 		// Declared attrs cross the boundary honestly (S2): the repo root
 		// is mounted read-only at the guest /work and the guest wrapper
@@ -173,7 +214,7 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 			return "", err
 		}
 		command = []string{"sh", "-c", wrapGuestCommand(guestCwd, exports, cmdline)}
-		opts = sandboxmcp.ExecOptions{Mounts: []sandboxmcp.Mount{{Src: repoRoot, Dst: guestRepoMountDst, ReadOnly: true}}}
+		opts.Mounts = []sandboxmcp.Mount{{Src: repoRoot, Dst: guestRepoMountDst, ReadOnly: true}}
 	}
 	outcome, err := s.Client.ExecWithOptions(ctx, command, timeoutMs, opts)
 	if err != nil {

@@ -12,8 +12,10 @@ package sandboxmcp
 // Coverage (odd/tasks/pip-synergy-refresh S3): the fail-closed mapping of
 // the CLI contract (success / guest-exit-is-data / denied verdict / usage
 // error / malformed stdout / empty stdout / abnormal exit / timeout), the
-// argv construction (exec [--timeout-ms N] -- <argv...>, NEVER --allow —
-// deny-by-default egress, no client-supplied policy), the honest
+// argv construction (exec [--timeout-ms N] [--image IMG] -- <argv...>,
+// NEVER --allow — deny-by-default egress, no client-supplied policy; the
+// owner-declared image rides as --image <IMG> after --timeout-ms and
+// before the --mount pairs, validated fail closed before any spawn), the honest
 // binary resolution (Bin → PIP_SANDBOX_BIN → PATH jai-sandbox; absent
 // binary = named error naming the retired MCP surface), and reaping.
 // The real-boundary test SKIPS CLEANLY when the binary or msb is absent,
@@ -206,6 +208,132 @@ func TestExecOptionsZeroValueByteIdentical(t *testing.T) {
 	want := []string{"exec", "--", "echo", "hi"}
 	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
 		t.Errorf("argv = %v, want %v (zero options must be byte-identical to the plain exec)", args, want)
+	}
+}
+
+// TestExecOptionsImageRendered pins the image rendering (S2): the
+// owner-declared image rides as the `--image <IMG>` flag+value pair AFTER
+// the optional --timeout-ms and BEFORE the --mount pairs and the `--`
+// terminator — deterministically, once, and NEVER --allow (deny-by-default
+// egress: an image is a guest-environment surface, never an egress-policy
+// surface). The unset image (empty) renders no --image at all: the argv
+// stays byte-identical to the plain invocation (the CLI default image
+// applies).
+func TestExecOptionsImageRendered(t *testing.T) {
+	cases := []struct {
+		name      string
+		timeoutMs int
+		opts      ExecOptions
+		want      []string
+	}{
+		{
+			name:      "image alone, no timeout",
+			timeoutMs: 0,
+			opts:      ExecOptions{Image: "golang:1.27"},
+			want:      []string{"exec", "--image", "golang:1.27", "--", "sh", "-c", "echo hi"},
+		},
+		{
+			name:      "image with tag and digest-free reference",
+			timeoutMs: 0,
+			opts:      ExecOptions{Image: "golang:1.27-alpine"},
+			want:      []string{"exec", "--image", "golang:1.27-alpine", "--", "sh", "-c", "echo hi"},
+		},
+		{
+			name:      "image rides after --timeout-ms and before the --mount pairs",
+			timeoutMs: 1500,
+			opts: ExecOptions{
+				Image: "golang:1.27",
+				Mounts: []Mount{
+					{Src: "/host/repo", Dst: "/work", ReadOnly: true},
+					{Src: "/host/tools", Dst: "/tools"},
+				},
+			},
+			want: []string{"exec", "--timeout-ms", "1500", "--image", "golang:1.27",
+				"--mount", "/host/repo:/work:ro",
+				"--mount", "/host/tools:/tools",
+				"--", "sh", "-c", "echo hi"},
+		},
+		{
+			name:      "unset image renders no --image (byte-identical to the plain argv)",
+			timeoutMs: 1500,
+			opts:      ExecOptions{Mounts: []Mount{{Src: "/host/repo", Dst: "/work", ReadOnly: true}}},
+			want:      []string{"exec", "--timeout-ms", "1500", "--mount", "/host/repo:/work:ro", "--", "sh", "-c", "echo hi"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, capture := fakeCLI(t, "success")
+			c := &Client{Bin: bin, Timeout: 15 * time.Second}
+			outcome, err := c.ExecWithOptions(context.Background(), []string{"sh", "-c", "echo hi"}, tc.timeoutMs, tc.opts)
+			if err != nil {
+				t.Fatalf("ExecWithOptions: unexpected error: %v", err)
+			}
+			if outcome.Kind != KindSuccess {
+				t.Fatalf("outcome kind = %v, want success", outcome.Kind)
+			}
+			args := readCapture(t, capture)
+			if strings.Join(args, "\x00") != strings.Join(tc.want, "\x00") {
+				t.Errorf("argv = %v, want %v", args, tc.want)
+			}
+			imageCount := 0
+			for _, a := range args {
+				if a == "--allow" || strings.HasPrefix(a, "--allow=") || a == "--policy" || strings.HasPrefix(a, "--policy=") {
+					t.Errorf("argv carries an egress-policy surface (bypass): %v", args)
+				}
+				if a == "--image" || strings.HasPrefix(a, "--image=") {
+					imageCount++
+				}
+			}
+			wantImage := 0
+			if tc.opts.Image != "" {
+				wantImage = 1
+			}
+			if imageCount != wantImage {
+				t.Errorf("argv carries %d --image occurrences, want %d: %v", imageCount, wantImage, args)
+			}
+		})
+	}
+}
+
+// TestExecImageValidationFailsClosed pins the image validation (S2): an
+// invalid image — carrying whitespace, control characters, or a leading '-'
+// (a leading '-' would let the value be parsed as a CLI flag — an image is
+// data, never a flag) — fails closed with the named ErrImageInvalid BEFORE
+// any spawn: the fake CLI is never invoked (no captured argv), the exec
+// does not run rather than guess.
+func TestExecImageValidationFailsClosed(t *testing.T) {
+	cases := []struct {
+		name  string
+		image string
+	}{
+		{"leading dash", "--allow"},
+		{"leading dash flag form", "--image=golang:1.27"},
+		{"leading minus", "-x"},
+		{"inner space", "golang:1.27 extra"},
+		{"leading space", " golang:1.27"},
+		{"trailing tab", "golang:1.27\t"},
+		{"newline inside", "golang\n:1.27"},
+		{"NUL inside", "golang\x00:1.27"},
+		{"DEL control char", "golang:1.27\x7f"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, capture := fakeCLI(t, "success") // would answer fine; must never be reached
+			c := &Client{Bin: bin, Timeout: 15 * time.Second}
+			outcome, err := c.ExecWithOptions(context.Background(), []string{"echo", "hi"}, 0, ExecOptions{Image: tc.image})
+			if err == nil {
+				t.Fatal("invalid image returned no error")
+			}
+			if outcome.Kind != KindError {
+				t.Errorf("outcome kind = %v, want error", outcome.Kind)
+			}
+			if !errors.Is(err, ErrImageInvalid) {
+				t.Errorf("error does not wrap ErrImageInvalid: %v", err)
+			}
+			if _, statErr := os.Stat(capture); statErr == nil {
+				t.Error("the CLI was spawned despite the invalid image")
+			}
+		})
 	}
 }
 

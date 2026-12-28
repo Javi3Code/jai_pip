@@ -14,7 +14,10 @@ package agent
 // before the sandbox, CLI failure / missing binary / timeout → named error
 // (never a silent fallback to the local shell), the sandbox on by default
 // with the explicit opt-out (PIP_EXEC_SANDBOX=0/off) back to the local
-// path — the opt-out semantics are unchanged by the CLI adaptation.
+// path — the opt-out semantics are unchanged by the CLI adaptation. The
+// operator-declared image adapter (PIP_SANDBOX_IMAGE → `--image <IMG>` on
+// the exec argv, validated fail closed before any spawn) is pinned here
+// too, together with the unset-env byte-identical argv (no --image).
 
 import (
 	"context"
@@ -194,6 +197,7 @@ func TestSandboxExecEnabledReportsTheContract(t *testing.T) {
 // `exec -- sh -c <cmdline>` on the invocation, NEVER --allow (deny-by-
 // default egress) — and the sandbox stdout is the executor's output.
 func TestSandboxExecutorAllowRunsThroughSandbox(t *testing.T) {
+	t.Setenv(SandboxImageEnvVar, "") // hermetic: pin the unset env so an ambient image never rides the argv
 	bin, capture := fakeSandboxCLI(t, "success")
 	s := SandboxExecutor{Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
 
@@ -220,6 +224,7 @@ func TestSandboxExecutorAllowRunsThroughSandbox(t *testing.T) {
 // TestSandboxExecutorHonorsDeclaredTimeoutS pins the declared timeout_s
 // attribute: it rides as the guest timeout --timeout-ms on the invocation.
 func TestSandboxExecutorHonorsDeclaredTimeoutS(t *testing.T) {
+	t.Setenv(SandboxImageEnvVar, "") // hermetic: pin the unset env so an ambient image never rides the argv
 	bin, capture := fakeSandboxCLI(t, "success")
 	s := SandboxExecutor{Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
 
@@ -417,6 +422,7 @@ func TestSandboxExecutorDeniedVerdictBlocks(t *testing.T) {
 // UNCHANGED guarded command line. The containment rule mirrors
 // ShellExecutor (symlink-resolved; ErrCwdEscapesRepo before any spawn).
 func TestSandboxExecutorHonorsDeclaredCwd(t *testing.T) {
+	t.Setenv(SandboxImageEnvVar, "") // hermetic: pin the unset env so an ambient image never rides the argv
 	repo := t.TempDir()
 	cases := []struct {
 		name     string
@@ -464,6 +470,7 @@ func TestSandboxExecutorHonorsDeclaredCwd(t *testing.T) {
 // absolute Dir, never the fail-closed ErrMountInvalid of an unresolved
 // relative source.
 func TestSandboxExecutorHonorsRelativeRepoDir(t *testing.T) {
+	t.Setenv(SandboxImageEnvVar, "") // hermetic: pin the unset env so an ambient image never rides the argv
 	repo := t.TempDir()
 	procCwd, err := os.Getwd()
 	if err != nil {
@@ -518,6 +525,7 @@ func TestSandboxExecutorHonorsRelativeRepoDir(t *testing.T) {
 // never interpolates it. Cwd and env combine: cd first, then the exports,
 // then the unchanged command line.
 func TestSandboxExecutorHonorsDeclaredEnv(t *testing.T) {
+	t.Setenv(SandboxImageEnvVar, "") // hermetic: pin the unset env so an ambient image never rides the argv
 	repo := t.TempDir()
 	cases := []struct {
 		name    string
@@ -713,6 +721,140 @@ func TestGatedSandboxGuardDenyBlocksWithDeclaredAttrs(t *testing.T) {
 	}
 	if _, statErr := os.Stat(capture); statErr == nil {
 		t.Error("the sandbox CLI was invoked despite the guard deny (capture file written)")
+	}
+}
+
+// ---- S2: the operator-declared image adapter (PIP_SANDBOX_IMAGE) ---------
+
+// TestSandboxExecutorImageEnvPassedThrough pins the image adapter (S2): the
+// operator-declared env PIP_SANDBOX_IMAGE rides as `--image <IMG>` on the
+// exec argv — deterministically after the optional --timeout-ms and before
+// the --mount pairs and the `--` terminator — for sandbox runs WITH and
+// WITHOUT declared attrs, NEVER --allow (deny-by-default egress: an image
+// is a guest-environment surface, never an egress-policy surface). The
+// value is the operator's declaration, passed verbatim: never fabricated,
+// never rewritten.
+func TestSandboxExecutorImageEnvPassedThrough(t *testing.T) {
+	t.Setenv(SandboxImageEnvVar, "golang:1.27")
+
+	t.Run("without declared attrs", func(t *testing.T) {
+		bin, capture := fakeSandboxCLI(t, "success")
+		s := SandboxExecutor{Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+		out, err := s.Execute(context.Background(), "echo hi", DeclaredCommand{})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if out != "hi\n" {
+			t.Errorf("output = %q, want %q", out, "hi\n")
+		}
+		args := readCapture(t, capture)
+		want := []string{"exec", "--image", "golang:1.27", "--", "sh", "-c", "echo hi"}
+		if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+			t.Errorf("argv = %v, want %v", args, want)
+		}
+		for _, a := range args {
+			if a == "--allow" || strings.HasPrefix(a, "--allow=") || a == "--policy" || strings.HasPrefix(a, "--policy=") {
+				t.Errorf("argv carries an egress-policy surface (bypass): %v", args)
+			}
+		}
+	})
+
+	t.Run("with declared attrs (timeout + mount)", func(t *testing.T) {
+		repo := t.TempDir()
+		bin, capture := fakeSandboxCLI(t, "success")
+		s := SandboxExecutor{Dir: repo, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+		attrs := DeclaredCommand{Cwd: ".", TimeoutS: 3}
+		if _, err := s.Execute(context.Background(), "echo hi", attrs); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		args := readCapture(t, capture)
+		want := []string{"exec", "--timeout-ms", "3000", "--image", "golang:1.27",
+			"--mount", resolvedTempDir(t, repo) + ":/work:ro",
+			"--", "sh", "-c", "cd '/work' && echo hi"}
+		if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+			t.Errorf("argv = %v, want %v", args, want)
+		}
+		for _, a := range args {
+			if a == "--allow" || strings.HasPrefix(a, "--allow=") || a == "--policy" || strings.HasPrefix(a, "--policy=") {
+				t.Errorf("argv carries an egress-policy surface (bypass): %v", args)
+			}
+		}
+	})
+}
+
+// TestSandboxExecutorInvalidImageEnvFailsClosed pins the image adapter's
+// fail-closed validation (S2): an invalid PIP_SANDBOX_IMAGE declaration —
+// whitespace, control characters, or a leading '-' (a leading '-' would let
+// the value be parsed as a CLI flag) — fails closed with the named
+// ErrSandboxImageInvalid error BEFORE any spawn: the fake CLI is never
+// invoked (no captured argv) and the command never runs through the local
+// shell (no marker). The check holds on both exec paths (plain and
+// declared attrs).
+func TestSandboxExecutorInvalidImageEnvFailsClosed(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"whitespace", "golang:1.27 extra"},
+		{"leading whitespace", " golang:1.27"},
+		{"newline control char", "golang:1.27\n"},
+		{"tab control char", "golang:1.27\t"},
+		{"leading dash", "--allow"},
+		{"leading minus", "-image"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(SandboxImageEnvVar, tc.value)
+			cmdline, marker := markerCmdline(t)
+			bin, capture := fakeSandboxCLI(t, "success") // would answer fine; must never be reached
+			s := SandboxExecutor{Dir: t.TempDir(), Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+			// Declared attrs ride too: the validation must precede ANY spawn,
+			// on both the plain and the attrs path.
+			_, err := s.Execute(context.Background(), cmdline, DeclaredCommand{Cwd: "."})
+			if err == nil {
+				t.Fatal("invalid image env returned no error")
+			}
+			if !errors.Is(err, ErrSandboxImageInvalid) {
+				t.Errorf("error does not wrap ErrSandboxImageInvalid: %v", err)
+			}
+			if !errors.Is(err, sandboxmcp.ErrImageInvalid) {
+				t.Errorf("error does not wrap the named sandboxmcp.ErrImageInvalid: %v", err)
+			}
+			if !strings.Contains(err.Error(), SandboxImageEnvVar) {
+				t.Errorf("error does not name %s: %v", SandboxImageEnvVar, err)
+			}
+			if _, statErr := os.Stat(capture); statErr == nil {
+				t.Error("the CLI was spawned despite the invalid image env")
+			}
+			if _, statErr := os.Stat(marker); statErr == nil {
+				t.Error("silent fallback: the command ran through the local shell despite the invalid image env")
+			}
+		})
+	}
+}
+
+// TestSandboxExecutorUnsetImageEnvKeepsArgv pins the PRESERVE rule of the
+// image adapter (S2): with PIP_SANDBOX_IMAGE unset, the sandbox exec argv
+// carries NO --image at all — byte-identical to the pre-adapter plain
+// invocation (the CLI default image applies). Image selection is
+// operator-owned: never fabricated, never passed unless declared.
+func TestSandboxExecutorUnsetImageEnvKeepsArgv(t *testing.T) {
+	t.Setenv(SandboxImageEnvVar, "") // unset: the CLI default image applies
+	bin, capture := fakeSandboxCLI(t, "success")
+	repo := t.TempDir()
+	s := SandboxExecutor{Dir: repo, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+	if _, err := s.Execute(context.Background(), "echo hi", DeclaredCommand{Cwd: "."}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	args := readCapture(t, capture)
+	for _, a := range args {
+		if a == "--image" || strings.HasPrefix(a, "--image=") {
+			t.Errorf("argv carries --image with the image env unset (never fabricate an image): %v", args)
+		}
+	}
+	want := []string{"exec", "--mount", resolvedTempDir(t, repo) + ":/work:ro", "--", "sh", "-c", "cd '/work' && echo hi"}
+	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("argv = %v, want %v (unset image env must be byte-identical to the plain argv)", args, want)
 	}
 }
 
@@ -940,6 +1082,26 @@ func realBoundaryRepoRoot(t *testing.T) string {
 	return root
 }
 
+// realBoundaryMountRootsDenial reports whether err carries the boundary's
+// mount-roots allowlist condition: a boundary-CONFIGURATION fact (the owner
+// must allow the mount source), not a regression — the real-boundary probes
+// skip honestly with it instead of hard-failing. The CLI's denial wording
+// is not the literal env name: the verified text is "msb: mount source is
+// outside the configured mount roots" (a usage error, exit 2), so the check
+// matches the denial wording case-insensitively ("mount roots" /
+// "mount_roots", which covers JAI_SANDBOX_MOUNT_ROOTS) plus the deny
+// verdict itself (ErrSandboxDenied).
+func realBoundaryMountRootsDenial(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrSandboxDenied) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "mount roots") || strings.Contains(msg, "mount_roots")
+}
+
 // TestRealBoundaryMountedRepoVisibleInGuest is the opt-in mounted probe:
 // with the real boundary available and the mount roots configured, the
 // read-only mounted repo is visible in the guest — the executor honoring a
@@ -956,7 +1118,7 @@ func TestRealBoundaryMountedRepoVisibleInGuest(t *testing.T) {
 		// A mount-roots denial is a boundary-configuration fact, not a
 		// regression: skip honestly with the denial text (the owner action
 		// it names stays visible).
-		if errors.Is(err, ErrSandboxDenied) || strings.Contains(err.Error(), "JAI_SANDBOX_MOUNT_ROOTS") {
+		if realBoundaryMountRootsDenial(err) {
 			t.Skipf("mount roots do not allow %q: %v", root, err)
 		}
 		t.Fatalf("real-boundary mounted exec failed: %v", err)
@@ -973,6 +1135,12 @@ func TestRealBoundaryMountedRepoVisibleInGuest(t *testing.T) {
 // executor, never hidden and never a fake success. It SKIPS CLEANLY under
 // the same conditions as TestRealBoundaryMountedRepoVisibleInGuest.
 func TestRealBoundaryMissingToolchainHonest127(t *testing.T) {
+	// Pin the UNSET image: the probe's premise is the DEFAULT guest image
+	// (a fresh alpine WITHOUT a Go toolchain). With the operator-declared
+	// PIP_SANDBOX_IMAGE adapter live, an ambient declaration would supply
+	// the toolchain and change the premise — the probe must pin unset to
+	// keep proving the honest 127 of the default image.
+	t.Setenv(SandboxImageEnvVar, "")
 	client := realBoundarySandbox(t)
 	root := realBoundaryRepoRoot(t)
 	s := SandboxExecutor{Dir: root, Client: client}
@@ -980,7 +1148,7 @@ func TestRealBoundaryMissingToolchainHonest127(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the honest guest failure (exit 127, missing gofmt), got success")
 	}
-	if errors.Is(err, ErrSandboxDenied) || strings.Contains(err.Error(), "JAI_SANDBOX_MOUNT_ROOTS") {
+	if realBoundaryMountRootsDenial(err) {
 		t.Skipf("mount roots do not allow %q: %v", root, err)
 	}
 	if !strings.Contains(err.Error(), "127") {
@@ -988,6 +1156,141 @@ func TestRealBoundaryMissingToolchainHonest127(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not found") {
 		t.Errorf("error does not carry the guest stderr detail (missing toolchain): %v", err)
+	}
+}
+
+// TestRealBoundaryDeclaredImageToolchainSucceeds is the opt-in gap-closure
+// probe (S2+S3): with the real boundary available, the owner-configured
+// mount roots AND an operator-declared PIP_SANDBOX_IMAGE, a declared
+// toolchain command (`gofmt -l .`) runs through the executor inside the
+// guest over the read-only mounted repo and SUCCEEDS honestly — the
+// declared image supplies the toolchain the default alpine guest lacks
+// (the bare guest fails the same command 127, pinned by
+// TestRealBoundaryMissingToolchainHonest127). It SKIPS CLEANLY when the
+// image env or any boundary prerequisite is absent — PIP never fakes the
+// boundary.
+func TestRealBoundaryDeclaredImageToolchainSucceeds(t *testing.T) {
+	if os.Getenv(SandboxImageEnvVar) == "" {
+		t.Skipf("set %s (e.g. golang:1.27) to run the declared-image real-boundary probe", SandboxImageEnvVar)
+	}
+	client := realBoundarySandbox(t)
+	root := realBoundaryRepoRoot(t)
+	s := SandboxExecutor{Dir: root, Client: client}
+	start := time.Now()
+	_, err := s.Execute(context.Background(), "gofmt -l .", DeclaredCommand{Cwd: "."})
+	if err != nil {
+		// A mount-roots denial is a boundary-configuration fact, not a
+		// regression: skip honestly with the denial text (the owner action
+		// it names stays visible).
+		if realBoundaryMountRootsDenial(err) {
+			t.Skipf("mount roots do not allow %q: %v", root, err)
+		}
+		t.Fatalf("real-boundary declared-image exec failed after %v: %v", time.Since(start), err)
+	}
+	// Success is the proof: gofmt ran in the guest (exit 0) over the
+	// read-only mounted repo — the declared image closed the toolchain gap.
+	// (gofmt -l lists unformatted files and still exits 0, so the output
+	// content is not part of the assertion.)
+}
+
+// TestRealBoundaryDeclaredImageGuestReadOnly is the opt-in read-only
+// invariant probe: with the declared image and the read-only repo mount, a
+// write attempt into the guest /work fails honestly — the guest stderr
+// carries the read-only denial ("Read-only file system", verified guest
+// exit 1) and the host repo is untouched (no probe file). On an UNEXPECTED
+// success the probe file would remain in the host repo as evidence and the
+// test fails loudly. It SKIPS CLEANLY when the image env or the boundary
+// prerequisites are absent.
+func TestRealBoundaryDeclaredImageGuestReadOnly(t *testing.T) {
+	if os.Getenv(SandboxImageEnvVar) == "" {
+		t.Skipf("set %s (e.g. golang:1.27) to run the declared-image real-boundary probes", SandboxImageEnvVar)
+	}
+	client := realBoundarySandbox(t)
+	root := realBoundaryRepoRoot(t)
+	s := SandboxExecutor{Dir: root, Client: client}
+	_, err := s.Execute(context.Background(), "touch /work/probe-write", DeclaredCommand{Cwd: "."})
+	if err == nil {
+		t.Fatal("write into the read-only /work mount unexpectedly succeeded: the read-only invariant is broken")
+	}
+	if realBoundaryMountRootsDenial(err) {
+		t.Skipf("mount roots do not allow %q: %v", root, err)
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "read-only file system") {
+		t.Errorf("error does not carry the guest read-only denial (expected \"Read-only file system\"): %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "probe-write")); statErr == nil {
+		t.Error("the probe file exists in the host repo: the mount was not read-only")
+	}
+}
+
+// TestRealBoundaryDeclaredImageEgressDenied is the opt-in deny-by-default
+// egress probe: with the declared image, a host lookup inside the guest is
+// DENIED — the guest command fails and the executor reports the guest exit
+// honestly (never a fake success, never a resolved address) — while
+// guest-local name resolution still works (getent hosts localhost via
+// /etc/hosts, verified in golang:1.27): the denial is egress-specific, not
+// a broken guest. It SKIPS CLEANLY when the image env or the boundary
+// prerequisites are absent.
+func TestRealBoundaryDeclaredImageEgressDenied(t *testing.T) {
+	if os.Getenv(SandboxImageEnvVar) == "" {
+		t.Skipf("set %s (e.g. golang:1.27) to run the declared-image real-boundary probes", SandboxImageEnvVar)
+	}
+	client := realBoundarySandbox(t)
+	root := realBoundaryRepoRoot(t)
+	s := SandboxExecutor{Dir: root, Client: client}
+	// Sanity first: guest-local name resolution works (no egress needed) —
+	// a failure here would be a broken guest, not the egress denial.
+	localOut, err := s.Execute(context.Background(), "getent hosts localhost", DeclaredCommand{Cwd: "."})
+	if err != nil {
+		if realBoundaryMountRootsDenial(err) {
+			t.Skipf("mount roots do not allow %q: %v", root, err)
+		}
+		t.Fatalf("guest-local name resolution unexpectedly failed: %v", err)
+	}
+	if !strings.Contains(localOut, "localhost") {
+		t.Errorf("localhost resolution output = %q, want it to carry the localhost entry", localOut)
+	}
+	// Deny-by-default egress: the host lookup is denied inside the guest —
+	// verified in golang:1.27 the lookup fails instantly (guest exit 2,
+	// getent's error exit) with the nameserver configured but unreachable.
+	_, err = s.Execute(context.Background(), "getent hosts example.com", DeclaredCommand{Cwd: "."})
+	if err == nil {
+		t.Fatal("external host lookup succeeded inside the guest: deny-by-default egress is broken")
+	}
+	if realBoundaryMountRootsDenial(err) {
+		t.Skipf("mount roots do not allow %q: %v", root, err)
+	}
+	if !strings.Contains(err.Error(), "exited with code") {
+		t.Errorf("error does not report the guest exit failure (the honest non-zero guest exit): %v", err)
+	}
+}
+
+// TestRealBoundaryInvalidImageFailsClosedPreSpawn is the opt-in
+// real-boundary variant of the invalid-image pin: even with the real
+// boundary resolvable (binary + msb + mount roots), an invalid image
+// declaration fails closed BEFORE any spawn — the named
+// ErrSandboxImageInvalid error (wrapping the client's named
+// ErrImageInvalid) surfaces, and the failure never comes from the exec
+// path (ErrSandboxExec), which would mean a spawn happened. The ambient
+// PIP_SANDBOX_IMAGE is deliberately overridden by the invalid declaration:
+// the probe tests the declaration itself, not the operator's. It SKIPS
+// CLEANLY when the boundary prerequisites are absent.
+func TestRealBoundaryInvalidImageFailsClosedPreSpawn(t *testing.T) {
+	client := realBoundarySandbox(t)
+	t.Setenv(SandboxImageEnvVar, "golang:1.27 extra") // invalid: whitespace
+	s := SandboxExecutor{Dir: realBoundaryRepoRoot(t), Client: client}
+	_, err := s.Execute(context.Background(), "echo hi", DeclaredCommand{Cwd: "."})
+	if err == nil {
+		t.Fatal("invalid image declaration returned no error")
+	}
+	if !errors.Is(err, ErrSandboxImageInvalid) {
+		t.Errorf("error does not wrap ErrSandboxImageInvalid: %v", err)
+	}
+	if !errors.Is(err, sandboxmcp.ErrImageInvalid) {
+		t.Errorf("error does not wrap the named sandboxmcp.ErrImageInvalid: %v", err)
+	}
+	if errors.Is(err, ErrSandboxExec) {
+		t.Errorf("the failure came from the exec path (ErrSandboxExec): a spawn happened despite the invalid declaration: %v", err)
 	}
 }
 
@@ -1015,7 +1318,7 @@ func TestRealBoundaryEnvValuePassedLiterally(t *testing.T) {
 	if err != nil {
 		// A mount-roots denial is a boundary-configuration fact, not a
 		// regression: skip honestly with the denial text.
-		if errors.Is(err, ErrSandboxDenied) || strings.Contains(err.Error(), "JAI_SANDBOX_MOUNT_ROOTS") {
+		if realBoundaryMountRootsDenial(err) {
 			t.Skipf("mount roots do not allow %q: %v", root, err)
 		}
 		t.Fatalf("real-boundary env probe failed: %v", err)

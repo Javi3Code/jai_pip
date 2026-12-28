@@ -6,8 +6,9 @@
 // integrate by invoking the Go CLI binary `jai-sandbox` (cmd/jai-sandbox)
 // with flags and reading the JSON result from stdout (jai_sandbox README,
 // "CLI integration contract (consumers)"). This client spawns the CLI once
-// per exec — `jai-sandbox exec [--timeout-ms N] [--mount <src>:<dst>[:ro]]*
-// -- <argv...>` — and maps its documented contract fail closed. PIP never
+// per exec — `jai-sandbox exec [--timeout-ms N] [--image IMG]
+// [--mount <src>:<dst>[:ro]]* -- <argv...>` — and maps its documented
+// contract fail closed. PIP never
 // builds or vendors the CLI; the runtime dependency is the microsandbox
 // `msb` CLI on PATH (or JAI_SANDBOX_MSB_BIN), which the CLI itself requires.
 //
@@ -222,10 +223,18 @@ type Mount struct {
 
 // ExecOptions carries per-exec options beyond the command argv and the
 // guest timeout. The zero value is the plain exec: the rendered argv is
-// byte-identical to Exec without options.
+// byte-identical to Exec without options (no --image unless Image is set).
 type ExecOptions struct {
 	// Mounts are the host→guest directory mounts, in order.
 	Mounts []Mount
+	// Image is the owner-declared guest image, rendered as the
+	// `--image <IMG>` flag+value pair after the optional --timeout-ms and
+	// before the --mount pairs. Empty means unset: no --image is rendered
+	// and the CLI default image applies. A non-empty image is validated
+	// fail closed (ErrImageInvalid) BEFORE any spawn. The image is an
+	// operator-declared guest-environment surface — never an egress-policy
+	// surface: the client never passes --allow for one.
+	Image string
 }
 
 // ErrMountInvalid is the named fail-closed error for an invalid mount
@@ -235,6 +244,44 @@ type ExecOptions struct {
 // not be represented honestly). An invalid mount fails closed BEFORE any
 // spawn: the exec does not run rather than guess.
 var ErrMountInvalid = errors.New("sandboxmcp: invalid mount specification")
+
+// ErrImageInvalid is the named fail-closed error for an invalid guest
+// image specification: an image is ONE argv value (`--image <IMG>`), so it
+// must carry no whitespace, no control characters, and must not start with
+// '-' (a leading '-' would let the value be parsed as a CLI flag — an image
+// is data, never a flag). An invalid image fails closed BEFORE any spawn:
+// the exec does not run rather than guess.
+var ErrImageInvalid = errors.New("sandboxmcp: invalid sandbox image")
+
+// ValidateImage validates one guest image specification fail closed: empty
+// is unset (no --image is rendered; the CLI default image applies); a
+// non-empty image must carry no whitespace, no control characters, and must
+// not start with '-'. An invalid image returns the named ErrImageInvalid
+// error — consumers fail closed with it BEFORE any spawn.
+func ValidateImage(image string) error {
+	if image == "" {
+		return nil
+	}
+	switch {
+	case strings.HasPrefix(image, "-"):
+		return fmt.Errorf("%w: %q starts with '-': an image is data, never a flag", ErrImageInvalid, image)
+	case imageAmbiguous(image):
+		return fmt.Errorf("%w: %q carries whitespace or control characters", ErrImageInvalid, image)
+	}
+	return nil
+}
+
+// imageAmbiguous reports whether p carries a character that cannot be
+// represented honestly inside the single `--image <IMG>` argv value: any
+// whitespace or control character.
+func imageAmbiguous(p string) bool {
+	for _, r := range p {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
 
 // validateMounts fails closed on the first invalid mount specification.
 func validateMounts(mounts []Mount) error {
@@ -291,17 +338,22 @@ func renderMount(m Mount) string {
 }
 
 // execArguments builds the CLI invocation: exec [--timeout-ms N]
-// [--mount <src>:<dst>[:ro]]* -- <command...>. Mounts ride between the
-// optional timeout and the `--` terminator, one flag+value pair each, in
-// order. The guest argv is opaque after the `--` terminator and is carried
-// as an argv array (never a shell string). No --allow and no policy
-// surface is ever passed: the egress policy is derived server-side from the
-// allow flags only, and an empty allow list means no egress at all
-// (deny-by-default).
+// [--image IMG] [--mount <src>:<dst>[:ro]]* -- <command...>. The
+// owner-declared image (when set) rides as its own `--image <IMG>`
+// flag+value pair after the optional timeout and BEFORE the mounts; the
+// mounts ride between the optional timeout/image and the `--` terminator,
+// one flag+value pair each, in order. The guest argv is opaque after the
+// `--` terminator and is carried as an argv array (never a shell string).
+// No --allow and no policy surface is ever passed: the egress policy is
+// derived server-side from the allow flags only, and an empty allow list
+// means no egress at all (deny-by-default).
 func execArguments(command []string, timeoutMs int, opts ExecOptions) []string {
 	args := []string{"exec"}
 	if timeoutMs > 0 {
 		args = append(args, "--timeout-ms", strconv.Itoa(timeoutMs))
+	}
+	if opts.Image != "" {
+		args = append(args, "--image", opts.Image)
 	}
 	for _, m := range opts.Mounts {
 		args = append(args, "--mount", renderMount(m))
@@ -328,13 +380,16 @@ func (c *Client) Exec(ctx context.Context, command []string, timeoutMs int) (Out
 	return c.ExecWithOptions(ctx, command, timeoutMs, ExecOptions{})
 }
 
-// ExecWithOptions runs ONE isolated exec with per-exec options: each mount
+// ExecWithOptions runs ONE isolated exec with per-exec options: the
+// owner-declared image (when set) rides as the `--image <IMG>` flag+value
+// pair after the optional --timeout-ms and before the mounts; each mount
 // in opts.Mounts rides as its own `--mount <src>:<dst>[:ro]` flag+value
-// pair between the optional --timeout-ms and the `--` terminator. Mount
-// validation is local and fails closed BEFORE any spawn (ErrMountInvalid);
-// a CLI mount denial (usage exit 2) surfaces the CLI denial text verbatim
-// (it names the owner action, e.g. JAI_SANDBOX_MOUNT_ROOTS). The zero
-// ExecOptions renders the plain exec argv — byte-identical to Exec.
+// pair between the optional --timeout-ms/--image and the `--` terminator.
+// Image and mount validation are local and fail closed BEFORE any spawn
+// (ErrImageInvalid / ErrMountInvalid); a CLI mount denial (usage exit 2)
+// surfaces the CLI denial text verbatim (it names the owner action, e.g.
+// JAI_SANDBOX_MOUNT_ROOTS). The zero ExecOptions renders the plain exec
+// argv — byte-identical to Exec.
 //
 // The fail-closed mapping is exactly the one Exec documents.
 func (c *Client) ExecWithOptions(ctx context.Context, command []string, timeoutMs int, opts ExecOptions) (Outcome, error) {
@@ -342,6 +397,9 @@ func (c *Client) ExecWithOptions(ctx context.Context, command []string, timeoutM
 		return Outcome{Kind: KindError, Err: err}, err
 	}
 	if err := validateMounts(opts.Mounts); err != nil {
+		return fail(err)
+	}
+	if err := ValidateImage(opts.Image); err != nil {
 		return fail(err)
 	}
 	bin, err := c.binary()
