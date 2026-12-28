@@ -194,6 +194,30 @@ only its own retrieved document — clean under `go test -race`
 (`internal/agent/README.md`, the `internal/agent/faust.go` comment) describe
 the per-call seam.
 
+### Added — README: `pip serve` and end-to-end results documentation (2026-12-28) — `d2fe666`
+
+- The README gains a **Serve** subsection documenting the shipped
+  `pip serve` command — loopback default `127.0.0.1:8798`, the exposed
+  routes and session persistence — and an **End-to-end results** section
+  pointing at `e2e-results/README.md`: the local-only harness, the
+  committed validated artifacts, the regenerate runbook and the
+  validator's checks (including the answering model identity and the
+  post-run git snapshots). The Implementation status is refreshed to
+  describe the current `main` honestly. Docs-only — no code or output
+  change.
+
+### Fixed — honest provider and model provenance on failure reports (2026-12-28) — `37b44b3`
+
+- The loop's resolve/trust/`Plan` failure returns no longer discard the
+  provider identity: they carry the declared `Provider`, and the observed
+  `Model` only on the `Plan` failure path where a reply envelope was
+  actually observed — never guessed, never read from shared provider state
+  on pre-call paths. `pip resume` mirrors the same provenance (Provider
+  falls back to the session's recorded provider; no model observed in the
+  resumed run) and `pip serve`'s usage-error path carries the provider
+  name. Error texts, exit codes, event emission, session records and serve
+  envelopes are unchanged — the enrichment is in-memory and additive.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
