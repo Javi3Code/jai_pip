@@ -6,7 +6,7 @@
     "git diff --stat"
   ],
   "prompt": "Execute the declared command \"git diff --stat\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: git diff --stat",
-  "timestamp_utc": "2026-12-28T15:55:42Z",
+  "timestamp_utc": "2026-12-28T17:58:22Z",
   "pip": {
     "exit_code": 0,
     "status": "ok"
@@ -15,7 +15,7 @@
     "resolver": "faust",
     "provider": "jai_inference",
     "model": "qwen4",
-    "faust_bin": "/tmp/jai_faust_v215.gu3T40/jai_faust",
+    "faust_bin": "jai_faust",
     "exec_sandbox": "off",
     "omlx_server": "http://127.0.0.1:8082"
   },
@@ -26,30 +26,30 @@
       "guard": {
         "event": "GUARD_ALLOWED",
         "seq": 7,
-        "ts": "2026-12-28T16:55:56.94148+01:00",
+        "ts": "2026-12-28T18:58:22.997212+01:00",
         "outcome": "allow",
         "cmdline": "git diff --stat",
-        "duration_ms": 6
+        "duration_ms": 10
       },
       "executed": {
         "event": "TOOL_EXECUTED",
         "seq": 8,
-        "ts": "2026-12-28T16:55:56.956093+01:00",
+        "ts": "2026-12-28T18:58:23.015095+01:00",
         "index": 0,
         "step": "git diff --stat",
         "outcome": "ok",
-        "duration_ms": 20
+        "duration_ms": 28
       },
-      "output": " e2e-results/run-20261228T092501Z-build.json        | 53 --------------------\n e2e-results/run-20261228T092501Z-lint.json         | 53 --------------------\n e2e-results/run-20261228T092501Z-test.json         | 54 --------------------\n e2e-results/run-20261228T092501Z-x-git-diff.json   | 55 --------------------\n e2e-results/run-20261228T092501Z-x-git-status.json | 55 --------------------\n e2e-results/run-20261228T092501Z-x-gofmt.json      | 53 --------------------\n e2e-results/summary.json                           | 58 ----------------------\n 7 files changed, 381 deletions(-)\n",
-      "duration_ms": 20
+      "output": " e2e-results/README.md                              | 23 +++++++++\n e2e-results/run-20261228T155449Z-build.json        | 53 --------------------\n e2e-results/run-20261228T155449Z-lint.json         | 53 --------------------\n e2e-results/run-20261228T155449Z-test.json         | 54 --------------------\n e2e-results/run-20261228T155449Z-x-git-diff.json   | 55 --------------------\n e2e-results/run-20261228T155449Z-x-git-status.json | 55 --------------------\n e2e-results/run-20261228T155449Z-x-gofmt.json      | 53 --------------------\n e2e-results/summary.json                           | 58 ----------------------\n 8 files changed, 23 insertions(+), 381 deletions(-)\n",
+      "duration_ms": 28
     }
   ],
   "latency": {
-    "wall_ms": 14324,
-    "loop_ms": 14317
+    "wall_ms": 840,
+    "loop_ms": 833
   },
   "report_status": "ok",
   "loop_outcome": "ok",
-  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261228T155449Z-x-git-diff.jsonl",
+  "events_file": "e2e/runs/20261228T175808Z-x-git-diff.jsonl",
   "git_snapshot": "post-run"
 }
