@@ -217,8 +217,8 @@ The six named states are derived from the real runtime signals by the pure
 module `web/src/mascot/state.ts` (`deriveMascotState`, precedence
 `error` > `listening` > `speaking` > `focused` > `prompt-open` > `idle`;
 `failing` = a capture failure or a submit/provider failure, `working` = a
-submit in flight) and applied to the scene through its pose table
-(`MASCOT_POSES`):
+submit in flight OR a session the server reports as `running`) and applied
+to the scene through its pose table (`MASCOT_POSES`):
 
 | State | Visibly built now |
 |---|---|
@@ -227,7 +227,18 @@ submit in flight) and applied to the scene through its pose table
 | `prompt-open` | Wide-open dark mouth cavity (cyan rim, blue inner glow), eyes widened 1.22× and held in place, ticks visible, prompt panel open |
 | `listening` | Alert eyes (1.16×), wide mouth cavity, mic capsule bar brightened, STT pill waveform/dot active |
 | `speaking` | Relaxed eyes (0.62× vertical), mouth driven by the speech rhythm, TTS indicator lit |
-| `error` | Cyan accents shifted to warning amber (eyes, visor rim, mic bar, halo), warning glyph in the visor; recovery by pressing the visor or the STT pill |
+| `error` | Cyan accents shifted to warning amber (eyes, visor rim, mic bar, halo, eat orb), warning glyph in the visor, and the mouth reads concerned (the smile arc flattens/frowns); recovery by pressing the visor or the STT pill |
+
+The warning amber is a palette entry (`PALETTE.warningAmber` in
+`web/src/mascot/contract.ts`), the single source for the error accent — the
+scene materials, the visor glyph and the eat orb all read it.
+
+Accessible state announcement: the app carries a visually hidden live region
+(`role="status"`, `aria-live="polite"`, class `sr-only`) whose text is
+`announcementForState(state)` from the same pure module — one stable sentence
+per named state, so it changes only on a state transition and never spams on
+a glance or physics tick. It is the accessible twin of the
+`data-mascot-state` attribute.
 
 Reduced motion (`prefers-reduced-motion: reduce`): eyes hold at rest, the
 eat chomp and juice motion are dropped, and the animated CSS affordances
@@ -236,23 +247,35 @@ active dot) hold steady.
 
 ### Visual validation overrides (off by default)
 
-For deterministic automated visual validation the app honours two additive
+For deterministic automated visual validation the app honours four additive
 URL query parameters on boot, parsed by the pure module
-`web/src/mascot/preview.ts` (`parsePreviewQuery`):
+`web/src/mascot/preview.ts` (`parsePreviewQuery`); every unknown value is
+ignored (never guessed):
 
 - `?pip-state=<idle|focused|prompt-open|listening|speaking|error>` — forces
-the named mascot state; an unknown value is ignored (never guessed). With
-`prompt-open` the prompt panel is also opened so the real panel appears
-beside the ball.
+the named mascot state. With `prompt-open` the prompt panel is also opened
+so the real panel appears beside the ball; with `speaking` the TTS gadget
+also presents the lit speaking affordance (dot on, pulse) and with
+`listening` the STT pill presents the listening affordance (waveform/dot
+active, `aria-pressed` true), so the capture shows the complete state. Those
+gadget presentations are preview-only.
 - `?pip-reduced-motion=1|true|0|false` — forces the reduced-motion pose on or
 off independent of the OS media query and sets
 `data-pip-reduced-motion="1"` on `<html>` so the CSS affordances hold steady
 as well.
+- `?pip-skin=<classic|mint|sunset|midnight|aurora>` — renders a skin from
+`SKINS.ids` regardless of the meta save selection (visual audit of the
+skins).
+- `?pip-evolution=<spark|glow|pulse|surge|zenith>` — renders an evolution
+stage from `EVOLUTION.names` regardless of level (visual audit of the
+forms).
 
 With no parameters the app behaves exactly as before. The active named state
 is always reflected on the stage root element as
-`data-mascot-state="<state>"`. These are validation hooks, not a visible
-control: no UI exposes them.
+`data-mascot-state="<state>"`, and when any override is active the root
+carries `data-pip-preview="1"` so a capture can tell a preview-driven render
+from a live one. These are validation hooks, not a visible control: no UI
+exposes them.
 
 ## 3D / pipeline notes
 
@@ -276,8 +299,11 @@ completed sessions). The 3D scene, physics, gadgets and state machine of this
 contract exist in `web/`, including the six named states driving distinct
 poses through the pure state table (`web/src/mascot/state.ts`), the
 prompt-open/listening wide mouth cavity, the listening mic-bar boost, the
-focused lean/reduced breath/steady eyes and the URL visual-validation
-overrides (`web/src/mascot/preview.ts`, off by default).
+focused lean/reduced breath/steady eyes, the error concerned-mouth pose,
+`PALETTE.warningAmber` as the single error accent (skin-tinted eat orb
+included), the sr-only live state announcement and the URL visual-validation
+overrides for state, reduced motion, skin and evolution
+(`web/src/mascot/preview.ts`, off by default).
 
 Still specified, not built: the progression layer (XP/levels, mood/emotional
 state, evolution, juice, bonding, persistent local save) and the meta layer
