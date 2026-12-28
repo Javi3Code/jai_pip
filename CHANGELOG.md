@@ -355,6 +355,40 @@ were rendered and captured — Electron offscreen captures of all six states,
 reduced-motion, and the skin + evolution preview — with the pure logic under
 test; no claim of manual browser interaction.
 
+### Added — mascot top-professional polish: speech rhythm, listening level, responsive framing (2026-12-28) — `e0aaa2e`, `0333a5a`, `13a4a15`
+
+The top-professional polish pass, slices 3–4: the mascot's speech, listening
+and framing became real and coherent.
+
+- **Pure modules** (`e0aaa2e`): `speak.ts` real TTS speech-window mouth
+  articulation (window edges closed before reduced motion; the preview
+  simulation marked), `listen.ts` smoothed real mic RMS with attack/release
+  plus a marked preview pulse, `layout.ts` true look-at-origin projection and
+  a responsive camera distance solve keeping the whole envelope (body, crown,
+  orbiters, ticks, headband, ears, mouth, feet, max scale + breathing
+  margin) inside NDC 0.9 across aspect 0.5–2.5 (5.869 at 1280x800,
+  1024x768 and 520x480; 11.3 at 400x800; the old D=4.6 regression pinned),
+  `expression.mouthLayers` cavity⇔smile exclusive, and `mic.ts` real capture
+  RMS — 26 new tests including `framing.probe.test.ts`.
+- **Wiring** (`0333a5a`): mouth layers per frame (no pink smile under an open
+  cavity in prompt-open/listening/eat/speaking/reduced motion), the live
+  listen level only while listening and not under reduced motion, orbiters
+  steady under reduced motion, App viewport tracking + `ResponsiveCamera` on
+  resize, and a keyboard-accessible visor control (Enter/Space,
+  `aria-expanded`/`aria-controls`/label, textarea focused on open, Escape
+  closes and restores focus).
+- **Design spec** (`13a4a15`): `design/pip-mascot.md` carries the responsive
+  framing, mouth layering and speech-edge honesty rules with the probe
+  reference (corrected 400x800 = 11.3).
+
+`web` npm test 437/437 with typecheck and build exit 0 (the pre-existing
+chunk warning). Visual validation evidence, honestly framed: Electron
+captures at 1280x800 of speaking frames (articulation visibly varies), the
+error amber frowning mouth, and the zenith fully inside frame at 1280x800
+and in a 520x480 pet window; DOM assertions for focus/aria/Escape passed;
+the independent verifier MET. Pure logic under test, states rendered and
+captured — no claim of manual browser interaction.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the

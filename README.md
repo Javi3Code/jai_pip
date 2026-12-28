@@ -341,6 +341,13 @@ reduced-motion coverage, sr-only announcements, session-running focused,
 eat-orb tint; `?pip-state`/`?pip-reduced-motion`/`?pip-skin`/`?pip-evolution`
 preview overrides; node tests 411/411; states rendered and captured via
 Electron offscreen screenshots — no claim of manual browser interaction),
+the top-professional mascot polish (commits `e0aaa2e`..`13a4a15`: TTS
+speech-window mouth articulation, live mic-RMS listening level, responsive
+camera framing keeping the whole envelope inside NDC 0.9, exclusive
+cavity/smile mouth layering, keyboard-accessible visor with
+aria-expanded/aria-controls and Escape focus restore; node tests
+437/437; Electron captures at 1280x800 and a 520x480 pet window as visual
+evidence),
 the gadget SDK with
 faust-declared connectors, the declared adapter set (inference, memory,
 trust) with the trust chain running in the loop and exposed in the CLI
