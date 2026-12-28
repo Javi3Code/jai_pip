@@ -132,6 +132,40 @@ export const PHYSICS = {
 } as const;
 
 /**
+ * Tunable parameters of the idle gaze / attention behaviour (design/pip-mascot.md
+ * "3D and physics"): subtle eye drift and micro-saccades at rest, and pointer
+ * following across the visor with damped inertia. Offsets are small angular
+ * displacements on the eye shell, bounded so the pills stay inside the visor.
+ * While the prompt panel is open the eyes stay in place ("Visual contract"),
+ * and reduced motion holds them at rest. The pure module `./gaze.ts` consumes
+ * these constants.
+ */
+export const GAZE = {
+  /** Horizontal gaze limit on the eye shell, in radians (look left/right). */
+  maxOffsetX: 0.16,
+  /** Vertical gaze limit on the eye shell, in radians (look up/down). */
+  maxOffsetY: 0.1,
+  /** Spring stiffness pulling the gaze toward its target (inertia). */
+  springStiffness: 40,
+  /** Damping of the gaze velocity — the ease-out of the settle. */
+  damping: 8,
+  /** Velocity cap so a jump in the target cannot snap the eyes. */
+  maxVelocity: 1.6,
+  /** Shortest gap between two idle micro-saccades, in seconds. */
+  saccadeMinIntervalSeconds: 1.4,
+  /** Longest gap between two idle micro-saccades, in seconds. */
+  saccadeMaxIntervalSeconds: 3.8,
+  /** Idle micro-saccade amplitude (fraction of the gaze limit). */
+  saccadeAmplitude: 0.45,
+  /** Slow idle eye drift amplitude (fraction of the gaze limit). */
+  driftAmplitude: 0.12,
+  /** Slow idle eye drift rate, in radians per second. */
+  driftRate: 0.9,
+  /** Vertical drift phase offset, so the drift is not a plain diagonal. */
+  driftVerticalPhase: 1.3,
+} as const;
+
+/**
  * Evolution tunables (C3, S8: the form changes at level thresholds). The
  * stage table in ./evolution.ts is built index-aligned from these arrays:
  * stage 0 is the base contract form, stage `i` (i >= 1) starts at

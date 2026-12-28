@@ -10,6 +10,12 @@ import {
   stepExpression,
   type MoodExpression,
 } from './expression.ts';
+import {
+  createGazeState,
+  stepGaze,
+  type GazePointer,
+  type GazeState,
+} from './gaze.ts';
 import { EVOLUTION_STAGES, type EvolutionStage } from './evolution.ts';
 import { type Skin } from './skins.ts';
 import {
@@ -161,6 +167,15 @@ const glowMaterialProps = {
  */
 const WARNING_AMBER = '#ffb020';
 
+/** Read the reduced-motion preference synchronously; false without a DOM. */
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 export interface MascotProps {
   /**
    * Called when an eye pill is pressed (a click, not a drag) — the prompt
@@ -309,6 +324,18 @@ export function Mascot({
   // eased every frame toward the current mood's face target. ---
   const exprRef = useRef<MoodExpression>(createExpressionState());
 
+  // --- Gaze wiring: pointer attention and idle drift, the pure damped
+  // attention machine in ./gaze.ts stepped every frame. ---
+  const gazeRef = useRef<GazeState>(
+    createGazeState((Math.random() * 0x7fffffff) | 0),
+  );
+  const gazePointerRef = useRef<GazePointer>({ x: 0, y: 0, active: false });
+  // Initialized synchronously from the media query so the first frame never
+  // drifts under prefers-reduced-motion before the effect has committed.
+  const reducedMotionRef = useRef<boolean>(prefersReducedMotion());
+  // Reusable world-space target for the eye aim: the head's actual position.
+  const headWorldRef = useRef(new THREE.Vector3());
+
   // --- Juice wiring: the pure burst machine in ./juice.ts is stepped every
   // frame while a burst runs (the same pattern as the eat machine). ---
   const juiceRef = useRef<JuiceState>(createJuiceState());
@@ -386,6 +413,42 @@ export function Mascot({
     juiceRef.current = triggerJuice(juiceRef.current, juice.kind, reduced);
   }, [juice]);
 
+  // Gaze input: the pointer position normalized to the viewport (+y up)
+  // feeds the attention target; leaving the window or blurring it returns
+  // the eyes to their idle drift. The reduced-motion preference is read live
+  // so turning it on holds the eyes at rest.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPointerMove = (e: PointerEvent) => {
+      gazePointerRef.current = {
+        x: (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1,
+        y: -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1),
+        active: true,
+      };
+    };
+    const onLeave = () => {
+      gazePointerRef.current = { ...gazePointerRef.current, active: false };
+    };
+    const motionQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    const onMotionChange = () => {
+      reducedMotionRef.current = motionQuery?.matches ?? false;
+    };
+    onMotionChange();
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('blur', onLeave);
+    document.addEventListener('mouseleave', onLeave);
+    motionQuery?.addEventListener?.('change', onMotionChange);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('blur', onLeave);
+      document.removeEventListener('mouseleave', onLeave);
+      motionQuery?.removeEventListener?.('change', onMotionChange);
+    };
+  }, []);
+
   useFrame((_, delta) => {
     // Clamp the step so a backgrounded tab cannot fling the ball on return.
     const dt = Math.min(delta, 1 / 30);
@@ -450,9 +513,36 @@ export function Mascot({
     // The mood expression scales the eyes on top of blink/relax/anticipation.
     const eyeX = eyeWideRef.current * expr.eyeWidth;
     const eyeY = blink * relax * eyeWideRef.current * expr.eyeHeight;
-    for (const eye of eyeRefs.current) {
-      eye?.scale.set(eyeX, eyeY, 1);
-    }
+    // Gaze / attention: the eyes drift across the visor at idle and follow
+    // the pointer with damped inertia; while the prompt panel is open they
+    // stay in place (contract), and reduced motion holds them at rest
+    // (./gaze.ts). The offsets are small angular shifts on the eye shell so
+    // the pills stay over the visor.
+    const gaze = stepGaze(
+      gazeRef.current,
+      {
+        pointer: gazePointerRef.current,
+        open: mouthOpen,
+        reducedMotion: reducedMotionRef.current,
+      },
+      dt,
+    );
+    gazeRef.current = gaze;
+    // Aim the eyes at the head's actual world position, not the world
+    // origin: the physics root translates under sway/breath, so aiming at
+    // the origin would skew the gaze. At rest the root's world position is
+    // the origin, so the aim matches the previous one exactly.
+    if (root) root.getWorldPosition(headWorldRef.current);
+    eyeRefs.current.forEach((eye, i) => {
+      if (!eye) return;
+      eye.scale.set(eyeX, eyeY, 1);
+      const side = i === 0 ? -1 : 1;
+      const phi = Math.PI / 2 + side * EYE_PHI_OFFSET + gaze.x;
+      const theta = EYE_THETA - gaze.y;
+      const [gx, gy, gz] = onSphere(EYE_SHELL, theta, phi);
+      eye.position.set(gx, gy, gz);
+      eye.lookAt(headWorldRef.current);
+    });
 
     // Mouth: ease wide open while the prompt shell is up, back to the smile
     // at rest (the shell is the mouth opening wide). While speaking, the
