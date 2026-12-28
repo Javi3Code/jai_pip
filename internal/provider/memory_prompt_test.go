@@ -7,6 +7,7 @@ package provider
 // run without memory retrieval.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,8 +26,8 @@ const testMemoryDoc = `{"results":[{"text":"the fixture repo greets"}]}`
 // system prompt and the task context intact.
 func TestPlanPromptWithMemoryContextIncludesDelimitedSection(t *testing.T) {
 	p := &JaiInferenceProvider{}
-	p.SetMemoryContext(testMemoryDoc)
-	got := p.planPrompt("add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}})
+	ctx := agent.WithMemoryContext(context.Background(), testMemoryDoc)
+	got := p.planPrompt(ctx, "add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}})
 	if !strings.Contains(got, agent.SystemPrompt) {
 		t.Error("planPrompt with memory context dropped the system prompt")
 	}
@@ -52,8 +53,8 @@ func TestPlanPromptWithMemoryContextIncludesDelimitedSection(t *testing.T) {
 // the Act prompt.
 func TestActPromptWithMemoryContextIncludesDelimitedSection(t *testing.T) {
 	p := &JaiInferenceProvider{}
-	p.SetMemoryContext(testMemoryDoc)
-	got := p.actPrompt("add a greeting", "step one")
+	ctx := agent.WithMemoryContext(context.Background(), testMemoryDoc)
+	got := p.actPrompt(ctx, "add a greeting", "step one")
 	if !strings.Contains(got, agent.SystemPrompt) {
 		t.Error("actPrompt with memory context dropped the system prompt")
 	}
@@ -91,18 +92,18 @@ func TestPromptsWithoutMemoryContextAreByteIdentical(t *testing.T) {
 		"Reply with the observation for this step."
 
 	fresh := &JaiInferenceProvider{}
-	if got := fresh.planPrompt("add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}}); got != planGolden {
+	if got := fresh.planPrompt(context.Background(), "add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}}); got != planGolden {
 		t.Errorf("plan prompt without memory context is not byte-identical to today:\n--- got ---\n%s\n--- want ---\n%s", got, planGolden)
 	}
-	if got := fresh.actPrompt("add a greeting", "step one"); got != actGolden {
+	if got := fresh.actPrompt(context.Background(), "add a greeting", "step one"); got != actGolden {
 		t.Errorf("act prompt without memory context is not byte-identical to today:\n--- got ---\n%s\n--- want ---\n%s", got, actGolden)
 	}
 	empty := &JaiInferenceProvider{}
-	empty.SetMemoryContext("")
-	if got := empty.planPrompt("add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}}); got != planGolden {
+	emptyCtx := agent.WithMemoryContext(context.Background(), "")
+	if got := empty.planPrompt(emptyCtx, "add a greeting", agent.Contract{Name: "fixture-repo", Tasks: []string{"greet"}}); got != planGolden {
 		t.Errorf("plan prompt with an empty memory context is not byte-identical to today:\n--- got ---\n%s\n--- want ---\n%s", got, planGolden)
 	}
-	if got := empty.actPrompt("add a greeting", "step one"); got != actGolden {
+	if got := empty.actPrompt(emptyCtx, "add a greeting", "step one"); got != actGolden {
 		t.Errorf("act prompt with an empty memory context is not byte-identical to today:\n--- got ---\n%s\n--- want ---\n%s", got, actGolden)
 	}
 }
@@ -114,8 +115,7 @@ func TestPromptsWithoutMemoryContextAreByteIdentical(t *testing.T) {
 func TestJaiInferenceProviderFoldsMemoryContextIntoTheEnvelope(t *testing.T) {
 	bin := fakeOmlxClient(t, chatEnvelope, 0, "")
 	p := &JaiInferenceProvider{Bin: bin}
-	p.SetMemoryContext(testMemoryDoc)
-	if _, err := p.Plan(t.Context(), "add a greeting", agent.Contract{Name: "fixture-repo"}); err != nil {
+	if _, err := p.Plan(agent.WithMemoryContext(t.Context(), testMemoryDoc), "add a greeting", agent.Contract{Name: "fixture-repo"}); err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))

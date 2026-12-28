@@ -8,13 +8,17 @@ package serve
 // or machine state is touched.
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
@@ -414,5 +418,143 @@ func TestNewValidatesOptions(t *testing.T) {
 	o.Resolver = ""
 	if _, err := New(o); err != nil {
 		t.Errorf("New with the default resolver: %v", err)
+	}
+}
+
+// serveProbeRequests is the concurrency probe's request count: enough
+// concurrent served runs to force maximal overlap on the shared provider.
+const serveProbeRequests = 6
+
+// serveKeyedMemoryAdapter is a deterministic stand-in memory backend for
+// the concurrency probe: it returns a distinct document per query (the
+// run's prompt), so every request's retrieved context is uniquely
+// attributable.
+type serveKeyedMemoryAdapter struct{}
+
+func (a *serveKeyedMemoryAdapter) Name() string { return "keyed-serve-memory" }
+
+func (a *serveKeyedMemoryAdapter) Search(_ context.Context, _ string) (string, error) {
+	return "", nil
+}
+
+func (a *serveKeyedMemoryAdapter) Context(_ context.Context, query string, _ int) (string, error) {
+	return "doc-for:" + query, nil
+}
+
+// serveProbeProvider pins the cross-request memory-context leak rule at
+// the serve seam: one shared provider instance serves every concurrent
+// request (the `pip serve` wiring), and it records the memory context
+// observed at every Plan/Act call — through the request's own per-call
+// context — keyed by the request's prompt. Its barriers force the maximal
+// overlap: every request completes its retrieval and its context is in
+// flight BEFORE any provider call reads one. Run under `go test -race`,
+// the probe also catches any unsynchronized concurrent mutation of the
+// shared provider state.
+type serveProbeProvider struct {
+	mu       sync.Mutex
+	observed map[string][]string // prompt -> memory contexts observed (Plan and Act)
+	inPlan   chan string         // barrier: a request entered Plan (carries its prompt)
+	release  chan struct{}       // closed by the test once every request reached Plan
+}
+
+func (p *serveProbeProvider) Name() string { return "serve-probe" }
+
+func (p *serveProbeProvider) Plan(ctx context.Context, prompt string, _ agent.Contract) ([]string, error) {
+	p.inPlan <- prompt
+	<-p.release
+	p.observe(prompt, agent.MemoryContext(ctx))
+	return []string{"step one"}, nil
+}
+
+func (p *serveProbeProvider) Act(ctx context.Context, prompt string, step string) (string, error) {
+	p.observe(prompt, agent.MemoryContext(ctx))
+	return "done: " + step, nil
+}
+
+func (p *serveProbeProvider) observe(prompt, seen string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.observed[prompt] = append(p.observed[prompt], seen)
+}
+
+// TestServeConcurrentPromptRequestsKeepMemoryContextPerRequest pins the
+// concurrency advisory (pip-preset-followups L4) at the serve seam: with
+// one shared provider across concurrent POST /api/prompt requests, each
+// request's prompts must carry only its own run's retrieved memory
+// context — request A's context must never appear in request B's prompts,
+// and an absent retrieval must never fold a previous request's document.
+// The frozen response contract stays exact on every request.
+func TestServeConcurrentPromptRequestsKeepMemoryContextPerRequest(t *testing.T) {
+	p := &serveProbeProvider{
+		observed: make(map[string][]string),
+		inPlan:   make(chan string, serveProbeRequests),
+		release:  make(chan struct{}),
+	}
+	h, err := New(Options{
+		Dist:     t.TempDir(),
+		Repo:     fixtureRepo,
+		Provider: p,
+		Resolver: "stub",
+		Memory:   &serveKeyedMemoryAdapter{},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	recs := make([]*httptest.ResponseRecorder, serveProbeRequests)
+	var wg sync.WaitGroup
+	for i := 0; i < serveProbeRequests; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "/api/prompt", strings.NewReader(fmt.Sprintf(`{"prompt":"concurrent prompt %d"}`, i)))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			recs[i] = rec
+		}(i)
+	}
+	// Wait until every concurrent request reached Plan: every retrieval
+	// completed and every context reached the shared provider.
+	arrivals := make(map[string]bool, serveProbeRequests)
+	for i := 0; i < serveProbeRequests; i++ {
+		select {
+		case got := <-p.inPlan:
+			arrivals[got] = true
+		case <-time.After(30 * time.Second):
+			t.Fatalf("only %d of %d concurrent requests reached Plan", i, serveProbeRequests)
+		}
+	}
+	for i := 0; i < serveProbeRequests; i++ {
+		if !arrivals[fmt.Sprintf("concurrent prompt %d", i)] {
+			t.Fatalf("request %d never reached Plan", i)
+		}
+	}
+	close(p.release)
+	wg.Wait()
+	// The frozen response contract stays exact on every request.
+	for i := 0; i < serveProbeRequests; i++ {
+		if recs[i] == nil {
+			t.Fatalf("request %d produced no response", i)
+		}
+		pr := decodePrompt(t, recs[i])
+		if recs[i].Code != http.StatusOK || !pr.OK || pr.ExitCode != 0 {
+			t.Fatalf("request %d: status = %d, ok = %v, exitCode = %d (error: %q)", i, recs[i].Code, pr.OK, pr.ExitCode, pr.Error)
+		}
+	}
+	// Every request's observations carry only its own retrieved document.
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := 0; i < serveProbeRequests; i++ {
+		prompt := fmt.Sprintf("concurrent prompt %d", i)
+		want := "doc-for:" + prompt
+		got := p.observed[prompt]
+		if len(got) == 0 {
+			t.Fatalf("request %q carries no provider observations", prompt)
+		}
+		for _, seen := range got {
+			if seen != want {
+				t.Errorf("request %q observed memory context %q, want only its own %q (cross-request leakage)", prompt, seen, want)
+			}
+		}
 	}
 }

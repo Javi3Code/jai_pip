@@ -57,6 +57,14 @@ const (
 )
 
 // JaiInferenceProvider adapts the omlx-client CLI to agent.Provider.
+//
+// Memory context (S3) is per-call, never shared state: the loop injects
+// the run's retrieved memory context through the per-call context
+// (agent.WithMemoryContext) and Plan/Act read it via agent.MemoryContext.
+// SetMemoryContext is deliberately NOT implemented — `pip serve` keeps one
+// provider instance across concurrent request handlers, and mutating a
+// shared provider field per run would race between the handlers and leak
+// one request's memory context into another request's prompts.
 type JaiInferenceProvider struct {
 	// Bin is the omlx-client binary path. Empty resolves "omlx-client"
 	// from PATH at call time.
@@ -66,11 +74,6 @@ type JaiInferenceProvider struct {
 	// (omlxCallTimeout). Unexported: tests may shorten it, the CLI never
 	// sets it.
 	callTimeout time.Duration
-	// memoryContext carries the loop's retrieved memory context bundle
-	// (S3), handed through agent.MemorySink before the first model call.
-	// Empty means no memory context: the Plan and Act prompts stay
-	// byte-identical to a run without memory retrieval.
-	memoryContext string
 	// PresetPath is the declared location of the machine-scoped preset
 	// file (PIP-13, S2): the injectable seam through which the caller
 	// hands the preset store path — the flag/env precedence is the
@@ -104,16 +107,6 @@ type JaiInferenceProvider struct {
 	// configured value. Empty is the honest none state — no reply has
 	// carried a model identity (or none was observed yet).
 	lastModel string
-}
-
-// SetMemoryContext implements agent.MemorySink: the loop hands the
-// retrieved memory context bundle (the backend's public document,
-// verbatim) before the first model call. The context is folded into the
-// Plan and Act prompts as a clearly delimited section
-// (memoryContextSection); an empty context adds no section, so a provider
-// without memory context builds byte-identical prompts.
-func (p *JaiInferenceProvider) SetMemoryContext(memoryContext string) {
-	p.memoryContext = memoryContext
 }
 
 // limitedBuffer is a bytes.Buffer that ingests at most limit bytes: it
@@ -171,7 +164,7 @@ func (p *JaiInferenceProvider) Plan(ctx context.Context, prompt string, c agent.
 	if err != nil {
 		return nil, err
 	}
-	text, err := p.chat(ctx, p.planPromptWithReflection(prompt, c, reflection))
+	text, err := p.chat(ctx, p.planPromptWithReflection(ctx, prompt, c, reflection))
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +182,7 @@ func (p *JaiInferenceProvider) Act(ctx context.Context, prompt string, step stri
 	if err != nil {
 		return "", err
 	}
-	text, err := p.chat(ctx, p.actPromptWithReflection(prompt, step, reflection))
+	text, err := p.chat(ctx, p.actPromptWithReflection(ctx, prompt, step, reflection))
 	if err != nil {
 		return "", err
 	}
@@ -378,22 +371,23 @@ func neutralizeReflectionMarkers(v string) string {
 
 // planPrompt builds the Plan inference prompt: the contract context plus
 // the task, asking for one ordered step per line. The retrieved memory
-// context (when the loop handed one) rides as a delimited section ahead of
-// the task context. With no reflection folded in, the prompt is
-// byte-identical to a run without a preset.
-func (p *JaiInferenceProvider) planPrompt(prompt string, c agent.Contract) string {
-	return p.planPromptWithReflection(prompt, c, "")
+// context (when the run's per-call context carries one) rides as a
+// delimited section ahead of the task context. With no reflection folded
+// in, the prompt is byte-identical to a run without a preset.
+func (p *JaiInferenceProvider) planPrompt(ctx context.Context, prompt string, c agent.Contract) string {
+	return p.planPromptWithReflection(ctx, prompt, c, "")
 }
 
 // planPromptWithReflection builds the Plan inference prompt with the
 // "User reflection" data block (when a preset is instanced) folded in
 // right after the system prompt, ahead of the memory context section and
-// the task context.
-func (p *JaiInferenceProvider) planPromptWithReflection(prompt string, c agent.Contract, reflection string) string {
+// the task context. The memory context section rides from the run's own
+// per-call context (agent.MemoryContext) — never a shared provider field.
+func (p *JaiInferenceProvider) planPromptWithReflection(ctx context.Context, prompt string, c agent.Contract, reflection string) string {
 	var b strings.Builder
 	b.WriteString(agent.SystemPrompt)
 	b.WriteString(reflection)
-	b.WriteString(memoryContextSection(p.memoryContext))
+	b.WriteString(memoryContextSection(agent.MemoryContext(ctx)))
 	b.WriteString("\n\nYou are PIP, a mini agent working over a repository contract.\n")
 	fmt.Fprintf(&b, "Repo: %s\n", c.Name)
 	if len(c.Tasks) > 0 {
@@ -408,21 +402,23 @@ func (p *JaiInferenceProvider) planPromptWithReflection(prompt string, c agent.C
 }
 
 // actPrompt builds the Act inference prompt for one plan step. The
-// retrieved memory context (when the loop handed one) rides as a delimited
-// section ahead of the step. With no reflection folded in, the prompt is
-// byte-identical to a run without a preset.
-func (p *JaiInferenceProvider) actPrompt(prompt, step string) string {
-	return p.actPromptWithReflection(prompt, step, "")
+// retrieved memory context (when the run's per-call context carries one)
+// rides as a delimited section ahead of the step. With no reflection
+// folded in, the prompt is byte-identical to a run without a preset.
+func (p *JaiInferenceProvider) actPrompt(ctx context.Context, prompt, step string) string {
+	return p.actPromptWithReflection(ctx, prompt, step, "")
 }
 
 // actPromptWithReflection builds the Act inference prompt for one plan step
 // with the "User reflection" data block (when a preset is instanced) folded
 // in right after the system prompt, ahead of the memory context section.
-func (p *JaiInferenceProvider) actPromptWithReflection(prompt, step, reflection string) string {
+// The memory context section rides from the run's own per-call context
+// (agent.MemoryContext) — never a shared provider field.
+func (p *JaiInferenceProvider) actPromptWithReflection(ctx context.Context, prompt, step, reflection string) string {
 	var b strings.Builder
 	b.WriteString(agent.SystemPrompt)
 	b.WriteString(reflection)
-	b.WriteString(memoryContextSection(p.memoryContext))
+	b.WriteString(memoryContextSection(agent.MemoryContext(ctx)))
 	b.WriteString("\n\nYou are PIP, a mini agent working over a repository contract.\n")
 	fmt.Fprintf(&b, "Task: %s\n", prompt)
 	fmt.Fprintf(&b, "Step: %s\n", step)

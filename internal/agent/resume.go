@@ -31,12 +31,13 @@ import (
 // interruption leaves a resumable record.
 //
 // p is the resumed run's provider when it speaks one (nil in the gated
-// wiring, where the executor runs the command lines): it receives the
-// retrieved memory context when it implements MemorySink. mem carries the
-// resolved memory adapter (S3): the loop retrieves the memory context
-// bundle for the record's prompt before the first model call (the re-run
-// steps' Act) — best-effort, reported honestly; a nil adapter is an honest
-// skip, exactly like the fresh run.
+// wiring, where the executor runs the command lines): its re-run steps'
+// Act calls carry the retrieved memory context through the per-call
+// context (WithMemoryContext). mem carries the resolved memory adapter
+// (S3): the loop retrieves the memory context bundle for the record's
+// prompt before the first model call (the re-run steps' Act) —
+// best-effort, reported honestly; a nil adapter is an honest skip,
+// exactly like the fresh run.
 //
 // tv carries the trust verification declaration (S4): when the trust
 // adapter is resolved and a manifest is declared, the resumed run verifies
@@ -91,14 +92,16 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 	// Memory retrieval (S3), mirroring the fresh run: the loop retrieves
 	// the memory context bundle for the record's prompt through the
 	// declared memory adapter before the first model call — best-effort, an
-	// unresolved memory role is an honest skip — and hands it to a provider
-	// that consumes it (MemorySink) before the re-run steps.
+	// unresolved memory role is an honest skip — and injects it into the
+	// per-call context of the re-run steps' Act calls.
 	memoryContext := retrieveMemory(ctx, em, mem, rec.Prompt)
-	// Every resumed run sets the provider's memory context to its own
-	// retrieval result, the empty string included — no stale context.
-	if sink, ok := p.(MemorySink); ok {
-		sink.SetMemoryContext(memoryContext)
-	}
+	// Per-call memory context injection, mirroring the fresh run: the
+	// resumed run's retrieval result rides into the per-call context of
+	// every re-run step's Act call — the empty string included, never a
+	// stale context from a previous run, and never shared provider state
+	// mutated per run (`pip serve` keeps one provider across concurrent
+	// requests).
+	resumeCtx := WithMemoryContext(ctx, memoryContext)
 	// The plan is rehydrated from the record, not re-planned: a resumed run
 	// continues the plan the session declared. A record whose indices do not
 	// line up with its plan fails honestly — never a silently wrong resume.
@@ -150,7 +153,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 			"step":  step,
 		})
 		stepStart := time.Now()
-		out, err := act(ctx, step, declaredByCmd[step])
+		out, err := act(resumeCtx, step, declaredByCmd[step])
 		if err != nil {
 			// A cancelled run kills the current step through ctx: surface the
 			// named cancellation error instead of the generic context error.

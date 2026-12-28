@@ -11,6 +11,7 @@ package provider
 // preset.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -261,7 +262,7 @@ func TestRunsWithoutPresetAreByteIdentical(t *testing.T) {
 	// The prompt builders themselves stay byte-identical when no reflection
 	// is folded in (the golden pin, re-checked here for the preset seam).
 	fresh := &JaiInferenceProvider{PresetPath: absent}
-	got := fresh.planPrompt("add a greeting", agent.Contract{Name: "fixture-repo"})
+	got := fresh.planPrompt(context.Background(), "add a greeting", agent.Contract{Name: "fixture-repo"})
 	if got != goldenPlan {
 		t.Errorf("planPrompt with an absent preset is not byte-identical to today:\n--- got ---\n%s\n--- want ---\n%s", got, goldenPlan)
 	}
@@ -359,8 +360,7 @@ func TestReflectionBlockFoldsWithMemoryContext(t *testing.T) {
 		ReplyLanguage: "Spanish",
 	})
 	p := &JaiInferenceProvider{Bin: bin, PresetPath: path}
-	p.SetMemoryContext(testMemoryDoc)
-	if _, err := p.Plan(t.Context(), "p", agent.Contract{}); err != nil {
+	if _, err := p.Plan(agent.WithMemoryContext(t.Context(), testMemoryDoc), "p", agent.Contract{}); err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))

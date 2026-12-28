@@ -101,18 +101,31 @@ type ContractResolver interface {
 // invented number per call.
 const MemoryMaxTokens = 2048
 
-// MemorySink is the optional Provider capability for the loop's memory
-// retrieval (S3): a provider that consumes the retrieved memory context
-// implements it, and the loop hands the context bundle through it before
-// the first model call. A provider that does not implement it receives no
-// memory context and builds its prompts byte-identical to a run without
-// memory retrieval.
-type MemorySink interface {
-	// SetMemoryContext hands the provider the retrieved memory context
-	// bundle (the backend's public document, verbatim); the loop calls it on
-	// every run, the empty string included, so a reused provider never
-	// carries a previous run's context. An empty bundle adds no section.
-	SetMemoryContext(memoryContext string)
+// memoryContextKey is the private context key carrying a run's retrieved
+// memory context bundle.
+type memoryContextKey struct{}
+
+// WithMemoryContext returns a context carrying the run's retrieved memory
+// context bundle (S3). The loop injects it into the per-call context of
+// every Plan/Act call of the run, so a provider reads its own run's
+// context through MemoryContext without any shared provider state being
+// mutated per run: `pip serve` keeps one provider instance across
+// concurrent request handlers, and mutating a shared provider field per
+// run would race between the handlers and leak one request's memory
+// context into another request's prompts. The empty string is carried
+// honestly — a run without retrieval (unresolved memory role, failed
+// retrieval) carries the empty context, never a previous run's.
+func WithMemoryContext(ctx context.Context, memoryContext string) context.Context {
+	return context.WithValue(ctx, memoryContextKey{}, memoryContext)
+}
+
+// MemoryContext returns the memory context bundle carried by ctx — the
+// run's own retrieval result the loop injected per call. Empty is the
+// honest none state: the context carries no memory context (no retrieval,
+// a failed retrieval, or an unresolved memory role).
+func MemoryContext(ctx context.Context) string {
+	s, _ := ctx.Value(memoryContextKey{}).(string)
+	return s
 }
 
 // TrustVerify carries the loop's trust verification declaration (S4): the
@@ -259,10 +272,14 @@ func durationMS(start time.Time) int64 { return time.Since(start).Milliseconds()
 //
 // mem carries the resolved memory adapter (S3): when declared, the loop
 // retrieves the memory context bundle for the prompt before the first model
-// call and hands it to a provider that consumes it (MemorySink). Retrieval
-// is best-effort — a failed retrieval is reported honestly in the event
-// stream and the loop continues; a nil adapter (memory not resolved) is an
-// honest skip.
+// call and injects it into the per-call context of every Plan/Act call
+// (WithMemoryContext). Retrieval is best-effort — a failed retrieval is
+// reported honestly in the event stream and the loop continues; a nil
+// adapter (memory not resolved) is an honest skip. The injection is per
+// call, never shared provider state: `pip serve` keeps one provider
+// instance across concurrent request handlers, so a per-run mutation of a
+// shared provider field would race between the handlers and leak one
+// request's memory context into another request's prompts.
 //
 // tv carries the trust verification declaration (S4): when the trust
 // adapter is resolved and a manifest is declared, the loop verifies the
@@ -318,19 +335,21 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	// for the user's request through the declared memory adapter before the
 	// first model call — best-effort: a retrieval failure is reported
 	// honestly and the loop continues; an unresolved memory role is an
-	// honest skip. The retrieved context reaches a provider that consumes
-	// it (MemorySink) before Plan; a provider without the capability
-	// builds byte-identical prompts.
+	// honest skip. The retrieved context reaches the model calls through
+	// the per-call context (WithMemoryContext) before Plan; a provider that
+	// does not read it builds byte-identical prompts.
 	memoryContext := retrieveMemory(ctx, em, mem, prompt)
-	// Every run sets the provider's memory context to this run's retrieval
-	// result — the empty string included — so a provider instance reused
-	// across runs (`pip serve` keeps one s.opts.Provider) never folds a
-	// previous run's context into this run's prompts.
-	if sink, ok := p.(MemorySink); ok {
-		sink.SetMemoryContext(memoryContext)
-	}
+	// Per-call memory context injection: the run's retrieval result rides
+	// into the per-call context of every Plan/Act call — the empty string
+	// included — so a provider reads its own run's context through
+	// MemoryContext. No shared provider state is mutated per run: `pip
+	// serve` keeps one provider instance across concurrent request
+	// handlers, and a per-run mutation of a shared field would race between
+	// the handlers and leak one request's memory context into another
+	// request's prompts.
+	callCtx := WithMemoryContext(ctx, memoryContext)
 	planStart := time.Now()
-	plan, err := p.Plan(ctx, prompt, contract)
+	plan, err := p.Plan(callCtx, prompt, contract)
 	if err != nil {
 		err = namedCancellation(ctx, err)
 		em.Emit(events.PlanCreated, map[string]any{
@@ -393,7 +412,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			"step":  step,
 		})
 		stepStart := time.Now()
-		out, err := act(ctx, step, declaredByCmd[step])
+		out, err := act(callCtx, step, declaredByCmd[step])
 		if err != nil {
 			// A cancelled run kills the current step through ctx: surface the
 			// named cancellation error instead of the generic context error.
@@ -596,8 +615,9 @@ func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractR
 // mem carries the resolved memory adapter (S3): when declared, the loop
 // retrieves the memory context bundle for the prompt before the first model
 // call (best-effort — a failed retrieval is reported honestly and never
-// fails the run) and hands it to a provider that consumes it (MemorySink);
-// a nil adapter reports the honest skipped outcome.
+// fails the run) and injects it into the per-call context of every Plan/Act
+// call (WithMemoryContext); a nil adapter reports the honest skipped
+// outcome.
 //
 // tv carries the trust verification declaration (S4): when the trust
 // adapter is resolved and a manifest is declared, the loop verifies the

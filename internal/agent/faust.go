@@ -732,8 +732,9 @@ func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r Cont
 // mem carries the resolved memory adapter (S3): when declared, the loop
 // retrieves the memory context bundle for the prompt before the first model
 // call (best-effort — a failed retrieval is reported honestly and never
-// fails the run) and hands it to a provider that consumes it (MemorySink);
-// a nil adapter reports the honest skipped outcome.
+// fails the run) and injects it into the per-call context of every Plan/Act
+// call (WithMemoryContext); a nil adapter reports the honest skipped
+// outcome.
 //
 // tv carries the trust verification declaration (S4): when the trust
 // adapter is resolved and a manifest is declared, the loop verifies the
