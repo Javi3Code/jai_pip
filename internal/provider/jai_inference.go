@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -93,6 +94,16 @@ type JaiInferenceProvider struct {
 	// read-only thereafter: no shared provider field is mutated concurrently
 	// from request handlers.
 	PresetPath string
+
+	// modelMu guards lastModel: `pip serve` keeps one provider across
+	// concurrent requests, so the observed model identity is captured and
+	// read under this mutex — never a data race between request handlers.
+	modelMu sync.Mutex
+	// lastModel is the model identity observed in the most recent reply
+	// envelope (S3): what actually served the calls, never a guessed or
+	// configured value. Empty is the honest none state — no reply has
+	// carried a model identity (or none was observed yet).
+	lastModel string
 }
 
 // SetMemoryContext implements agent.MemorySink: the loop hands the
@@ -132,6 +143,26 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 
 // Name implements agent.Provider.
 func (p *JaiInferenceProvider) Name() string { return DefaultName }
+
+// Model implements agent.ModelReporter (S3): the model identity observed
+// in the most recent reply envelope — the model that actually served the
+// calls, never a guessed or configured value. Empty is the honest none
+// state: no observed reply carried a model identity, or none was observed
+// yet — never a fake value.
+func (p *JaiInferenceProvider) Model() string {
+	p.modelMu.Lock()
+	defer p.modelMu.Unlock()
+	return p.lastModel
+}
+
+// setObservedModel records the model identity of one successfully parsed
+// reply envelope. It overwrites: an envelope without a model records the
+// honest empty state, never a stale value from an earlier reply.
+func (p *JaiInferenceProvider) setObservedModel(model string) {
+	p.modelMu.Lock()
+	defer p.modelMu.Unlock()
+	p.lastModel = strings.TrimSpace(model)
+}
 
 // Plan implements agent.Provider: one inference call asking for the
 // ordered plan steps; the reply's non-empty lines are the steps.
@@ -235,6 +266,10 @@ func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string) (string,
 		}
 		return "", fmt.Errorf("jai_inference: omlx-client chat: malformed envelope: %v (stdout: %q)", err, raw)
 	}
+	// Model identity (S3): capture the model the reply envelope actually
+	// carried — observed, never guessed (the provider never sends a model:
+	// the server default decides, and the envelope reports what served).
+	p.setObservedModel(env.Model)
 	return strings.TrimSpace(env.Text), nil
 }
 

@@ -136,6 +136,107 @@ func TestRunFailsOnMissingRepo(t *testing.T) {
 	}
 }
 
+// modelProvider exposes the model identity its transport observed (S3):
+// the loop carries it on the report and Render gains one additive line.
+type modelProvider struct {
+	model string
+}
+
+func (p *modelProvider) Name() string { return "modelled" }
+
+// Model implements the loop's model identity capability: the model
+// observed in the transport replies — never a guessed or configured value.
+func (p *modelProvider) Model() string { return p.model }
+
+func (p *modelProvider) Plan(ctx context.Context, prompt string, c Contract) ([]string, error) {
+	return []string{"step one", "step two"}, nil
+}
+
+func (p *modelProvider) Act(ctx context.Context, prompt string, step string) (string, error) {
+	return "done: " + step, nil
+}
+
+// TestReportCarriesObservedModel pins S3 (model identity): a provider
+// that observed a model identity exposes it on the report, and Render
+// gains one additive "model:" line — the audit can then prove which
+// model served the run.
+func TestReportCarriesObservedModel(t *testing.T) {
+	rep, err := Run(context.Background(), "p", fixtureRepo, &modelProvider{model: "qwen4"}, StubResolver{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if rep.Model != "qwen4" {
+		t.Errorf("Report.Model = %q, want %q (the observed model identity)", rep.Model, "qwen4")
+	}
+	if !strings.Contains(rep.Render(), "model: qwen4\n") {
+		t.Errorf("Render() does not carry the additive model line:\n%s", rep.Render())
+	}
+}
+
+// failingModelProvider fails on "step two": the observed model identity
+// must survive the failure paths — a run that fails after planning still
+// proves which model answered.
+type failingModelProvider struct {
+	modelProvider
+}
+
+func (p *failingModelProvider) Act(ctx context.Context, prompt string, step string) (string, error) {
+	if step == "step two" {
+		return "", fmt.Errorf("boom")
+	}
+	return "done: " + step, nil
+}
+
+func TestReportModelOnFailurePath(t *testing.T) {
+	rep, err := Run(context.Background(), "p", fixtureRepo, &failingModelProvider{modelProvider{model: "qwen4"}}, StubResolver{})
+	if err == nil {
+		t.Fatal("Run with a failing step: expected error, got nil")
+	}
+	if rep.Model != "qwen4" {
+		t.Errorf("failed run Report.Model = %q, want %q", rep.Model, "qwen4")
+	}
+}
+
+// TestRenderNoModelIsByteIdentical pins the additive contract: a provider
+// without a model concept (stub, echo, commands) exposes none — the report
+// carries no model and Render stays byte-identical to a run without model
+// identity (the no-model case is what existing consumers pin). The model
+// line is purely additive: every pre-existing line keeps its meaning and
+// position.
+func TestRenderNoModelIsByteIdentical(t *testing.T) {
+	rep, err := Run(context.Background(), "add a greeting", fixtureRepo, StubProvider{}, StubResolver{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if rep.Model != "" {
+		t.Errorf("stub Report.Model = %q, want the honest empty state", rep.Model)
+	}
+	if _, ok := interface{}(StubProvider{}).(ModelReporter); ok {
+		t.Error("StubProvider must not expose a model concept")
+	}
+	if strings.Contains(rep.Render(), "model:") {
+		t.Errorf("no-model report must not carry a model line:\n%s", rep.Render())
+	}
+	// The modelled render differs from the no-model render only by the
+	// additive line right after the provider line: the rest is
+	// byte-identical.
+	base := Report{
+		Provider: "stub",
+		Repo:     rep.Repo,
+		Prompt:   rep.Prompt,
+		Contract: rep.Contract,
+		Plan:     rep.Plan,
+		Results:  rep.Results,
+	}
+	plain := base.Render()
+	base.Model = "qwen4"
+	withModel := base.Render()
+	want := strings.Replace(plain, "provider: stub\n", "provider: stub\nmodel: qwen4\n", 1)
+	if withModel != want {
+		t.Errorf("the model line must be additive with every other line unchanged:\n--- with model ---\n%s--- want ---\n%s", withModel, want)
+	}
+}
+
 // failingProvider succeeds on every step except failOn, which it fails.
 type failingProvider struct{ failOn string }
 

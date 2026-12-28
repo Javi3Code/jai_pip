@@ -272,6 +272,70 @@ func TestJaiInferenceProviderReplyExceedsIngestionBound(t *testing.T) {
 	}
 }
 
+// TestJaiInferenceProviderModelCapture pins S3 (model identity): the
+// provider exposes the model it actually observed in the reply envelope —
+// never a guessed or configured value — and the honest none state when no
+// reply carries a model identity (or none was observed yet, or the call
+// failed before any reply).
+func TestJaiInferenceProviderModelCapture(t *testing.T) {
+	t.Run("model of the observed reply envelope", func(t *testing.T) {
+		bin := fakeOmlxClient(t, chatEnvelope, 0, "")
+		p := &JaiInferenceProvider{Bin: bin}
+		if got := p.Model(); got != "" {
+			t.Errorf("Model() before any call = %q, want the honest empty state", got)
+		}
+		if _, err := p.Plan(t.Context(), "p", agent.Contract{}); err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		if got := p.Model(); got != "fake-model" {
+			t.Errorf("Model() = %q, want %q (the envelope's model field, observed)", got, "fake-model")
+		}
+		if _, err := p.Act(t.Context(), "p", "step"); err != nil {
+			t.Fatalf("Act: %v", err)
+		}
+		if got := p.Model(); got != "fake-model" {
+			t.Errorf("Model() after Act = %q, want %q", got, "fake-model")
+		}
+	})
+	t.Run("envelope without a model records the honest empty state", func(t *testing.T) {
+		bin := fakeOmlxClient(t, `{"text":"step one","usage":{}}`, 0, "")
+		p := &JaiInferenceProvider{Bin: bin}
+		if _, err := p.Plan(t.Context(), "p", agent.Contract{}); err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		if got := p.Model(); got != "" {
+			t.Errorf("Model() = %q, want the honest empty state (never a fake value)", got)
+		}
+	})
+	t.Run("a failed call records no model", func(t *testing.T) {
+		bin := fakeOmlxClient(t, chatEnvelope, 1, "connection refused")
+		p := &JaiInferenceProvider{Bin: bin}
+		if _, err := p.Plan(t.Context(), "p", agent.Contract{}); err == nil {
+			t.Fatal("Plan with a failing transport: expected error, got nil")
+		}
+		if got := p.Model(); got != "" {
+			t.Errorf("Model() after a failed call = %q, want the honest empty state", got)
+		}
+	})
+}
+
+// TestProvidersWithoutModelConceptExposeNone pins the honesty boundary of
+// the model identity capability (S3): the stub, echo and commands
+// connectors have no model concept — they do not expose a model accessor,
+// so their reports carry no model identity. Only a provider that observed
+// a model in its transport replies exposes one.
+func TestProvidersWithoutModelConceptExposeNone(t *testing.T) {
+	for _, p := range []agent.Provider{
+		agent.StubProvider{},
+		EchoProvider{},
+		agent.CommandProvider{},
+	} {
+		if _, ok := interface{}(p).(agent.ModelReporter); ok {
+			t.Errorf("%T must not expose a model concept (no Model accessor)", p)
+		}
+	}
+}
+
 // TestJaiInferenceProviderMalformedEnvelopePreviewIsRuneSafe pins the
 // diagnostic truncation: the malformed-envelope
 // error echoes a bounded preview of the reply, cut on a rune boundary so

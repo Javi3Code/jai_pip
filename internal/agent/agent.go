@@ -151,6 +151,30 @@ type Provider interface {
 	Act(ctx context.Context, prompt string, step string) (string, error)
 }
 
+// ModelReporter is the optional Provider capability for model identity
+// (S3): a provider that observed a model identity from its transport
+// replies implements it and exposes the model of the most recent observed
+// reply — honestly, never a guessed or configured value. A provider
+// without a model concept (stub, echo, commands) does not implement it:
+// the report carries no model and Render stays byte-identical to a run
+// without model identity.
+type ModelReporter interface {
+	// Model returns the model identity observed in the provider's most
+	// recent transport reply envelope; empty when no observed reply
+	// carried a model identity (or none was observed yet). An empty
+	// model is the honest none state — never a fake value.
+	Model() string
+}
+
+// observedModel returns the model identity the provider observed in its
+// transport replies (empty when the provider exposes no model concept).
+func observedModel(p Provider) string {
+	if mr, ok := p.(ModelReporter); ok {
+		return mr.Model()
+	}
+	return ""
+}
+
 // Report is the loop's final output. Render is deterministic: the same
 // input always produces byte-identical text.
 type Report struct {
@@ -160,6 +184,13 @@ type Report struct {
 	Contract Contract
 	Plan     []string
 	Results  []string
+	// Model is the model identity the provider actually observed in its
+	// transport reply envelope (S3): the model that served the run —
+	// never a guessed or configured value. Empty when the provider
+	// exposes no model concept (stub, echo, commands) or no observed
+	// reply carried a model; Render then stays byte-identical to a report
+	// without model identity.
+	Model string
 	// Resumed marks the report as produced by a resumed run (S4): the
 	// durable session id the run resumed from. Empty for a fresh run, so
 	// Render stays byte-identical for every run that did not resume.
@@ -171,6 +202,12 @@ func (r Report) Render() string {
 	var b strings.Builder
 	b.WriteString("PIP report\n")
 	fmt.Fprintf(&b, "provider: %s\n", r.Provider)
+	// The model identity line (S3) is additive: it appears only when the
+	// provider observed a model, so a run without model identity renders
+	// byte-identical to the pre-model-identity reports.
+	if r.Model != "" {
+		fmt.Fprintf(&b, "model: %s\n", r.Model)
+	}
 	fmt.Fprintf(&b, "repo: %s\n", r.Repo)
 	fmt.Fprintf(&b, "prompt: %s\n", r.Prompt)
 	fmt.Fprintf(&b, "contract: %s (%d task(s))\n", r.Contract.Name, len(r.Contract.Tasks))
@@ -320,6 +357,11 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		Contract: contract,
 		Plan:     plan,
 	}
+	// Model identity (S3): the report carries the model the provider
+	// actually observed in its transport replies — honestly, never a
+	// guessed or configured value. A provider without a model concept
+	// exposes none and the report carries no model.
+	rep.Model = observedModel(p)
 	// The durable session state record (S3): written before the first step
 	// and after every completed step, so a cancelled or crashed run leaves
 	// a resumable record. A resolve/plan failure leaves no record: there is
@@ -395,6 +437,10 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			"duration_ms": durationMS(stepStart),
 		})
 		rep.Results = append(rep.Results, fmt.Sprintf("%s => %s", step, out))
+		// Model identity (S3): re-read after every completed step — a later
+		// reply envelope is the most recent observation, and the report
+		// reflects the replies actually observed.
+		rep.Model = observedModel(p)
 		persistState(st, stateRecord(sessionID, rep, i, append([]string(nil), rep.Results...), session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{
