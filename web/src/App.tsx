@@ -1,11 +1,12 @@
-import { Fragment, useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { Canvas, useThree } from '@react-three/fiber';
 
 import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
 import { EVOLUTION_STAGES, evolutionStageForLevel } from './mascot/evolution.ts';
 import type { JuiceKind } from './mascot/juice.ts';
 import { NO_PREVIEW_OVERRIDES, parsePreviewQuery } from './mascot/preview.ts';
+import { CAMERA, cameraDistanceFor } from './mascot/layout.ts';
 import { announcementForState, deriveMascotState } from './mascot/state.ts';
 import { SKINS, skinById } from './mascot/skins.ts';
 import { listGadgetConnectors, mountConnectors } from './gadgets/connectors.ts';
@@ -98,6 +99,22 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * the response still renders silently — speech is additive, never a gate on
  * the text.
  */
+/**
+ * Responsive framing camera: positions the app camera at the solved distance
+ * for the current viewport and aims it at the world origin — the same lookAt
+ * the pure framing math in ./mascot/layout.ts assumes (R3F's default lookAt).
+ */
+function ResponsiveCamera({ distance }: { distance: number }) {
+  const camera = useThree((state) => state.camera);
+  const size = useThree((state) => state.size);
+  useEffect(() => {
+    camera.position.set(0, CAMERA.height, distance);
+    camera.lookAt(0, 0, 0);
+    camera.updateProjectionMatrix();
+  }, [camera, distance, size.width, size.height]);
+  return null;
+}
+
 export default function App() {
   // Deterministic visual-validation overrides from the URL query
   // (`?pip-state=<state>&pip-reduced-motion=1`): parsed once on boot; with no
@@ -107,11 +124,28 @@ export default function App() {
       ? NO_PREVIEW_OVERRIDES
       : parsePreviewQuery(window.location.search),
   );
+  // Responsive framing: the viewport size drives the camera distance so the
+  // whole form (body + evolution accessories + ticks + housing + feet) fits
+  // inside the safe frame at any window size (./mascot/layout.ts).
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+  useEffect(() => {
+    const onResize = () =>
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const cameraDistance = useMemo(() => cameraDistanceFor(viewport), [viewport]);
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
   // Eat-the-prompt trigger: incremented on every send so the mascot can run
   // the cosmetic eat animation. The send flow itself never waits on it.
   const [eatToken, setEatToken] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // The keyboard affordance that opens/closes the prompt panel (the visor
+  // press as a focusable control): Escape restores focus to it.
+  const visorRef = useRef<HTMLButtonElement | null>(null);
   const [capture, dispatchCapture] = useReducer(captureReducer, initialCaptureState);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -533,6 +567,12 @@ export default function App() {
     }
   }, [state.status]);
 
+  // When the panel opens (visor press, keyboard or preview), the prompt input
+  // receives focus so typing starts immediately.
+  useEffect(() => {
+    if (state.open) textareaRef.current?.focus();
+  }, [state.open]);
+
   /** Closing the shell returns to rest: cancel any live capture. */
   const handleClose = useCallback(() => {
     // Invalidate any in-flight STT delivery so a late result cannot re-open
@@ -544,7 +584,23 @@ export default function App() {
       micRef.current = null;
       dispatchCapture({ type: 'reset' });
     }
+    // Keyboard focus returns to the visor control that opened the panel.
+    visorRef.current?.focus();
   }, []);
+
+  // Escape closes the open prompt panel from anywhere and restores focus
+  // (handleClose). The session selector's own Escape stops propagation so it
+  // closes alone when it is the top panel.
+  useEffect(() => {
+    if (!state.open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      handleClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [state.open, handleClose]);
 
   /**
    * TTS gadget press: switch speak mode. Toggling off
@@ -747,12 +803,26 @@ export default function App() {
       <p className="sr-only" role="status" aria-live="polite">
         {announcementForState(mascotState)}
       </p>
+      {/* Keyboard affordance for the visor press: a transparent focusable
+          control over the visor. Pointer events pass through to the canvas
+          (press, drag, pet stay untouched); Enter/Space opens or closes the
+          prompt panel and the focus ring is the only visible effect. */}
+      <button
+        ref={visorRef}
+        type="button"
+        className="visor-control"
+        aria-label={state.open ? 'Close prompt panel' : 'Open prompt panel'}
+        aria-expanded={state.open}
+        aria-controls="prompt-panel"
+        onClick={handleTogglePanel}
+      />
       <Canvas
         shadows
         dpr={[1, 2]}
-        camera={{ position: [0, 0.35, 4.6], fov: 38 }}
+        camera={{ fov: CAMERA.fovDegrees }}
         gl={{ antialias: true }}
       >
+        <ResponsiveCamera distance={cameraDistance} />
         <Stage />
         <Mascot
           state={mascotState}
@@ -762,10 +832,16 @@ export default function App() {
           speech={
             tts.phase === 'speaking'
               ? { durationMs: tts.durationMs ?? 0, startedAtMs: tts.startedAtMs ?? 0 }
-              : null
+              : previewSpeaking
+                ? { durationMs: 0, startedAtMs: 0, preview: true }
+                : null
           }
           eatToken={eatToken}
           onEyePress={handleTogglePanel}
+          listenLevel={() =>
+            capture.status === 'listening' && micRef.current ? micRef.current.level() : 0
+          }
+          listenPreview={previewListening}
           mood={progression.mood}
           evolution={previewEvolution ?? evolutionStageForLevel(progression.level.level)}
           skin={
@@ -1176,7 +1252,10 @@ export default function App() {
           className="session-selector"
           aria-label="Sessions"
           onKeyDown={(e) => {
-            if (e.key === 'Escape') dispatchSelector({ type: 'close' });
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              dispatchSelector({ type: 'close' });
+            }
           }}
         >
           <header className="session-selector-head">
@@ -1278,13 +1357,7 @@ export default function App() {
           Shift+Enter newlines) and the cyan send arrow. The ball keeps its
           alive reaction while the panel is open; on send it eats the prompt. */}
       {state.open && (
-        <section
-          className="prompt-panel"
-          aria-label="Prompt panel"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') handleClose();
-          }}
-        >
+        <section id="prompt-panel" className="prompt-panel" aria-label="Prompt panel">
           <div className="prompt-row">
             <svg className="prompt-sparkle" viewBox="0 0 24 24" aria-hidden="true">
               <path

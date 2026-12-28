@@ -2,11 +2,14 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 
-import { PALETTE, PHYSICS, PROPORTIONS, JUICE } from './contract.ts';
+import { PALETTE, PHYSICS, PROPORTIONS, JUICE, EVOLUTION_LAYOUT } from './contract.ts';
 import { createEatState, eatPose, startEating, stepEat } from './eat.ts';
 import {
   createExpressionState,
   expressionForMood,
+  mouthColorFor,
+  mouthLayers,
+  MOUTH_CAVITY_SCALE,
   stepExpression,
   type MoodExpression,
 } from './expression.ts';
@@ -28,8 +31,16 @@ import {
 } from './juice.ts';
 import { createPhysicsState, stepPhysics, type PhysicsState } from './physics.ts';
 import { poseForState, type MascotState } from './state.ts';
-import { speechOpenFactor } from '../tts/rhythm.ts';
+import { speakAt, type SpeechDrive } from './speak.ts';
+import {
+  ZERO_LISTENING_REACTION,
+  listeningReaction,
+  previewListeningLevel,
+  stepLevel,
+} from './listen.ts';
 import type { Mood } from '../progression/mood.ts';
+
+export type { SpeechDrive };
 
 /**
  * The PIP rest pose, built mesh-by-mesh from the contract's part inventory
@@ -129,9 +140,8 @@ const PARTICLE_DIRS: ReadonlyArray<readonly [number, number, number]> = Array.fr
   },
 );
 
-// Orbiting sparks (C3, surge/zenith stages): a slow orbit around the body.
-const ORBITER_COUNT = 3;
-const ORBITER_RADIUS = 1.5;
+// Orbiting sparks (C3, surge/zenith stages): a slow orbit around the body,
+// restrained by the shared EVOLUTION_LAYOUT tunables (./layout.ts).
 
 // Eat-the-prompt orb: the glowing prompt blob flies in from the prompt
 // panel's side of the screen into the mouth. The side/bottom choice matches
@@ -244,18 +254,18 @@ export interface MascotProps {
    * start on an eye. The care interaction (petting): love mood + bond.
    */
   onPetPress?: () => void;
-}
-
-/**
- * The current utterance: its audio duration and the wall-clock timestamp it
- * started at (performance.now()), so the scene can sample the rhythm every
- * frame from the pure helper in ../tts/rhythm.ts.
- */
-export interface SpeechDrive {
-  /** Audio duration of the utterance in ms (finite, > 0). */
-  durationMs: number;
-  /** performance.now() timestamp when the utterance started. */
-  startedAtMs: number;
+  /**
+   * Real STT capture level getter, 0..1, sampled every frame while listening
+   * (the mic adapter derives it from the input RMS — never a fake meter).
+   * Absent or null: no level reaction (the listening base pose holds).
+   */
+  listenLevel?: (() => number) | null;
+  /**
+   * Documented preview-only listening pulse (`?pip-state=listening`): a
+   * deterministic periodic level so a capture shows the state alive. Off by
+   * default; flagged by `data-pip-preview="1"` on the stage root.
+   */
+  listenPreview?: boolean;
 }
 
 export function Mascot({
@@ -271,6 +281,8 @@ export function Mascot({
   state,
   reducedMotion,
   onPetPress,
+  listenLevel = null,
+  listenPreview = false,
 }: MascotProps = {}) {
   // The named contract state: the explicit `state` prop wins; without it the
   // legacy props derive one (backwards compatible rest pose).
@@ -278,6 +290,9 @@ export function Mascot({
     state ?? (error ? 'error' : speech ? 'speaking' : mouthOpen ? 'prompt-open' : 'idle');
   const pose = poseForState(resolvedState);
   const warn = pose.warn;
+  // The shared accent colour for this state + skin: cyan/skin accent at rest,
+  // warning amber in `error` (the mouth, ring and particles share it too).
+  const accentColor = warn ? PALETTE.warningAmber : (skin?.palette.accent ?? PALETTE.cyanGlow);
   const visorGeo = useMemo(
     () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 0.09, 1.015),
     [],
@@ -348,6 +363,11 @@ export function Mascot({
   const reducedMotionRef = useRef<boolean>(reducedMotion ?? prefersReducedMotion());
   // Reusable world-space target for the eye aim: the head's actual position.
   const headWorldRef = useRef(new THREE.Vector3());
+  // Listening level state: the eased 0..1 level driving the subtle mic/eye/
+  // mouth reaction in the `listening` pose (./listen.ts).
+  const listenLevelRef = useRef(0);
+  const listenLevelGetterRef = useRef<(() => number) | null>(listenLevel);
+  listenLevelGetterRef.current = listenLevel;
 
   // --- Juice wiring: the pure burst machine in ./juice.ts is stepped every
   // frame while a burst runs (the same pattern as the eat machine). ---
@@ -427,13 +447,12 @@ export function Mascot({
     [],
   );
 
-  // Skin (D3): the shared particle material tints with the skin's accent
-  // too, so the sparks read as part of the palette, never a stray cyan.
+  // Skin (D3): the shared particle material tints with the state + skin
+  // accent (amber in `error`), so the sparks read as part of the palette.
   useEffect(() => {
-    const accent = skin?.palette.accent ?? PALETTE.cyanGlow;
-    particleMaterial.color.set(accent);
-    particleMaterial.emissive.set(accent);
-  }, [skin, particleMaterial]);
+    particleMaterial.color.set(accentColor);
+    particleMaterial.emissive.set(accentColor);
+  }, [accentColor, particleMaterial]);
 
   // --- Eat-the-prompt wiring: the pure machine in ./eat.ts is stepped
   // every frame while an eat runs and its pose applied to the scene here.
@@ -539,15 +558,29 @@ export function Mascot({
     // shifts the accent to warning amber (state table), and the active skin
     // (D3) tints the accent everywhere at once. The mic capsule bar shares
     // the colour but takes the state's mic boost (listening brightens it).
-    const accentColor = warn ? PALETTE.warningAmber : (skin?.palette.accent ?? PALETTE.cyanGlow);
+    // Listening level: the real STT capture level sampled from its getter (or
+    // the documented preview-only pulse) reacts subtly on mic, eyes and
+    // mouth; reduced motion holds the listening base pose steady.
+    const reducedNow = isReducedMotion();
+    let listenTarget = 0;
+    if (resolvedState === 'listening' && !reducedNow) {
+      listenTarget = listenPreview
+        ? previewListeningLevel(performance.now())
+        : (listenLevelGetterRef.current?.() ?? 0);
+    }
+    listenLevelRef.current = stepLevel(listenLevelRef.current, listenTarget, dt);
+    const listen =
+      resolvedState === 'listening'
+        ? listeningReaction(listenLevelRef.current)
+        : ZERO_LISTENING_REACTION;
     accentMaterial.color.set(accentColor);
     accentMaterial.emissive.copy(accentMaterial.color);
     accentMaterial.emissiveIntensity =
-      2.4 * expr.glow * evolution.glow * pose.glow + jp.glowBoost;
+      2.4 * expr.glow * evolution.glow * (pose.glow + listen.glow) + jp.glowBoost;
     micMaterial.color.set(accentColor);
     micMaterial.emissive.copy(micMaterial.color);
     micMaterial.emissiveIntensity =
-      2.4 * expr.glow * evolution.glow * pose.micBoost + jp.glowBoost;
+      2.4 * expr.glow * evolution.glow * (pose.micBoost + listen.micBoost) + jp.glowBoost;
     orbMaterial.color.set(accentColor);
     orbMaterial.emissive.set(accentColor);
     orbTrailMaterial.color.set(accentColor);
@@ -559,7 +592,7 @@ export function Mascot({
     if (root) {
       root.position.set(
         s.position.x,
-        s.position.y + s.breathLift * pose.breathScale + (evoScale - 1) * 1.3,
+        s.position.y + s.breathLift * pose.breathScale + (evoScale - 1) * EVOLUTION_LAYOUT.liftPerScale,
         s.position.z,
       );
       root.rotation.z = s.roll;
@@ -583,8 +616,9 @@ export function Mascot({
       : 1;
     const relax = pose.eyeRelax;
     // Excited anticipation: the eyes widen while the prompt panel is open
-    // (and listening reads alert); the pose table carries the target.
-    eyeWideRef.current += (pose.eyeWiden - eyeWideRef.current) * Math.min(1, dt * 8);
+    // (and listening reads alert); the pose table carries the target, and the
+    // listening level adds a subtle reaction.
+    eyeWideRef.current += (pose.eyeWiden + listen.eyeWiden - eyeWideRef.current) * Math.min(1, dt * 8);
     // The mood expression scales the eyes on top of blink/relax/anticipation.
     const eyeX = eyeWideRef.current * expr.eyeWidth;
     const eyeY = blink * relax * eyeWideRef.current * expr.eyeHeight;
@@ -621,19 +655,22 @@ export function Mascot({
 
     // Mouth: ease wide open while the prompt shell is up, back to the smile
     // at rest (the shell is the mouth opening wide). While speaking, the
-    // speech rhythm drives the mouth instead. The mood openness scales the
-    // rest/panel target; the mood curve bends the smile (below).
+    // speech articulation envelope (./speak.ts) drives the mouth instead; the
+    // listening level adds a subtle openness reaction. The mood openness
+    // scales the rest/panel target; the mood curve bends the smile (below).
     const mouth = mouthRef.current;
     if (mouth) {
-      let target = pose.mouthOpen * expr.mouthOpen;
+      let target = (pose.mouthOpen + listen.mouthOpen) * expr.mouthOpen;
       let ease = 12;
       if (speech) {
-        const open = speechOpenFactor(
-          performance.now() - speech.startedAtMs,
-          speech.durationMs,
+        const art = speakAt(
+          speech,
+          performance.now(),
+          reducedMotionRef.current,
+          pose.mouthOpen * expr.mouthOpen,
         );
-        target = 1 + open * 1.7;
-        ease = 30; // follow the rhythm crisply
+        target = art.mouthScale;
+        ease = art.ease; // follow the articulation crisply
       }
       // While eating, the eat machine drives the mouth (it already eases).
       if (eat.active) {
@@ -643,15 +680,18 @@ export function Mascot({
       const next = mouth.scale.x + (target - mouth.scale.x) * Math.min(1, dt * ease);
       mouth.scale.setScalar(next);
       // Prompt-open / listening reaction: the mouth scale reveals the wide
-      // dark cavity (cyan rim, blue inner glow) and hides the smile arc.
-      const openFrac = Math.max(0, Math.min(1, (next - 1.4) / 1.2));
+      // dark cavity (cyan rim, blue inner glow) and hides the smile arc. The
+      // two layers are mutually exclusive (./expression.ts, mouthLayers): no
+      // pink smile band shows under an open mouth in any state.
+      const openFrac = Math.max(0, Math.min(1, (next - MOUTH_CAVITY_SCALE) / 1.2));
+      const layers = mouthLayers(next);
       const cavity = cavityRef.current;
       if (cavity) {
-        cavity.visible = openFrac > 0.02;
-        cavity.scale.setScalar(0.35 + 0.65 * openFrac);
+        cavity.visible = layers.cavity;
+        if (layers.cavity) cavity.scale.setScalar(0.35 + 0.65 * openFrac);
       }
       const smile = mouthMeshRef.current;
-      if (smile) smile.visible = openFrac < 0.5;
+      if (smile) smile.visible = layers.smile;
     }
     // The mouth curve: rotate the smile arc between smile (+1), flat (0)
     // and frown (-1) — the mood reads on the face, eased, never snapped.
@@ -700,14 +740,21 @@ export function Mascot({
       );
       particle.scale.setScalar(0.5 + 0.5 * jp.particleOpacity);
     });
-    // Orbiting sparks (C3, surge/zenith stages): a slow orbit around the body.
+    // Orbiting sparks (C3, surge/zenith stages): a slow orbit around the body,
+    // restrained by the shared EVOLUTION_LAYOUT tunables; reduced motion
+    // holds the sparks at fixed positions (no orbit motion).
     orbitRefs.current.forEach((orbiter, i) => {
       if (!orbiter) return;
-      const angle = s.time * 1.2 + (i * 2 * Math.PI) / ORBITER_COUNT;
+      const angle = reducedNow
+        ? (i * 2 * Math.PI) / EVOLUTION_LAYOUT.orbiterCount
+        : s.time * 1.2 + (i * 2 * Math.PI) / EVOLUTION_LAYOUT.orbiterCount;
+      const bob = reducedNow
+        ? 0
+        : EVOLUTION_LAYOUT.orbiterBob * Math.sin(s.time * 2 + i * 2.1);
       orbiter.position.set(
-        Math.cos(angle) * ORBITER_RADIUS,
-        0.18 * Math.sin(s.time * 2 + i * 2.1),
-        Math.sin(angle) * ORBITER_RADIUS,
+        Math.cos(angle) * EVOLUTION_LAYOUT.orbiterRadius,
+        bob,
+        Math.sin(angle) * EVOLUTION_LAYOUT.orbiterRadius,
       );
     });
 
@@ -866,9 +913,11 @@ export function Mascot({
       <group ref={mouthRef} position={mouthPos}>
         <mesh ref={mouthMeshRef} rotation-x={-0.2} rotation-z={Math.PI * 1.12}>
           <torusGeometry args={[0.14, 0.032, 12, 40, Math.PI * 0.76]} />
+          {/* The mouth reads the shared state accent: smile pink / skin mouth
+              at rest, warning amber in `error` (whole error pose coherent). */}
           <meshStandardMaterial
-            color={skin?.palette.mouth ?? PALETTE.smilePink}
-            emissive={skin?.palette.mouth ?? PALETTE.smilePink}
+            color={mouthColorFor(warn, skin?.palette.mouth ?? null)}
+            emissive={mouthColorFor(warn, skin?.palette.mouth ?? null)}
             emissiveIntensity={1.4}
             toneMapped={false}
           />
@@ -897,8 +946,8 @@ export function Mascot({
       <mesh ref={ringRef} visible={false} rotation-x={Math.PI / 2}>
         <torusGeometry args={[1.15, 0.02, 8, 72]} />
         <meshStandardMaterial
-          color={PALETTE.cyanGlow}
-          emissive={PALETTE.cyanGlow}
+          color={accentColor}
+          emissive={accentColor}
           emissiveIntensity={2.4}
           toneMapped={false}
           transparent
@@ -924,7 +973,7 @@ export function Mascot({
 
       {/* orbiting sparks (C3, surge/zenith stages): a slow orbit around the body */}
       {evolution.orbiters &&
-        Array.from({ length: ORBITER_COUNT }, (_, i) => (
+        Array.from({ length: EVOLUTION_LAYOUT.orbiterCount }, (_, i) => (
           <mesh
             key={i}
             ref={(m) => {
@@ -932,32 +981,47 @@ export function Mascot({
             }}
             material={accentMaterial}
           >
-            <sphereGeometry args={[0.06, 12, 12]} />
+            <sphereGeometry args={[EVOLUTION_LAYOUT.orbiterSize, 12, 12]} />
           </mesh>
         ))}
 
-      {/* halo (C3, pulse/surge stages): a floating glowing ring above the head */}
+      {/* halo (C3, pulse/surge stages): a restrained glowing ring floating
+          above the head, inside the camera frame (./layout.ts) */}
       {evolution.accessory === 'halo' && (
-        <mesh position={[0, 1.42, 0]} rotation-x={Math.PI / 2} material={accentMaterial}>
-          <torusGeometry args={[0.42, 0.028, 12, 48]} />
+        <mesh
+          position={[0, EVOLUTION_LAYOUT.haloY, 0]}
+          rotation-x={Math.PI / 2}
+          material={accentMaterial}
+        >
+          <torusGeometry
+            args={[EVOLUTION_LAYOUT.haloRadius, EVOLUTION_LAYOUT.haloTube, 12, 48]}
+          />
         </mesh>
       )}
 
-      {/* crown (C3, zenith stage): a glowing band with three points */}
+      {/* crown (C3, zenith stage): a restrained glowing band with three points */}
       {evolution.accessory === 'crown' && (
-        <group position={[0, 1.18, 0]}>
+        <group position={[0, EVOLUTION_LAYOUT.crownY, 0]}>
           <mesh rotation-x={Math.PI / 2} material={accentMaterial}>
-            <torusGeometry args={[0.34, 0.035, 12, 40]} />
+            <torusGeometry
+              args={[EVOLUTION_LAYOUT.crownRadius, EVOLUTION_LAYOUT.crownTube, 12, 40]}
+            />
           </mesh>
           {Array.from({ length: 3 }, (_, i) => {
             const angle = (i * 2 * Math.PI) / 3 + Math.PI / 6;
             return (
               <mesh
                 key={i}
-                position={[Math.cos(angle) * 0.34, 0.12, Math.sin(angle) * 0.34]}
+                position={[
+                  Math.cos(angle) * EVOLUTION_LAYOUT.crownRadius,
+                  EVOLUTION_LAYOUT.crownConeY,
+                  Math.sin(angle) * EVOLUTION_LAYOUT.crownRadius,
+                ]}
                 material={accentMaterial}
               >
-                <coneGeometry args={[0.07, 0.24, 8]} />
+                <coneGeometry
+                  args={[EVOLUTION_LAYOUT.crownConeRadius, EVOLUTION_LAYOUT.crownConeHeight, 8]}
+                />
               </mesh>
             );
           })}

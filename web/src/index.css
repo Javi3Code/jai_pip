@@ -46,6 +46,34 @@ html[data-desktop-pet] body {
   border: 0;
 }
 
+/* Keyboard affordance for the visor press: a transparent focusable button
+ * over the visor area. Pointer events pass through to the 3D canvas (press,
+ * drag, pet untouched); only the focus ring is visible on keyboard focus. */
+.visor-control {
+  position: fixed;
+  left: 50%;
+  top: 54%;
+  transform: translate(-50%, -50%);
+  width: min(30vw, 22rem);
+  height: min(20vh, 9rem);
+  padding: 0;
+  border: none;
+  border-radius: 1rem;
+  background: transparent;
+  pointer-events: none;
+  cursor: pointer;
+}
+
+.visor-control:focus {
+  outline: none;
+}
+
+.visor-control:focus-visible {
+  outline: 2px solid #3fd9ff;
+  outline-offset: 4px;
+  box-shadow: 0 0 22px rgba(63, 217, 255, 0.45);
+}
+
 /* Prompt panel (design/pip-mascot.md, "Prompt panel"): the prompt-entry
  * surface beside the ball — a wide glassy rounded rectangle, deep blue
  * translucent, with a bright cyan glowing border and glow halo. Opened by
