@@ -76,10 +76,20 @@ allowlist — an unset or denied mount surfaces the CLI denial naming that
 variable; `--env` and `--workdir` cannot combine with the mount. Commands
 without attributes keep the previous argv byte-identically, and a relative
 repo path (`pip -repo .`) is resolved to its absolute real path before the
-mount. The guest is alpine and carries no Go/Git toolchain, so toolchain
-commands fail honestly with exit 127 and guest stderr (e.g.
-`sh: gofmt: not found`) until the sandbox image provides them — that gap is
-a jai_sandbox domain item, never faked.
+mount. The guest defaults to alpine and carries no Go/Git toolchain, so
+with no image declared, toolchain commands fail honestly with exit 127 and
+guest stderr (e.g. `sh: gofmt: not found`). The owner can close that gap by
+declaring a sandbox image: env `PIP_SANDBOX_IMAGE` (commit `60c4ebd`) is
+validated, never fabricated, and passed to the guest on both the plain and
+declared-attrs paths — e.g. `golang:1.27` provides go/gofmt/git inside the
+guest (`golang:1.27-alpine` has go/gofmt but no git); an invalid
+declaration fails closed pre-spawn with no spawn, the first image pull may
+take time, and an unknown image fails at the CLI. The fix stays in PIP's
+adapters (`internal/faust`, `internal/trust`, `internal/sandboxmcp`) —
+nothing was pushed into jai_faust, jai_istari or jai_sandbox, whose
+image/toolchain provisioning remains an owner-side choice there. Never
+`--allow`; the read-only mount, guard-before-execution and
+`PIP_EXEC_SANDBOX` opt-out are unchanged.
 
 The owner opts out of the default sandbox **explicitly**: `PIP_EXEC_SANDBOX=0`
 (or `off`) runs the guarded command through the local shell after the guard;
@@ -564,9 +574,12 @@ commands](#trust-commands)), and the isolated-execution
 switch `PIP_EXEC_SANDBOX` (unset or `1`: the jai_sandbox CLI boundary —
 the `jai-sandbox exec` seam, the default; `0` or `off`: explicit opt-out to
 the local shell; any other value: the named configuration error) with the
-sandbox binary resolution env var `PIP_SANDBOX_BIN` and the sandbox mount
+sandbox binary resolution env var `PIP_SANDBOX_BIN`, the sandbox mount
 allowlist `JAI_SANDBOX_MOUNT_ROOTS` (the owner's root allowlist for the
-read-only repo mount; a denied or unset mount names the variable; see
+read-only repo mount; a denied or unset mount names the variable) and the
+owner-declared sandbox image `PIP_SANDBOX_IMAGE` (validated, never
+fabricated; e.g. `golang:1.27` provides go/gofmt/git in the guest; unset
+keeps the default alpine, whose toolchain commands fail honestly 127; see
 [Trust boundary](#trust-boundary)). Exit codes: `0` ok, `1` usage error (including
 an invalid `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard
 deny, an unavailable transport, a trust verification failure, or an
@@ -582,7 +595,8 @@ manifest declaration `PIP_TRUST_MANIFEST` and the trust transport's istari
 repo root `PIP_ISTARI_ROOT`, the
 isolated-execution switch `PIP_EXEC_SANDBOX` and the sandbox binary
 resolution env var `PIP_SANDBOX_BIN` plus the sandbox mount allowlist
-`JAI_SANDBOX_MOUNT_ROOTS`, and
+`JAI_SANDBOX_MOUNT_ROOTS` and the owner-declared sandbox image
+`PIP_SANDBOX_IMAGE`, and
 jai_faust's own `FAUST_STATE_DIR` (consumed by jai_faust itself, never by
 PIP). The only
 writes are the proposed `jai_faust.yml` manifest in the target repo (the

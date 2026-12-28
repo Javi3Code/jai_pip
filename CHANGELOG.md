@@ -545,6 +545,48 @@ model `qwen4`, contract `jai_pip (5 task(s))`, `gofmt -l . => ""`,
 `status: ok`). The locally installed `pip` was reinstalled from the updated
 tree (environment, not committed).
 
+### Added — operator-declared sandbox image closes the guest toolchain gap (2026-12-28) — `60c4ebd`
+
+- **`sandboxmcp` image rendering** (`60c4ebd`): `ExecOptions.Image` is
+  validated fail-closed pre-spawn (`ErrImageInvalid`: whitespace/control
+  chars/leading `-`) and rendered as `--image <IMG>` after `--timeout-ms`
+  and before the mount pairs and the `--` terminator — exactly one; the
+  zero-options Exec argv stays byte-identical; never `--allow`; exit
+  contracts unchanged.
+- **Owner-declared `PIP_SANDBOX_IMAGE`** (`60c4ebd`): read at exec time and
+  passed on both the plain and declared-attrs paths; an invalid declaration
+  fails closed pre-spawn (`ErrSandboxImageInvalid` wrapping `ErrImageInvalid`)
+  with no spawn; unset keeps the previous argv (the default CLI alpine →
+  toolchain commands fail honestly 127); mounts and image combine; the
+  read-only repo mount, guard-before-execution, deny-by-default egress and
+  `PIP_EXEC_SANDBOX` opt-out are unchanged.
+- **Tests** (`60c4ebd`): hermetic argv/validation/env pass-through pins plus
+  opt-in real-boundary probes (with `PIP_SANDBOX_IMAGE=golang:1.27` and
+  `JAI_SANDBOX_MOUNT_ROOTS=<parent>`: the declared gofmt succeeds exit 0
+  inside the guest over the read-only mounted repo; guest writes denied;
+  egress deny-by-default holds with the image (getent deny); an invalid
+  declaration fails closed pre-spawn; the missing-toolchain honest 127 is
+  preserved with the image env pinned unset (premise pin); the mount-roots
+  denial wording skips honestly). Live facts: the `golang:1.27` guest has
+  go 1.27.5, gofmt and git 2.47.3 — `go build ./...`, `git status --short`
+  and `gofmt -l .` all rc0 over the mounted repo; `golang:1.27-alpine` has
+  go/gofmt only (no git). The independent verifier MET (mutation
+  non-vacuity; real probes A–D; the advisory follow-up is closed).
+
+Verification after the wave, honestly framed: the parent real smoke (local
+env, not committed code — the installed `pip` reinstalled from the tree,
+sha256 `2ea6e2e2…`) with `PIP_SANDBOX_IMAGE=golang:1.27` and
+`JAI_SANDBOX_MOUNT_ROOTS` set ran the default-sandbox smoke with `-repo .`
+(declared gofmt prompt, real qwen4 + faust resolver) to a full success
+report in 2.1s — provider `jai_inference`, model `qwen4`, contract
+`jai_pip (5 task(s))`, plan/action `gofmt -l . => ""`, `status: ok`; the
+same run without the image env reports the honest 127 `sh: line 0: gofmt:
+not found`. No code was pushed into jai_faust, jai_istari or jai_sandbox —
+they remain untouched (the adapter lives in PIP: `internal/faust`,
+`internal/trust`, `internal/sandboxmcp`); jai_sandbox image/toolchain
+provisioning stays an owner-side choice there, and a local task record
+(`odd/tasks/pip-sandbox-image.md`, gitignored) notes the context.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
