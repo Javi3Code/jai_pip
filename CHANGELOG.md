@@ -316,6 +316,45 @@ position each frame via `stepGaze`) — 12 new node tests, `web` npm test
 (local-only design doc, not committed). Pure logic + wiring only — not
 browser-verified visually.
 
+### Added — mascot named states, poses and visual validation (2026-12-28) — `2764af8`, `ef9c9b2`, `5af329a`, `a889d56`, `e6e8b29`, `675b6ab`
+
+The "perfect mascot" producer pass, slices 1–2: the mascot gained a named
+state machine and the states were wired to real poses and affordances.
+
+- **Named-state machine** (`2764af8`): six contract states — idle,
+  focused, prompt-open, listening, speaking, error — with derivation
+  precedence error > listening > speaking > focused > prompt-open > idle and
+  a pose table (`web/src/mascot/state.ts`); deterministic preview overrides
+  `?pip-state` and `?pip-reduced-motion` with `data-mascot-state` on the
+  stage root (`web/src/mascot/preview.ts`).
+- **State wire-up** (`ef9c9b2`): poses per state — listening alert eyes +
+  wide mouth + boosted mic material, focused hidden ticks + breath + lean,
+  error amber via the shared accent; the open-mouth cavity (dark cavity,
+  cyan rim, blue inner glow, smile hidden while open); reduced-motion
+  covering all six animated affordances with a `data-pip-reduced-motion`
+  mirror.
+- **State gaps** (`a889d56`): per-state sr-only announcements
+  (`announcementForState`), the concerned mouth curve for the error pose
+  (`mouthCurve -1`), `PALETTE.warningAmber` as the single source in
+  `contract.ts`, preview `?pip-skin` and `?pip-evolution` validated against
+  the real tables, `hasPreviewOverrides`.
+- **App wiring** (`e6e8b29`): an sr-only `role=status` aria-live region on
+  state transitions, a current running session resolving to focused,
+  preview speaking/listening presenting the TTS/STT affordances with
+  `aria-pressed`, eat-orb materials tinted from the shared accent (skin
+  accent, amber in error), and the error frown via
+  `min(expr.curve, pose.mouthCurve)`.
+- **Design spec** (`5af329a`, `675b6ab`): `design/pip-mascot.md` carries the
+  "State wire-up (built)" section, the reduced-motion note, the announcement
+  and error-frown rules, the warning-amber single source and the four
+  preview overrides.
+
+`web` npm test 411/411 with typecheck and build exit 0 (the pre-existing
+chunk warning). Visual validation evidence, honestly framed: the states
+were rendered and captured — Electron offscreen captures of all six states,
+reduced-motion, and the skin + evolution preview — with the pure logic under
+test; no claim of manual browser interaction.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the

@@ -333,7 +333,14 @@ the config flow, deployable isolated packaging, the web mascot product
 (slices A–E: the desktop-pet shell, session management, persistent
 progression, the meta layer, the agent integration), the mascot's idle
 gaze and pointer-following attention (commit `d33d4ec`: pure gaze logic +
-wiring, 12 new node tests — 397 total; not browser-verified visually),
+wiring, 12 new node tests; not browser-verified visually), the mascot's six
+named states with poses and deterministic preview hooks (commits
+`2764af8`..`675b6ab`: idle/focused/prompt-open/listening/speaking/error
+with per-state poses, open-mouth cavity, error amber + concerned frown,
+reduced-motion coverage, sr-only announcements, session-running focused,
+eat-orb tint; `?pip-state`/`?pip-reduced-motion`/`?pip-skin`/`?pip-evolution`
+preview overrides; node tests 411/411; states rendered and captured via
+Electron offscreen screenshots — no claim of manual browser interaction),
 the gadget SDK with
 faust-declared connectors, the declared adapter set (inference, memory,
 trust) with the trust chain running in the loop and exposed in the CLI
