@@ -11,7 +11,17 @@
 //	pip preset clear [-preset <path>] --force
 //	pip trust record --out <manifest> [-repo <path>]
 //	pip trust verify --manifest <manifest> [-repo <path>]
+//	pip fathom discover [-fathom-bin <path>] [-timeout <dur>]
 //	pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
+//
+// The `fathom` subcommand family is the declared jai_fathom discovery seam
+// (internal/fathom): `pip fathom discover` spawns the `fathom-mcp-discovery`
+// stdio MCP server, completes the handshake and lists the discovery surface's
+// own tools from the server's tools/list answer — never a fabricated tool
+// list. The binary resolves -fathom-bin > env PIP_FATHOM_BIN > PATH
+// fathom-mcp-discovery; a missing binary, malformed answer, timeout or any
+// transport failure is a named error (exit 2). Nothing is granted and nothing
+// is auto-enabled.
 //
 // The `serve` subcommand bridges the browser prompt shell
 // to the loop: it serves the built web/dist assets and exposes
@@ -217,6 +227,7 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/config"
 	"github.com/Javi3Code/jai_pip/internal/events"
+	"github.com/Javi3Code/jai_pip/internal/fathom"
 	"github.com/Javi3Code/jai_pip/internal/faust"
 	"github.com/Javi3Code/jai_pip/internal/preset"
 	"github.com/Javi3Code/jai_pip/internal/provider"
@@ -245,6 +256,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "preset" {
 		return runPreset(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "fathom" {
+		return runFathom(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("pip", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	prompt := fs.String("prompt", "", "prompt for the loop")
@@ -262,6 +276,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "       pip preset clear [-preset <path>] --force")
 		fmt.Fprintln(stderr, "       pip trust record --out <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip trust verify --manifest <manifest> [-repo <path>]")
+		fmt.Fprintln(stderr, "       pip fathom discover [-fathom-bin <path>] [-timeout <dur>]")
 		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
@@ -285,6 +300,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "`pip trust verify --manifest <manifest>` checks a directory against it through")
 		fmt.Fprintln(stderr, "the resolved adapter; adapter errors surface unchanged — PIP never fabricates")
 		fmt.Fprintln(stderr, "or grants a manifest.")
+		fmt.Fprintln(stderr, "`pip fathom discover` lists the jai_fathom discovery surface's tools over its")
+		fmt.Fprintln(stderr, "stdio MCP transport (internal/fathom — the declared seam): the binary resolves")
+		fmt.Fprintln(stderr, "-fathom-bin > env PIP_FATHOM_BIN > PATH fathom-mcp-discovery; a missing binary,")
+		fmt.Fprintln(stderr, "malformed answer, timeout or transport failure is a named error (exit 2) — never")
+		fmt.Fprintln(stderr, "a fabricated tool list. Nothing is granted and nothing is auto-enabled.")
 		fmt.Fprintln(stderr, "The faust wiring resolves the contract through jai_faust and gates every")
 		fmt.Fprintln(stderr, "command line through `jai_faust guard --stage pre-tool`; a deny blocks execution.")
 		fmt.Fprintln(stderr, "Isolated execution is the DEFAULT: every command line the guard allows runs")
@@ -1233,6 +1253,121 @@ func runPresetClear(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fmt.Fprintf(stderr, "pip preset clear: removed %s\n", store.Path())
+	return 0
+}
+
+// runFathom runs the `pip fathom` subcommand family: the declared jai_fathom
+// discovery seam (internal/fathom). `pip fathom discover` lists the discovery
+// surface's own tools from the server's honest tools/list answer.
+//
+// Exit codes:
+//
+//	0  ok — the result envelope was printed to stdout
+//	1  usage error — missing/unknown subcommand, positional arguments, an
+//	   unparseable or non-positive -timeout
+//	2  honest failure — a missing or unrunnable binary (the named
+//	   *BinaryError: env PIP_FATHOM_BIN, PATH, the owner action), a
+//	   malformed answer, a JSON-RPC error, a timeout, an isError tool
+//	   answer or any other transport failure — never a fabricated list
+func runFathom(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "pip fathom: a subcommand is required: discover")
+		fathomUsage(stderr)
+		return 1
+	}
+	switch args[0] {
+	case "discover":
+		return runFathomDiscover(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "pip fathom: unknown subcommand %q (want discover)\n", args[0])
+		fathomUsage(stderr)
+		return 1
+	}
+}
+
+// fathomUsage prints the `pip fathom` usage text.
+func fathomUsage(stderr io.Writer) {
+	fmt.Fprintln(stderr, "Usage: pip fathom discover [-fathom-bin <path>] [-timeout <dur>]")
+	fmt.Fprintln(stderr, "")
+	fmt.Fprintln(stderr, "Lists the jai_fathom discovery surface's own tools over its stdio MCP transport")
+	fmt.Fprintln(stderr, "(internal/fathom — the declared seam): one bounded session spawns the")
+	fmt.Fprintln(stderr, "fathom-mcp-discovery binary, completes the MCP handshake and parses the server's")
+	fmt.Fprintln(stderr, "tools/list answer honestly — never a hardcoded tool list. The binary resolves")
+	fmt.Fprintln(stderr, "-fathom-bin > env PIP_FATHOM_BIN > PATH fathom-mcp-discovery; a missing binary is")
+	fmt.Fprintln(stderr, "the named *BinaryError (the resolution surface + the owner action: build jai_fathom's")
+	fmt.Fprintln(stderr, "discovery bin), never a silent fallback. Malformed answers, JSON-RPC errors,")
+	fmt.Fprintln(stderr, "timeouts and transport failures are named errors (exit 2). Nothing is granted and")
+	fmt.Fprintln(stderr, "nothing is auto-enabled.")
+	fmt.Fprintln(stderr, "")
+	fmt.Fprintln(stderr, "Exit codes:")
+	fmt.Fprintln(stderr, "  0  ok (the result envelope was printed)")
+	fmt.Fprintln(stderr, "  1  usage error")
+	fmt.Fprintln(stderr, "  2  honest failure (missing/unrunnable binary, malformed answer, JSON-RPC error,")
+	fmt.Fprintln(stderr, "     timeout, transport failure)")
+}
+
+// runFathomDiscover runs `pip fathom discover [-fathom-bin <path>] [-timeout
+// <dur>]`: one bounded discovery session against the jai_fathom discovery
+// MCP server, printing the honest result envelope (the server identity, the
+// negotiated protocol version and the server's tools/list answer) as JSON on
+// stdout. Exit 0 on success, 1 on usage error, 2 on any named failure.
+func runFathomDiscover(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pip fathom discover", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fathomBin := fs.String("fathom-bin", os.Getenv(fathom.BinEnvVar), "jai_fathom discovery binary path (default: env PIP_FATHOM_BIN, then PATH fathom-mcp-discovery)")
+	timeout := fs.Duration("timeout", fathom.DefaultTimeout, "discovery session timeout — spawn, handshake and the tools/list call (default: 30s; must be positive)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: pip fathom discover [-fathom-bin <path>] [-timeout <dur>]")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Runs one bounded discovery session against the jai_fathom discovery MCP server")
+		fmt.Fprintln(stderr, "(the fathom-mcp-discovery stdio binary) and prints the honest result envelope:")
+		fmt.Fprintln(stderr, "the server identity, the negotiated protocol version and the server's own")
+		fmt.Fprintln(stderr, "tools/list answer — never a fabricated tool list. The binary resolves")
+		fmt.Fprintln(stderr, "-fathom-bin > env PIP_FATHOM_BIN > PATH fathom-mcp-discovery; a missing binary")
+		fmt.Fprintln(stderr, "is the named *BinaryError (the resolution surface + the owner action), never a")
+		fmt.Fprintln(stderr, "silent fallback. Malformed answers, JSON-RPC errors, timeouts and transport")
+		fmt.Fprintln(stderr, "failures are named errors (exit 2). Nothing is granted, nothing auto-enabled.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Exit codes:")
+		fmt.Fprintln(stderr, "  0  ok (the result envelope was printed)")
+		fmt.Fprintln(stderr, "  1  usage error")
+		fmt.Fprintln(stderr, "  2  honest failure (missing/unrunnable binary, malformed answer, JSON-RPC error,")
+		fmt.Fprintln(stderr, "     timeout, transport failure)")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "pip fathom discover: no positional arguments are accepted")
+		fs.Usage()
+		return 1
+	}
+	// The timeout is an operator declaration with the same honesty as the
+	// rest: an unparseable value already fails the flag parse above (exit 1);
+	// a non-positive one is a named usage error here — never a silent
+	// fallback to the default.
+	if *timeout <= 0 {
+		fmt.Fprintf(stderr, "pip fathom discover: -timeout must be a positive duration, got %s\n", *timeout)
+		fs.Usage()
+		return 1
+	}
+	client := &fathom.Client{Bin: *fathomBin, Timeout: *timeout}
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	disc, err := client.Discover(ctx)
+	if err != nil {
+		// The seam's named error surfaces unchanged — it names the failing
+		// component and the honest action; never a fabricated tool list.
+		fmt.Fprintf(stderr, "pip fathom discover: %v\n", err)
+		return 2
+	}
+	data, err := json.MarshalIndent(disc, "", "  ")
+	if err != nil {
+		fmt.Fprintf(stderr, "pip fathom discover: %v\n", err)
+		return 2
+	}
+	fmt.Fprintln(stdout, string(data))
 	return 0
 }
 
