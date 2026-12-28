@@ -160,14 +160,6 @@ const glowMaterialProps = {
   toneMapped: false,
 } as const;
 
-/**
- * Warning accent for the mascot `error` state (design/pip-mascot.md, state
- * table): the cyan accents — eye glow, visor rim, mic bar, HUD dot — shift
- * to a warning amber/red. The contract palette lives in ./contract.ts
- * (untouched), so the warning colour is local to the error rendering.
- */
-const WARNING_AMBER = '#ffb020';
-
 /** Read the reduced-motion preference synchronously; false without a DOM. */
 function prefersReducedMotion(): boolean {
   return (
@@ -408,6 +400,32 @@ export function Mascot({
       }),
     [],
   );
+  // The eat-the-prompt orb and its trailing sparks: tinted per frame with the
+  // same accent colour as every other glow (skin accent, amber in `error`).
+  const orbMaterial = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.cyanGlow,
+        emissive: PALETTE.cyanGlow,
+        emissiveIntensity: 3,
+        toneMapped: false,
+        transparent: true,
+        opacity: 0.95,
+      }),
+    [],
+  );
+  const orbTrailMaterial = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.cyanGlow,
+        emissive: PALETTE.cyanGlow,
+        emissiveIntensity: 2,
+        toneMapped: false,
+        transparent: true,
+        opacity: 0.45,
+      }),
+    [],
+  );
 
   // Skin (D3): the shared particle material tints with the skin's accent
   // too, so the sparks read as part of the palette, never a stray cyan.
@@ -521,7 +539,7 @@ export function Mascot({
     // shifts the accent to warning amber (state table), and the active skin
     // (D3) tints the accent everywhere at once. The mic capsule bar shares
     // the colour but takes the state's mic boost (listening brightens it).
-    const accentColor = warn ? WARNING_AMBER : (skin?.palette.accent ?? PALETTE.cyanGlow);
+    const accentColor = warn ? PALETTE.warningAmber : (skin?.palette.accent ?? PALETTE.cyanGlow);
     accentMaterial.color.set(accentColor);
     accentMaterial.emissive.copy(accentMaterial.color);
     accentMaterial.emissiveIntensity =
@@ -530,6 +548,10 @@ export function Mascot({
     micMaterial.emissive.copy(micMaterial.color);
     micMaterial.emissiveIntensity =
       2.4 * expr.glow * evolution.glow * pose.micBoost + jp.glowBoost;
+    orbMaterial.color.set(accentColor);
+    orbMaterial.emissive.set(accentColor);
+    orbTrailMaterial.color.set(accentColor);
+    orbTrailMaterial.emissive.set(accentColor);
 
     // State lean: `focused` leans slightly toward the work, eased.
     leanRef.current += (pose.lean - leanRef.current) * Math.min(1, dt * 6);
@@ -635,7 +657,10 @@ export function Mascot({
     // and frown (-1) — the mood reads on the face, eased, never snapped.
     const mouthMesh = mouthMeshRef.current;
     if (mouthMesh) {
-      mouthMesh.rotation.z = Math.PI * 1.12 + ((1 - expr.curve) / 2) * Math.PI;
+      // The state caps the mood curve: `error` flattens/frowns the mouth into
+      // a concerned read while the amber glyph and accents carry the warning.
+      const curve = Math.min(expr.curve, pose.mouthCurve);
+      mouthMesh.rotation.z = Math.PI * 1.12 + ((1 - curve) / 2) * Math.PI;
     }
 
     // The swallow gulp squashes the body once vertically (and bulges
@@ -817,16 +842,8 @@ export function Mascot({
       {/* eat-the-prompt orb — the glowing prompt blob flying into the mouth
           while the eat machine runs (hidden otherwise) */}
       <group ref={eatOrbRef} visible={false}>
-        <mesh>
+        <mesh material={orbMaterial}>
           <sphereGeometry args={[0.16, 20, 20]} />
-          <meshStandardMaterial
-            color={PALETTE.cyanGlow}
-            emissive={PALETTE.cyanGlow}
-            emissiveIntensity={3}
-            toneMapped={false}
-            transparent
-            opacity={0.95}
-          />
         </mesh>
       </group>
       {[0, 1].map((i) => (
@@ -836,16 +853,9 @@ export function Mascot({
             orbTrailRefs.current[i] = m;
           }}
           visible={false}
+          material={orbTrailMaterial}
         >
           <sphereGeometry args={[0.1 - i * 0.04, 16, 16]} />
-          <meshStandardMaterial
-            color={PALETTE.cyanGlow}
-            emissive={PALETTE.cyanGlow}
-            emissiveIntensity={2}
-            toneMapped={false}
-            transparent
-            opacity={0.55 - i * 0.2}
-          />
         </mesh>
       ))}
 
@@ -997,16 +1007,16 @@ export function Mascot({
           <mesh>
             <boxGeometry args={[0.05, 0.17, 0.02]} />
             <meshStandardMaterial
-              color={WARNING_AMBER}
-              emissive={WARNING_AMBER}
+              color={PALETTE.warningAmber}
+              emissive={PALETTE.warningAmber}
               {...glowMaterialProps}
             />
           </mesh>
           <mesh position={[0, -0.14, 0]}>
             <boxGeometry args={[0.05, 0.05, 0.02]} />
             <meshStandardMaterial
-              color={WARNING_AMBER}
-              emissive={WARNING_AMBER}
+              color={PALETTE.warningAmber}
+              emissive={PALETTE.warningAmber}
               {...glowMaterialProps}
             />
           </mesh>

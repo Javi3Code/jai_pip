@@ -31,6 +31,21 @@ html[data-desktop-pet] body {
   touch-action: none;
 }
 
+/* Visually hidden but available to assistive technology: the live region that
+ * announces the mascot's named state (the accessible twin of the
+ * data-mascot-state attribute). No chrome is painted. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Prompt panel (design/pip-mascot.md, "Prompt panel"): the prompt-entry
  * surface beside the ball — a wide glassy rounded rectangle, deep blue
  * translucent, with a bright cyan glowing border and glow halo. Opened by

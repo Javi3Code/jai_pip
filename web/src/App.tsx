@@ -3,10 +3,10 @@ import { Canvas } from '@react-three/fiber';
 
 import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
-import { evolutionStageForLevel } from './mascot/evolution.ts';
+import { EVOLUTION_STAGES, evolutionStageForLevel } from './mascot/evolution.ts';
 import type { JuiceKind } from './mascot/juice.ts';
 import { NO_PREVIEW_OVERRIDES, parsePreviewQuery } from './mascot/preview.ts';
-import { deriveMascotState } from './mascot/state.ts';
+import { announcementForState, deriveMascotState } from './mascot/state.ts';
 import { SKINS, skinById } from './mascot/skins.ts';
 import { listGadgetConnectors, mountConnectors } from './gadgets/connectors.ts';
 import { createCopyGadget } from './gadgets/copy.ts';
@@ -654,15 +654,35 @@ export default function App() {
 
   // The named mascot state (design/pip-mascot.md, state table): derived from
   // the real runtime signals — never invented — and overridable only by the
-  // explicit visual-validation query parameter.
+  // explicit visual-validation query parameter. A session the server reports
+  // as `running` is work in flight, so it feeds `focused` like a submit does.
+  const currentSessionRunning =
+    sessionStore.currentId !== null &&
+    selector.sessions.some(
+      (session) => session.id === sessionStore.currentId && session.status === 'running',
+    );
   const liveMascotState = deriveMascotState({
     panelOpen: state.open,
-    working: state.status === 'submitting',
+    working: state.status === 'submitting' || currentSessionRunning,
     failing: state.status === 'error' || capture.status === 'error',
     listening: capture.status === 'listening',
     speaking: tts.phase === 'speaking',
   });
   const mascotState = preview.state ?? liveMascotState;
+
+  // Visual validation of the catalogue: `?pip-skin=<id>` and
+  // `?pip-evolution=<stage>` override the rendered skin/form (already
+  // validated against the real tables by parsePreviewQuery; unknown -> null).
+  const previewSkin = preview.skin !== null ? skinById(preview.skin) : null;
+  const previewEvolution =
+    preview.evolution !== null
+      ? (EVOLUTION_STAGES.find((stage) => stage.id === preview.evolution) ?? null)
+      : null;
+  const previewActive =
+    preview.state !== null ||
+    preview.reducedMotion !== null ||
+    preview.skin !== null ||
+    preview.evolution !== null;
 
   // Visual validation: `?pip-state=prompt-open` also opens the prompt panel so
   // the prompt-open screenshot shows the real panel beside the ball.
@@ -688,9 +708,19 @@ export default function App() {
   // session-link indicator.
   const sessionLink = voiceSessionLink(sessionStore.currentId);
 
+  // Visual validation of the speaking/listening states: the preview also
+  // presents the matching gadget affordance (TTS speaking pulse / STT
+  // listening pill) so the capture shows the complete state. Preview-only —
+  // off by default and flagged on the stage root as `data-pip-preview`.
+  const previewListening = preview.state === 'listening';
+  const previewSpeaking = preview.state === 'speaking';
+  const listeningPill = capture.status === 'listening' || previewListening;
+  const speakingDots = tts.mode === 'on' || previewSpeaking;
+  const speakingPulse = tts.phase === 'speaking' || previewSpeaking;
+
   const pillClass = [
     'stt-pill',
-    capture.status === 'listening' ? 'stt-pill-listening' : '',
+    listeningPill ? 'stt-pill-listening' : '',
     capture.status === 'capturing' || capture.status === 'delivering' ? 'stt-pill-busy' : '',
     capture.status === 'error' ? 'stt-pill-error' : '',
   ]
@@ -699,14 +729,24 @@ export default function App() {
 
   const ttsClass = [
     'tts-gadget',
-    tts.mode === 'on' ? 'tts-gadget-on' : '',
-    tts.phase === 'speaking' ? 'tts-gadget-speaking' : '',
+    speakingDots ? 'tts-gadget-on' : '',
+    speakingPulse ? 'tts-gadget-speaking' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
   return (
-    <div className="stage" data-mascot-state={mascotState}>
+    <div
+      className="stage"
+      data-mascot-state={mascotState}
+      data-pip-preview={previewActive ? '1' : undefined}
+    >
+      {/* Accessible state announcement: screen readers get in words what
+          data-mascot-state gives automation. The sentence changes only on a
+          state transition, so a glance or a physics tick never spams. */}
+      <p className="sr-only" role="status" aria-live="polite">
+        {announcementForState(mascotState)}
+      </p>
       <Canvas
         shadows
         dpr={[1, 2]}
@@ -727,8 +767,11 @@ export default function App() {
           eatToken={eatToken}
           onEyePress={handleTogglePanel}
           mood={progression.mood}
-          evolution={evolutionStageForLevel(progression.level.level)}
-          skin={meta.state.selectedSkin !== null ? skinById(meta.state.selectedSkin) : null}
+          evolution={previewEvolution ?? evolutionStageForLevel(progression.level.level)}
+          skin={
+            previewSkin ??
+            (meta.state.selectedSkin !== null ? skinById(meta.state.selectedSkin) : null)
+          }
           juice={juice}
           onPetPress={handlePet}
         />
@@ -767,7 +810,7 @@ export default function App() {
                 type="button"
                 className={pillClass}
                 aria-label={sessionLink.label}
-                aria-pressed={capture.status === 'listening'}
+                aria-pressed={listeningPill}
                 onClick={() => handleGadgetPress(gadget.id)}
               >
                 <span className="stt-wave" aria-hidden="true">
@@ -820,7 +863,7 @@ export default function App() {
               type="button"
               className={ttsClass}
               aria-label="TTS mode"
-              aria-pressed={tts.mode === 'on'}
+              aria-pressed={speakingDots}
               onClick={() => handleGadgetPress(gadget.id)}
             >
               <svg className="tts-icon" viewBox="0 0 24 24" aria-hidden="true">
