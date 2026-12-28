@@ -3,12 +3,13 @@
 # (pip-gadget-sdk-followups T1/S1: the durable probe proposed by verifier
 # my694gdi-6-k61f).
 #
-# Static probes — executable bit, POSIX-sh syntax, argument parsing — need no
+# Static probes — executable bit, POSIX-sh syntax, argument parsing — and the
+# no-sha256-utility probe (stubbed toolchain, restricted PATH) need no
 # toolchain, no Electron distribution and no network, so the suite stays
-# environment-independent. The two behavioural probes (overwrite refusal and
-# staged-build atomicity) are gated on the packaging prerequisites (node, npm,
-# go, installed Electron distribution) and SKIP — they never fail — when those
-# are absent.
+# environment-independent. The two gated behavioural probes (overwrite refusal
+# and staged-build atomicity) are gated on the packaging prerequisites (node,
+# npm, go, one sha256 utility, installed Electron distribution) and SKIP —
+# they never fail — when those are absent.
 #
 # Usage: sh scripts/package-pet_test.sh   (or: scripts/package-pet_test.sh)
 set -eu
@@ -26,20 +27,33 @@ fail() { printf 'FAIL - %s\n' "$1" >&2; failures=$((failures + 1)); }
 
 # Remove this probe's own scratch directory on any exit path.
 tmpdir=""
+hashdir=""
 cleanup() {
 	if [ -n "$tmpdir" ] && [ -d "$tmpdir" ]; then
 		rm -rf -- "$tmpdir"
+	fi
+	if [ -n "$hashdir" ] && [ -d "$hashdir" ]; then
+		rm -rf -- "$hashdir"
 	fi
 	return 0
 }
 trap cleanup EXIT
 
-# Packaging prerequisites, mirrored from scripts/package-pet.sh. Used only to
-# gate the behavioural probes; the script itself stays the source of truth.
+# Packaging prerequisites, mirrored from scripts/package-pet.sh (node, npm,
+# go, one sha256 utility, installed Electron distribution). Used only to gate
+# the behavioural probes; the script itself stays the source of truth.
 prereqs_present() {
 	command -v node >/dev/null 2>&1 || return 1
 	command -v npm >/dev/null 2>&1 || return 1
 	command -v go >/dev/null 2>&1 || return 1
+	hash_tool=""
+	for tool in shasum sha256sum openssl; do
+		if command -v "$tool" >/dev/null 2>&1; then
+			hash_tool=$tool
+			break
+		fi
+	done
+	[ -n "$hash_tool" ] || return 1
 	electron_pkg="$repo_root/web/node_modules/electron"
 	[ -f "$electron_pkg/path.txt" ] && [ -d "$electron_pkg/dist" ] || return 1
 	rel=$(sed -n '1p' "$electron_pkg/path.txt")
@@ -77,6 +91,50 @@ for bad in --bogus -x junk; do
 		fail "bad argument '$bad': expected exit 1 + usage, got rc=$rc stderr=$err"
 	fi
 done
+
+# --- Behavioural probe: honest failure when no sha256 utility is available. --
+# Hermetic (gadget-sdk R2-002 / machine-preset R2-003/R3-003): node/npm/go are
+# stubbed and the PATH is restricted so that none of shasum/sha256sum/openssl
+# is reachable. package-pet.sh must refuse up front with the named sha256-
+# prerequisite error — never a silent partial artifact: the release output
+# stays untouched and no staging directory is left behind.
+hashdir=$(mktemp -d)
+mkdir -p "$hashdir/bin"
+for tool in node npm go; do
+	printf '#!/bin/sh\nexit 0\n' >"$hashdir/bin/$tool"
+	chmod +x "$hashdir/bin/$tool"
+done
+if command -v dirname >/dev/null 2>&1; then
+	ln -s "$(command -v dirname)" "$hashdir/bin/dirname"
+fi
+
+sh_bin=$(command -v sh)
+out_before=0
+if [ -e "$out" ]; then
+	out_before=1
+fi
+rc=0
+err=$(PATH="$hashdir/bin" "$sh_bin" "$script" 2>&1 >/dev/null) || rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$err" | grep -q "sha256 utility"; then
+	ok "no sha256 utility on PATH: honest named failure (exit 1)"
+else
+	fail "no-sha256 probe: expected exit 1 + 'sha256 utility' message, got rc=$rc stderr=$err"
+fi
+out_after=0
+if [ -e "$out" ]; then
+	out_after=1
+fi
+if [ "$out_before" -eq "$out_after" ]; then
+	ok "no-sha256 failure leaves the release output untouched"
+else
+	fail "no-sha256 failure changed the release output state (before=$out_before after=$out_after)"
+fi
+stale=$(find "$repo_root/web/release" -maxdepth 1 -name '.pip-pet-stage-*' 2>/dev/null || true)
+if [ -z "$stale" ]; then
+	ok "no-sha256 failure leaves no staging leftovers"
+else
+	fail "no-sha256 failure left staging leftovers: $stale"
+fi
 
 # --- Behavioural probe: overwrite refusal (gated on prerequisites). ----------
 

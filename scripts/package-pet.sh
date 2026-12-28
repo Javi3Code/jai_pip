@@ -28,14 +28,15 @@
 # reported checksum is never "unavailable". Refuses to overwrite an existing
 # output unless --force is given (same discipline as scripts/package.sh).
 #
-# Staged/atomic output: every build step (npm build, app assembly, Go pip
-# build, Electron copy, launcher) writes into a temp staging directory
-# (web/release/.pip-pet-stage.*); the staged output is moved into place only
-# after ALL steps succeeded. With --force the previous output is replaced
-# only after staging succeeded; a failed build leaves any previous output
-# intact and removes its own staging directory, so no partial output is ever
-# left in place and a following plain (non-force) invocation is not blocked
-# by partial output.
+# Staged/atomic output: the npm build runs in web/ and writes its own build
+# output (web/dist) outside staging; every other packaging step (app
+# assembly, Go pip build, Electron copy, launcher) writes into a temp staging
+# directory (web/release/.pip-pet-stage.*), copying web/dist into it. The
+# staged output is moved into place only after ALL steps succeeded. With
+# --force the previous output is replaced only after staging succeeded; a
+# failed build leaves any previous output intact and removes its own staging
+# directory, so no partial output is ever left in place and a following plain
+# (non-force) invocation is not blocked by partial output.
 set -eu
 
 usage() {
@@ -103,7 +104,7 @@ if [ -e "$out" ] && [ "$force" -ne 1 ]; then
 	echo "package-pet.sh: refusing to overwrite existing release output: $out (use --force)" >&2
 	exit 1
 fi
-# --- Stage every build step; move into place only once all succeeded. -------
+# --- Assemble into the staging dir; move into place only once all succeeded. -
 stage="web/release/.pip-pet-stage.$$"
 stage_done=0
 cleanup_stage() {

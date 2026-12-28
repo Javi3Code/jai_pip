@@ -358,8 +358,10 @@ missing. It refuses to overwrite an existing `web/release/pip-pet/` without
 `--force` (the same discipline as `scripts/package.sh`) and prints the sha256
 of the bundled pip artifact.
 
-The build is staged and atomic: every step (npm build, app assembly, Go build,
-Electron copy, launcher) writes into a temp staging directory and the staged
+The build is staged and atomic: the npm build runs in `web/` and writes its
+own build output (`web/dist`) outside staging; the app assembly, Go pip build,
+Electron copy and launcher write into a temp staging directory
+(`web/release/.pip-pet-stage.*`), copying `web/dist` into it, and the staged
 output is moved into place only after all steps succeeded. With `--force` the
 previous output is replaced only after staging succeeded; a failed build leaves
 any previous output intact and leaves no partial output in place, so a
