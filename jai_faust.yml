@@ -124,7 +124,10 @@ budgets:
   max_tokens: 200000
   max_commands: 200
   max_wall_seconds: 3600
-  max_writes_bytes: 10485760
+  # 50 MiB, not 10: the loop legitimately writes bulk artifacts (web build
+  # output, e2e artifacts, doc refreshes); 10 MiB blocked real work while
+  # still bounding a runaway write loop.
+  max_writes_bytes: 52428800
 
 context:
   docs:
@@ -155,10 +158,14 @@ context:
       triggers: [contract, manifest, faust, loop, e2e]
       sections: [context, commands, boundaries]
       budget_tokens: 600
+    # Measured injection is ~7176 tokens: the context section lists the docs
+    # and the version-policy procedure injects the full docs/versions-policy.md
+    # (its triggers cover every trigger of this route). The budget fits that
+    # real content with honest headroom — no truncation, nothing dropped.
     - id: version-policy
       triggers: [version, bump, upgrade]
       sections: [context]
-      budget_tokens: 300
+      budget_tokens: 8000
     - id: linked-products
       triggers: [fathom, rhizoma, istari, sandbox, inference, sibling, synergy, community, linked]
       sections: [context]
