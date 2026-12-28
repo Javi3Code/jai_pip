@@ -75,8 +75,10 @@ type Options struct {
 type Result struct {
 	// ManifestPath is <repo>/jai_faust.yml.
 	ManifestPath string
-	// WroteManifest is true when the flow wrote a new manifest (propose
-	// path); false when an existing manifest was only inspected.
+	// WroteManifest is true when the flow leaves a manifest it wrote (the
+	// propose path's happy path); false when an existing manifest was only
+	// inspected, and false when the flow failed and rolled its write back —
+	// a failed flow stands behind no manifest (R4-propose-no-rollback).
 	WroteManifest bool
 	// Existing is true when the repo already carried a manifest (the flow
 	// inspected it and never overwrote it).
@@ -113,7 +115,7 @@ func (e *ViolationError) Error() string {
 			parts = append(parts, fmt.Sprintf("%s: %s", v.Code, v.Message))
 		}
 	}
-	cause := "unknown violation(s) the iteration loop does not know how to fix"
+	cause := "violation(s) the iteration loop does not know how to fix"
 	if e.Exhausted {
 		cause = fmt.Sprintf("iteration budget exhausted (%d iterations) without a validating manifest", MaxValidateIterations)
 	}
@@ -130,7 +132,9 @@ func (e *ViolationError) Error() string {
 //  2. Propose: the deterministic skeleton (skeleton.go) is written to the
 //     repo as jai_faust.yml only when absent — the validate iteration
 //     writes it before each validate; the happy path writes it exactly once
-//     (no separate initial write).
+//     (no separate initial write). A failed validate iteration rolls the
+//     manifest back: the flow removes only what this run wrote, never
+//     stranding a half-written state (R4-propose-no-rollback).
 //  3. Validate iteration: `validate --manifest <path> --json`; on exit 2 the
 //     envelope's error violations are parsed and known patterns fixed in a
 //     bounded loop (MaxValidateIterations); unknown violations or budget
@@ -139,7 +143,10 @@ func (e *ViolationError) Error() string {
 //     declares, `grant --propose` records the request — transient failures
 //     the envelope marks retryable are retried, bounded by
 //     GrantProposeAttempts; the proposal path and the exact owner command
-//     are printed. PIP NEVER runs `grant --allow`.
+//     are printed. PIP NEVER runs `grant --allow`. A grant failure after
+//     the manifest validated is repaired, not rolled back: the validated
+//     manifest is not half-written state, so it stays and the honest
+//     failure names the owner's direct propose command.
 //
 // Every jai_faust subprocess call runs under a bounded per-call deadline
 // (DefaultCallTimeout, or Options.CallTimeout when injected): a hung binary
@@ -188,9 +195,20 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	// writes the manifest before each validate — the flow's only manifest
 	// write; the happy path writes it exactly once (R2-duplicate-manifest-
 	// write / R3-redundant-first-write: no separate initial write).
+	//
+	// R4-propose-no-rollback (recorded rule: «rollback or repair on propose
+	// failure»): a failed validate iteration rolls the manifest back — the
+	// loop removes only what this run wrote (the propose path reached here
+	// because the manifest was absent at run start, and rollbackManifest
+	// refuses anything that is no longer this run's write). The failure stays
+	// honest and unchanged: the violations are named, exit 2 at the CLI.
 	writes := 0
-	if err := iterateValidate(ctx, opts.Client, repo, manifestPath, doc, filepath.Base(repo), timeout, &writes); err != nil {
-		return Result{ManifestPath: manifestPath, WroteManifest: writes > 0, ManifestWrites: writes}, err
+	lastWrite := ""
+	if err := iterateValidate(ctx, opts.Client, repo, manifestPath, doc, filepath.Base(repo), timeout, &writes, &lastWrite); err != nil {
+		if rollbackManifest(manifestPath, lastWrite) {
+			fmt.Fprintf(opts.Stderr, "pip config: rolled back %s — the flow failed, so nothing was proposed; the repo is back to its pre-run state\n", manifestPath)
+		}
+		return Result{ManifestPath: manifestPath, ManifestWrites: writes}, err
 	}
 	fmt.Fprintf(opts.Stdout, "pip config: repo %s\n", repo)
 	fmt.Fprintf(opts.Stdout, "pip config: manifest %s proposed and validates\n", manifestPath)
@@ -207,6 +225,12 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	for _, cap := range caps {
 		env, err := proposeGrant(ctx, opts.Client, repo, cap, timeout)
 		if err != nil {
+			// Repair (R4-propose-no-rollback, recorded rule «rollback or
+			// repair»): the manifest validated before the grant step — it is
+			// not half-written state — so it stays, and the honest failure
+			// names the grant step (the exhaustion error also names the
+			// owner's direct propose command). No proposal was recorded:
+			// proposeGrant failed, so nothing was faked.
 			return res, err
 		}
 		if path := proposalsPath(env); path != "" {
@@ -328,15 +352,19 @@ func retryableFailure(err error) bool {
 // validate; on exit 2 parse the envelope's error violations and fix known
 // patterns; unknown violations or budget exhaustion fail honestly. The write
 // before each validate is the flow's only manifest write (no separate initial
-// write); writes counts the manifest writes performed. Every validate call
-// runs under the bounded per-call deadline.
-func iterateValidate(ctx context.Context, client *faust.Client, repo, manifestPath string, doc *Manifest, repoBase string, timeout time.Duration, writes *int) error {
+// write); writes counts the manifest writes performed and lastWrite receives
+// the bytes of the most recent successful write — the rollback's proof of
+// what this run wrote (R4-propose-no-rollback). Every validate call runs
+// under the bounded per-call deadline.
+func iterateValidate(ctx context.Context, client *faust.Client, repo, manifestPath string, doc *Manifest, repoBase string, timeout time.Duration, writes *int, lastWrite *string) error {
 	var last []faust.Violation
 	for i := 0; i < MaxValidateIterations; i++ {
-		if err := writeManifest(manifestPath, doc); err != nil {
+		rendered, err := writeManifest(manifestPath, doc)
+		if err != nil {
 			return err
 		}
 		*writes++
+		*lastWrite = rendered
 		env, err := callWithDeadline(ctx, timeout, func(callCtx context.Context) (*faust.Envelope, error) {
 			return client.Validate(callCtx, repo, manifestPath)
 		})
@@ -365,7 +393,11 @@ var (
 //
 //   - invalid_name (field name): re-sanitize the name the violation names;
 //   - invalid_short (field short): re-sanitize the short the violation names;
-//   - invalid_purpose: truncate the purpose to 1000 characters;
+//   - invalid_purpose: truncate the purpose to 1000 characters when it
+//     exceeds the limit — the real fix, the real progress; a purpose that
+//     already fits 1-1000 is NOT fixable by truncation and the loop stops
+//     honestly here (R3-INVALID-PURPOSE-NOOP-LOOP: the old no-op burned the
+//     budget and reported exhaustion instead of the real violation);
 //   - missing_field (name/short/purpose/path): set the field from the
 //     derived defaults.
 //
@@ -387,7 +419,19 @@ func applyKnownFixes(doc *Manifest, repoBase string, viols []faust.Violation) bo
 				fixed = false
 			}
 		case v.Code == "invalid_purpose":
-			doc.Purpose = truncateRunes(doc.Purpose, 1000)
+			// Real handling (R3-INVALID-PURPOSE-NOOP-LOOP): the real binary
+			// emits invalid_purpose only when the purpose exceeds 1000
+			// characters (jai_faust internal/validate/validate.go: «purpose
+			// must be 1-1000 characters»), so truncation is the fix and it
+			// makes real progress. A purpose that already fits 1-1000 cannot
+			// be fixed by truncation — the old no-op loop burned the budget
+			// and reported exhaustion instead of the real violation; now the
+			// loop stops honestly here instead.
+			if utf8.RuneCountInString(doc.Purpose) > 1000 {
+				doc.Purpose = truncateRunes(doc.Purpose, 1000)
+			} else {
+				fixed = false
+			}
 		case v.Code == "missing_field":
 			switch v.Field {
 			case "name":
@@ -432,8 +476,35 @@ func proposalsPath(env *faust.Envelope) string {
 }
 
 // writeManifest renders the document and writes it to the manifest path.
-func writeManifest(path string, doc *Manifest) error {
-	return os.WriteFile(path, []byte(doc.Render()), 0o644)
+// It returns the rendered bytes — the caller's proof of what was written,
+// for the rollback's content check (R4-propose-no-rollback).
+func writeManifest(path string, doc *Manifest) (string, error) {
+	rendered := doc.Render()
+	if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
+		return "", err
+	}
+	return rendered, nil
+}
+
+// rollbackManifest removes the manifest a failed propose run wrote
+// (R4-propose-no-rollback): the flow must never strand its half-written
+// state. Only what this run wrote is removed — the propose path reaches
+// here only because the manifest was absent at run start, and the file is
+// removed only when it still carries exactly the bytes this run last wrote
+// (lastWrite), never anything else; a file that no longer matches — or a
+// failed write that left nothing to compare — is the run's own partial
+// artifact and is removed as such. It reports whether it removed the file.
+func rollbackManifest(manifestPath, lastWrite string) bool {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return false // already gone: nothing to roll back
+	}
+	if lastWrite != "" && string(data) != lastWrite {
+		// The file no longer carries this run's last write (it changed
+		// between the write and the rollback): never touch it.
+		return false
+	}
+	return os.Remove(manifestPath) == nil
 }
 
 // truncateRunes truncates s to at most max runes.

@@ -431,6 +431,125 @@ func TestGrantNonRetryableFailureFailsHonestly(t *testing.T) {
 	}
 }
 
+// ---- propose rollback (R4-propose-no-rollback) -----------------------------
+
+// TestFailedValidateIterationRollsBackManifest pins the rollback rule: a
+// failed validate iteration must not strand the manifest this run wrote.
+// The propose path reached here only because the manifest was absent at run
+// start, so the failure removes exactly what this run wrote — the repo is
+// back to its pre-run state — while the failure stays honest (the violation
+// is named) and the exit code contract is unchanged (loop failure, exit 2 at
+// the CLI).
+func TestFailedValidateIterationRollsBackManifest(t *testing.T) {
+	f, client := fausttest.New(t)
+	repo := goRepo(t)
+	f.Set(t, "validate", fausttest.ValidateViolationDoc(
+		`[{"code":"unknown_section","message":"unknown section: frobnicator","field":""}]`,
+	), 2)
+
+	var out, errBuf strings.Builder
+	res, err := config.Run(context.Background(), config.Options{Repo: repo, Client: client, Stdout: &out, Stderr: &errBuf})
+	if err == nil {
+		t.Fatalf("Run succeeded on an unknown violation; want an honest failure")
+	}
+	if !strings.Contains(err.Error(), "unknown_section") {
+		t.Errorf("the failure does not name the violation:\n%v", err)
+	}
+	// The manifest this run wrote is rolled back: no stranded state.
+	if _, statErr := os.Stat(filepath.Join(repo, config.ManifestFileName)); !os.IsNotExist(statErr) {
+		t.Errorf("the failed propose stranded the manifest (stat err = %v); want it rolled back — only what this run wrote is removed", statErr)
+	}
+	if res.WroteManifest {
+		t.Errorf("WroteManifest = true, want false: the flow failed and rolled its write back — it stands behind no manifest")
+	}
+	if res.ManifestWrites != 1 {
+		t.Errorf("ManifestWrites = %d, want 1: the write happened (honestly counted) before the rollback", res.ManifestWrites)
+	}
+	if !strings.Contains(errBuf.String(), "rolled back") {
+		t.Errorf("stderr does not report the rollback honestly:\n%s", errBuf.String())
+	}
+}
+
+// TestGrantFailureKeepsValidManifestAndFailsHonestly pins the repair branch
+// of the recorded rule («rollback or repair on propose failure»): when the
+// grant --propose step fails AFTER the manifest validated, the manifest is
+// not half-written state — it validated exit 0 — so it stays (repair), the
+// failure is honest and names the grant step, and no proposal is faked.
+func TestGrantFailureKeepsValidManifestAndFailsHonestly(t *testing.T) {
+	f, client := fausttest.New(t)
+	repo := goRepo(t) // go.mod → verification.checks → checks/declared
+	// A non-retryable grant failure: never retried, fails immediately.
+	f.SetSeq(t, "grant", 0, fausttest.EnvDoc("grant --propose", false, `null`, 4), 4)
+
+	var out, errBuf strings.Builder
+	res, err := config.Run(context.Background(), config.Options{Repo: repo, Client: client, Stdout: &out, Stderr: &errBuf})
+	if err == nil {
+		t.Fatalf("Run succeeded on a non-retryable grant failure; want an honest failure")
+	}
+	if !strings.Contains(err.Error(), "grant --propose checks/declared") {
+		t.Errorf("the failure does not name the grant step:\n%v", err)
+	}
+	// Repair: the validated manifest stays — nothing half-written remains.
+	if _, statErr := os.Stat(filepath.Join(repo, config.ManifestFileName)); statErr != nil {
+		t.Errorf("the validated manifest was removed on a grant failure; the repair branch keeps it: %v", statErr)
+	}
+	if !res.WroteManifest {
+		t.Errorf("WroteManifest = false, want true: the proposed manifest validated and stays")
+	}
+	if res.ProposalsPath != "" {
+		t.Errorf("ProposalsPath = %q, want empty: the proposal was never recorded", res.ProposalsPath)
+	}
+	calls := strings.Join(f.Calls(t), "\n")
+	if strings.Contains(calls, "--allow") {
+		t.Errorf("PIP ran grant --allow — the propose-only boundary is broken; faust calls:\n%s", calls)
+	}
+}
+
+// ---- invalid_purpose no-op loop (R3-INVALID-PURPOSE-NOOP-LOOP) -------------
+
+// TestInvalidPurposeAlreadyInRangeStopsHonestly pins the real invalid_purpose
+// handling: the real binary emits invalid_purpose only when the purpose
+// exceeds 1000 characters (jai_faust internal/validate/validate.go), so a
+// purpose that already fits 1-1000 cannot be fixed by truncation. The loop
+// must stop honestly naming the real violation — never burn the iteration
+// budget on a no-op fix and never report budget exhaustion instead.
+func TestInvalidPurposeAlreadyInRangeStopsHonestly(t *testing.T) {
+	f, client := fausttest.New(t)
+	repo := goRepo(t)
+	// The skeleton's purpose always fits 1-1000, so this violation can never
+	// be fixed by truncation: the old handler no-op'd, burned the budget and
+	// reported exhaustion instead of the real violation.
+	f.Set(t, "validate", fausttest.ValidateViolationDoc(
+		`[{"code":"invalid_purpose","message":"purpose must be 1-1000 characters","field":"purpose"}]`,
+	), 2)
+
+	var out, errBuf strings.Builder
+	_, err := config.Run(context.Background(), config.Options{Repo: repo, Client: client, Stdout: &out, Stderr: &errBuf})
+	if err == nil {
+		t.Fatalf("Run succeeded on an unfixable invalid_purpose violation; want an honest failure")
+	}
+	if !strings.Contains(err.Error(), "invalid_purpose") {
+		t.Errorf("the failure does not name the real violation:\n%v", err)
+	}
+	if strings.Contains(err.Error(), "exhausted") {
+		t.Errorf("the failure reports budget exhaustion instead of the real violation:\n%v", err)
+	}
+	var validateCalls int
+	for _, call := range f.Calls(t) {
+		if strings.HasPrefix(call, "validate ") {
+			validateCalls++
+		}
+	}
+	if validateCalls != 1 {
+		t.Errorf("validate calls = %d, want 1: an unfixable violation must stop at once, not burn the iteration budget on a no-op fix", validateCalls)
+	}
+	// The failed flow rolls its write back (R4-propose-no-rollback): no
+	// stranded manifest.
+	if _, statErr := os.Stat(filepath.Join(repo, config.ManifestFileName)); !os.IsNotExist(statErr) {
+		t.Errorf("the failed propose stranded the manifest (stat err = %v); want it rolled back", statErr)
+	}
+}
+
 // ---- read surface not_found tolerance (R3-READ-SURFACE-NOTFOUND-UNTESTED) ---
 
 // TestReadSurfaceNotFoundIsTolerated pins the propose-path tolerance: on a
