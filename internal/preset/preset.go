@@ -17,7 +17,11 @@
 // timestamp (R2-003). The honest states are named, never invented: an absent
 // file means no preset instanced (never a fabricated default); a corrupt
 // file, an unsupported version or an unreadable location surface named errors
-// — never a silent fresh preset. Writes are atomic (temp file + rename in the
+// — never a silent fresh preset. Only a regular file is present/valid
+// (S2, R1-002): a device, FIFO or directory — directly or through a
+// symlink — fails with the named ErrNotRegularFile, a file over the
+// documented size cap (MaxPresetFileBytes) with the named ErrFileTooLarge,
+// and no load read ever exceeds the cap. Writes are atomic (temp file + rename in the
 // same directory), so a reader never observes a half-written preset and a
 // crash leaves either the previous or the new one. SaveNew instances without
 // ever clobbering: its link fails when the destination already exists
@@ -34,6 +38,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,6 +64,13 @@ const (
 	MaxShortFieldLen = 64
 	MaxNotesLen      = 500
 )
+
+// MaxPresetFileBytes is the documented size cap of the preset file: the
+// strict schema (short fields 64 characters, notes 500) can never declare
+// anything near it, and the cap bounds the load read — a file over the cap
+// fails with the named ErrFileTooLarge, and no read of the preset file ever
+// exceeds the cap (S2, R1-002).
+const MaxPresetFileBytes = 64 * 1024
 
 // The provider's reserved reflection marker sequences: the "User
 // reflection" data block T2 folds into the provider prompt is delimited by
@@ -112,6 +124,16 @@ var (
 	// overwrites, so a concurrent init can never clobber the winner
 	// (R1-002).
 	ErrPresetExists = errors.New("preset already instanced")
+	// ErrNotRegularFile names a preset location that is not a regular file:
+	// a character/block device, a FIFO or a directory — directly or through
+	// a symlink — is never a preset. The named error fires before any read,
+	// so a never-EOF location can never reach an unbounded read (S2,
+	// R1-002).
+	ErrNotRegularFile = errors.New("preset location is not a regular file")
+	// ErrFileTooLarge names a preset file over the documented size cap
+	// (MaxPresetFileBytes): the load read is bounded, and an over-cap file
+	// fails with the named error instead of exhausting memory (S2, R1-002).
+	ErrFileTooLarge = errors.New("preset file exceeds the size cap")
 )
 
 // User is the owner reflection the preset carries. Every field is
@@ -163,11 +185,17 @@ func NewStore(path string) *Store { return &Store{path: path} }
 func (s *Store) Path() string { return s.path }
 
 // Exists reports whether a preset file is instanced at the declared
-// location. A missing file is the honest false; any other stat failure is
-// a named error — never a silent "absent".
+// location. Only a regular file is present: a non-regular location — a
+// device, FIFO or directory, directly or through a symlink — fails with the
+// named ErrNotRegularFile, never "exists" and never an invitation to read
+// it (S2, R1-002). A missing file is the honest false; any other stat
+// failure is a named error — never a silent "absent".
 func (s *Store) Exists() (bool, error) {
-	_, err := os.Stat(s.path)
+	info, err := os.Stat(s.path)
 	if err == nil {
+		if !info.Mode().IsRegular() {
+			return false, fmt.Errorf("stat %s: %w: location mode %s", s.path, ErrNotRegularFile, info.Mode())
+		}
 		return true, nil
 	}
 	if errors.Is(err, os.ErrNotExist) {
@@ -178,7 +206,11 @@ func (s *Store) Exists() (bool, error) {
 
 // Load reads and strictly validates the preset file. The honest states: an
 // absent file fails with the named ErrNoPreset (never a fabricated
-// default); an unreadable location, malformed JSON, a missing required
+// default); a non-regular location — a device, FIFO or directory, directly
+// or through a symlink — fails with the named ErrNotRegularFile before any
+// read (S2, R1-002); a file over the documented size cap fails with the
+// named ErrFileTooLarge and the read itself is bounded (S2, R1-002); an
+// unreadable location, malformed JSON, a missing required
 // field or a non-string field fail with the named ErrCorruptPreset; a
 // version other than Version fails with the named ErrUnsupportedVersion; a
 // field outside the declared schema fails with the named ErrUnknownField;
@@ -192,12 +224,9 @@ func (s *Store) Exists() (bool, error) {
 // malformed document always yields the same sentinel error and names the
 // same offending field.
 func (s *Store) Load() (Preset, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := readPresetBounded(s.path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Preset{}, fmt.Errorf("load: %w at %s", ErrNoPreset, s.path)
-		}
-		return Preset{}, fmt.Errorf("load: read %s: %w", s.path, err)
+		return Preset{}, err
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -307,6 +336,51 @@ func (s *Store) Load() (Preset, error) {
 		}
 	}
 	return Preset{Version: version, User: user, UpdatedAt: updatedAt}, nil
+}
+
+// readPresetBounded reads the preset file with every read bounded (S2,
+// R1-002): the location is checked before any read — only a regular file
+// is read, so a device, FIFO or directory (directly or through a symlink)
+// fails with the named ErrNotRegularFile and a never-EOF location can never
+// reach an unbounded read — and the read itself never exceeds
+// MaxPresetFileBytes+1 bytes, so an over-cap file fails with the named
+// ErrFileTooLarge instead of exhausting memory. The regularity and size are
+// re-checked on the opened file (fstat), so the bound holds even against a
+// concurrent swap of the location.
+func readPresetBounded(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("load: %w at %s", ErrNoPreset, path)
+		}
+		return nil, fmt.Errorf("load: stat %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("load: %s: %w: location mode %s", path, ErrNotRegularFile, info.Mode())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("load: %w at %s", ErrNoPreset, path)
+		}
+		return nil, fmt.Errorf("load: open %s: %w", path, err)
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil {
+		return nil, fmt.Errorf("load: stat %s: %w", path, err)
+	} else if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("load: %s: %w: location mode %s", path, ErrNotRegularFile, info.Mode())
+	} else if info.Size() > MaxPresetFileBytes {
+		return nil, fmt.Errorf("load: %s: %w: %d bytes (cap %d)", path, ErrFileTooLarge, info.Size(), MaxPresetFileBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxPresetFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("load: read %s: %w", path, err)
+	}
+	if int64(len(data)) > MaxPresetFileBytes {
+		return nil, fmt.Errorf("load: %s: %w: over %d bytes", path, ErrFileTooLarge, MaxPresetFileBytes)
+	}
+	return data, nil
 }
 
 // jsonNull reports whether a raw JSON value is the literal null. The strict

@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -613,6 +615,182 @@ func TestSaveValidatesUpdatedAtRFC3339(t *testing.T) {
 	}
 	if got.UpdatedAt != "" {
 		t.Errorf("absent updated_at became %q, want it to stay absent", got.UpdatedAt)
+	}
+}
+
+// TestLoadRejectsNonRegularLocations pins S2/R1-002: only a regular file
+// is present/valid at the preset location — a directory or a FIFO (a
+// never-EOF or never-ending location) surfaces the named ErrNotRegularFile
+// before any read, never an unbounded read and never "exists". The Exists
+// assertion runs first: on unbounded-read code it fires before Load is ever
+// called, so the proof stays deterministic without touching a blocking read.
+func TestLoadRejectsNonRegularLocations(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("FIFOs are not available on this platform")
+	}
+	cases := []struct {
+		name string
+		make func(t *testing.T, dir string) string
+	}{
+		{"directory", func(t *testing.T, dir string) string {
+			p := filepath.Join(dir, "a-directory")
+			if err := os.Mkdir(p, 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			return p
+		}},
+		{"fifo", func(t *testing.T, dir string) string {
+			p := filepath.Join(dir, "a-fifo")
+			if err := syscall.Mkfifo(p, 0o644); err != nil {
+				t.Fatalf("mkfifo: %v", err)
+			}
+			return p
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tc.make(t, t.TempDir())
+			s := NewStore(path)
+			exists, err := s.Exists()
+			if err == nil && exists {
+				t.Fatalf("Exists accepted a non-regular location (%s)", tc.name)
+			}
+			if !errors.Is(err, ErrNotRegularFile) {
+				t.Fatalf("Exists(%s) = (%v, %v), want (false, ErrNotRegularFile)", tc.name, exists, err)
+			}
+			// Reached only once Exists refuses: Load must name the same
+			// error before any read — a FIFO never opens for reading.
+			if _, err := s.Load(); !errors.Is(err, ErrNotRegularFile) {
+				t.Errorf("Load(%s) = %v, want ErrNotRegularFile", tc.name, err)
+			}
+		})
+	}
+}
+
+// TestLoadRejectsOversizedFile pins S2/R1-002: a regular file over the
+// documented size cap fails with the named ErrFileTooLarge — the read is
+// bounded (cap+1 bytes), never unbounded. An oversized regular file still
+// exists (it is regular); it is the load that refuses. The boundary holds
+// too: a regular file of exactly the cap is read — the cap bounds, it does
+// not exclude.
+func TestLoadRejectsOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pip-preset.json")
+	oversized := make([]byte, MaxPresetFileBytes+1)
+	for i := range oversized {
+		oversized[i] = ' '
+	}
+	if err := os.WriteFile(path, oversized, 0o644); err != nil {
+		t.Fatalf("write oversized file: %v", err)
+	}
+	s := NewStore(path)
+	exists, err := s.Exists()
+	if err != nil || !exists {
+		t.Errorf("Exists on an oversized regular file = (%v, %v), want (true, nil)", exists, err)
+	}
+	if _, err := s.Load(); !errors.Is(err, ErrFileTooLarge) {
+		t.Errorf("Load on an oversized file = %v, want ErrFileTooLarge", err)
+	}
+	// Boundary: a valid preset padded with whitespace to exactly the cap
+	// loads — the cap is inclusive at its limit.
+	padded := filepath.Join(t.TempDir(), "padded.json")
+	body := []byte(`{"version":1,"user":{}}`)
+	if len(body) > MaxPresetFileBytes {
+		t.Fatalf("test setup: the minimal preset does not fit the cap")
+	}
+	buf := make([]byte, MaxPresetFileBytes)
+	copy(buf, body)
+	for i := len(body); i < len(buf); i++ {
+		buf[i] = ' '
+	}
+	if err := os.WriteFile(padded, buf, 0o644); err != nil {
+		t.Fatalf("write padded file: %v", err)
+	}
+	if _, err := NewStore(padded).Load(); err != nil {
+		t.Errorf("Load on a file of exactly the cap = %v, want nil", err)
+	}
+}
+
+// TestLoadFollowsSymlinkToRegularFile pins the honest symlink state: a
+// symlink resolving to a regular preset file is the instanced state — it
+// exists and loads like the regular file itself.
+func TestLoadFollowsSymlinkToRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.json")
+	if err := os.WriteFile(real, []byte(`{"version":1,"user":{"name":"Ana"}}`), 0o644); err != nil {
+		t.Fatalf("write real preset: %v", err)
+	}
+	link := filepath.Join(dir, "pip-preset.json")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	s := NewStore(link)
+	exists, err := s.Exists()
+	if err != nil || !exists {
+		t.Fatalf("Exists on symlink-to-regular = (%v, %v), want (true, nil)", exists, err)
+	}
+	p, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load on symlink-to-regular: %v", err)
+	}
+	if p.User.Name != "Ana" {
+		t.Errorf("loaded name = %q, want %q", p.User.Name, "Ana")
+	}
+}
+
+// TestLoadRejectsSymlinkToUnsafeTarget pins S2/R1-002: a symlink resolving
+// to a non-regular or oversized target is refused the same way as the
+// direct location — named error before any read of the target. As in
+// TestLoadRejectsNonRegularLocations, Exists is asserted first so the RED
+// proof never touches a read.
+func TestLoadRejectsSymlinkToUnsafeTarget(t *testing.T) {
+	dir := t.TempDir()
+	targetDir := filepath.Join(dir, "target-dir")
+	if err := os.Mkdir(targetDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	dirLink := filepath.Join(dir, "preset-dir-link.json")
+	if err := os.Symlink(targetDir, dirLink); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	big := filepath.Join(dir, "target-big.json")
+	if err := os.WriteFile(big, make([]byte, MaxPresetFileBytes+1), 0o644); err != nil {
+		t.Fatalf("write big target: %v", err)
+	}
+	bigLink := filepath.Join(dir, "preset-big-link.json")
+	if err := os.Symlink(big, bigLink); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	cases := []struct {
+		name       string
+		path       string
+		wantExists bool
+		wantErr    error
+	}{
+		// A symlink resolving to a non-regular target is refused at Exists
+		// itself, before any read of the target.
+		{"symlink to directory", dirLink, false, ErrNotRegularFile},
+		// A symlink resolving to an oversized regular target still exists
+		// (it is regular); the bounded load refuses it by size.
+		{"symlink to oversized file", bigLink, true, ErrFileTooLarge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewStore(tc.path)
+			exists, err := s.Exists()
+			if exists != tc.wantExists {
+				t.Fatalf("Exists(%s) = %v, want %v", tc.name, exists, tc.wantExists)
+			}
+			if tc.wantExists {
+				if err != nil {
+					t.Fatalf("Exists(%s) error = %v, want nil", tc.name, err)
+				}
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Exists(%s) error = %v, want %v", tc.name, err, tc.wantErr)
+			}
+			if _, err := s.Load(); !errors.Is(err, tc.wantErr) {
+				t.Errorf("Load(%s) = %v, want %v", tc.name, err, tc.wantErr)
+			}
+		})
 	}
 }
 
