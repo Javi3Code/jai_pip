@@ -1,58 +1,58 @@
 {
   "schema": "pip-e2e/v2-summary",
-  "timestamp_utc": "2026-12-26T09:48:45Z",
+  "timestamp_utc": "2026-12-28T09:25:01Z",
   "repo": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip",
-  "faust_bin": "/tmp/jai_faust_v212.Os9BVB/jai_faust",
+  "faust_bin": "/tmp/jai_faust_v212_audit.4PucIb/jai_faust",
   "tasks": [
     {
       "task": "build",
       "command": "go build ./...",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 1514,
-      "artifact": "run-20261226T094845Z-build.json"
+      "wall_ms": 1257,
+      "artifact": "run-20261228T092501Z-build.json"
     },
     {
       "task": "lint",
       "command": "go vet ./...",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 1074,
-      "artifact": "run-20261226T094845Z-lint.json"
+      "wall_ms": 1070,
+      "artifact": "run-20261228T092501Z-lint.json"
     },
     {
       "task": "test",
       "command": "go test ./... -count=1",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 44749,
-      "artifact": "run-20261226T094845Z-test.json"
+      "wall_ms": 9765,
+      "artifact": "run-20261228T092501Z-test.json"
     },
     {
       "task": "x-git-diff",
       "command": "git diff --stat",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 1063,
-      "artifact": "run-20261226T094845Z-x-git-diff.json"
+      "wall_ms": 627,
+      "artifact": "run-20261228T092501Z-x-git-diff.json"
     },
     {
       "task": "x-git-status",
       "command": "git status --short",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 1894,
-      "artifact": "run-20261226T094845Z-x-git-status.json"
+      "wall_ms": 668,
+      "artifact": "run-20261228T092501Z-x-git-status.json"
     },
     {
       "task": "x-gofmt",
       "command": "gofmt -l .",
       "status": "ok",
       "exit_code": 0,
-      "wall_ms": 911,
-      "artifact": "run-20261226T094845Z-x-gofmt.json"
+      "wall_ms": 708,
+      "artifact": "run-20261228T092501Z-x-gofmt.json"
     }
   ],
-  "total_wall_ms": 51205,
+  "total_wall_ms": 14095,
   "all_ok": true
 }

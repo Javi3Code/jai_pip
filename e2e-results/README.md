@@ -34,13 +34,21 @@ their captured outputs, and the explicit latency numbers (S1 «super
 agil»: harness-measured wall clock per task, the loop's own duration,
 per-step and guard durations — measured, never implied).
 
-**Mid-run git snapshots:** the artifacts whose task is a git
-working-tree command (`git status --short`, `git diff --stat`) carry
-`"git_snapshot": "mid-run"`. Their recorded outputs capture the
-transient working tree at capture time — including this directory's own
-churn from the run (the previous artifacts deleted, the new ones
-untracked, `summary.json` not yet written) — and must not be read as
-the final committed state.
+**Git snapshots:** the artifacts whose task is a git working-tree
+command (`git status --short`, `git diff --stat`) carry
+`"git_snapshot": "post-run"`. After the pip process exits, the harness
+re-runs the git command in the repository and records that post-run
+output in the artifact, so the snapshot reflects the working tree after
+the run rather than the transient tree at the loop's capture time
+(review finding R2-002, capture branch). The snapshot still includes
+the harness's own artifact churn (the previous artifacts deleted, the
+new ones untracked, `summary.json` not yet written at capture time), so
+it is the honest post-run working tree — not the final committed state
+either. When the post-run re-run fails, the artifact keeps the mid-run
+capture and the `"mid-run"` annotation honestly; the harness never
+fabricates a snapshot. Guard verdicts, sequence numbers, exit semantics
+and latency numbers stay exactly as the run recorded them — only the
+recorded git outputs are replaced.
 
 `summary.json` carries the per-task outcomes and the total wall clock
 across all tasks. `validation.txt` is the validator verdict over the
@@ -69,7 +77,8 @@ artifacts: 7 checks passed (6 task artifacts + 1 summary schema check),
 0 failed.
 
 The validator logic is unit-tested in the harness (`e2e/validate_test.go`,
-`e2e/filter_test.go`; run `go test ./...` inside `e2e/`).
+`e2e/filter_test.go`) and the post-run git snapshot capture in
+`e2e/cmd/pip-e2e-run/main_test.go` (run `go test ./...` inside `e2e/`).
 
 ## How to regenerate
 
@@ -102,10 +111,12 @@ go run ./cmd/pip-e2e-validate | tee ../e2e-results/validation.txt
 The harness owns `run-*.json` and `summary.json` in this directory:
 regeneration replaces them (this README is left untouched). Latency
 numbers depend on cache warmth: a cold run (first `go build`/`go test`
-of the session, cold omlx model) takes tens of seconds per task. The
-committed run's `test` task ran against a cold build/test cache
-(44.75s of the 51.20s total); the remaining tasks were warm (total
-51.20s across 6 tasks).
+of the session, cold omlx model) takes tens of seconds per task — keep
+that in mind when comparing runs. The committed run (stamp
+20261228T092501Z) ran warm: 14.10s total across 6 tasks (build 1.26s,
+lint 1.07s, test 9.77s, x-git-diff 627ms, x-git-status 668ms,
+x-gofmt 708ms), every task ok, with the model qwen4 recorded on every
+artifact and the post-run git snapshot on the two git tasks.
 
 ## Task set
 

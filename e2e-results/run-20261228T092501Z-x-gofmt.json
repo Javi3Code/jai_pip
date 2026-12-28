@@ -6,7 +6,7 @@
     "gofmt -l ."
   ],
   "prompt": "Execute the declared command \"gofmt -l .\" over this repository.\nThe harness runs the faust guard gate (jai_faust guard --stage pre-tool) itself for every command line before execution — you never invoke the gate yourself and never include a guard invocation inside a plan step. A plan step is the bare command line to execute: one per line, no prose and no wrapper commands.\nPlan exactly one step, this bare command line: gofmt -l .",
-  "timestamp_utc": "2026-12-26T09:49:36Z",
+  "timestamp_utc": "2026-12-28T09:25:14Z",
   "pip": {
     "exit_code": 0,
     "status": "ok"
@@ -14,7 +14,8 @@
   "wiring": {
     "resolver": "faust",
     "provider": "jai_inference",
-    "faust_bin": "/tmp/jai_faust_v212.Os9BVB/jai_faust",
+    "model": "qwen4",
+    "faust_bin": "/tmp/jai_faust_v212_audit.4PucIb/jai_faust",
     "exec_sandbox": "off",
     "omlx_server": "http://127.0.0.1:8082"
   },
@@ -25,28 +26,28 @@
       "guard": {
         "event": "GUARD_ALLOWED",
         "seq": 7,
-        "ts": "2026-12-26T10:49:36.950781+01:00",
+        "ts": "2026-12-28T10:25:15.498578+01:00",
         "outcome": "allow",
         "cmdline": "gofmt -l .",
-        "duration_ms": 7
+        "duration_ms": 12
       },
       "executed": {
         "event": "TOOL_EXECUTED",
         "seq": 8,
-        "ts": "2026-12-26T10:49:37.003504+01:00",
+        "ts": "2026-12-28T10:25:15.580263+01:00",
         "index": 0,
         "step": "gofmt -l .",
         "outcome": "ok",
-        "duration_ms": 60
+        "duration_ms": 94
       },
-      "duration_ms": 60
+      "duration_ms": 94
     }
   ],
   "latency": {
-    "wall_ms": 911,
-    "loop_ms": 904
+    "wall_ms": 708,
+    "loop_ms": 702
   },
   "report_status": "ok",
   "loop_outcome": "ok",
-  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261226T094845Z-x-gofmt.jsonl"
+  "events_file": "/Users/javitxy/workspaces/ai_suite/jai_org_tools/jai_pip/e2e/runs/20261228T092501Z-x-gofmt.jsonl"
 }
