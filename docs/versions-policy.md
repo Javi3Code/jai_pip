@@ -83,9 +83,17 @@ above; the re-check surface for this pin is the CLI contract itself.
 Verified (2026-12-25): jai_faust `v2.1.2` (tag → `a96bcfda`), Rhizoma
 `v0.9.0` (tag → `b50a565`), jai-inference `v0.4.0` (tag → `84712bd`),
 jai_sandbox commit `6dc57e0` (pre-tag, no tags in the repo), jai_istari
-stays `v1.3.0`. This is the dependency-sync wave (odd/tasks/pip-eval-wave.md,
-S1): every dependency PIP consumes is pinned to its current local release
-and the consumed contracts were re-verified against the pinned local code.
+stays `v1.3.0`. This is the dependency-sync wave: every dependency PIP
+consumes is pinned to its current local release and the consumed contracts
+were re-verified against the pinned local code. The wave's landed change is
+repo-checkable: commit `6e40037` moves the pin constants in
+`internal/version/version.go`, their drift test in
+`internal/version/version_test.go`, the README "Built on" rows and this
+record together (`git show 6e40037`); the pin values in the table above
+mirror those constants. The wave's own tracking note lives under `odd/`,
+which is local-only and gitignored per the repo convention, so it is not
+checkable from the repo — the commit and this record are the checkable
+anchors, and no evidence claim here cites a machine-local path.
 
 - jai_faust v2.1.2: the re-check checklist was executed against the real
   binary built from the tag tree (`git archive v2.1.2` into a temp dir,

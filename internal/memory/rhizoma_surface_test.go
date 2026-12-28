@@ -55,19 +55,36 @@ var contextEnvelopeMembers = []string{
 	"semantic_provider",
 }
 
+// missingEnvelopeMembers parses one rhiz document and returns the required
+// top-level members it lacks — the drift detector behind the fixture-shape
+// assertions. A document that is not one JSON object fails with an error;
+// the returned members are the drift signal for both the fixtures and the
+// live CLI.
+func missingEnvelopeMembers(doc string, members []string) ([]string, error) {
+	var parsed map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(doc), &parsed); err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, member := range members {
+		if _, ok := parsed[member]; !ok {
+			missing = append(missing, member)
+		}
+	}
+	return missing, nil
+}
+
 // assertEnvelopeMembers parses one rhiz document and fails when a required
 // top-level member is missing — the drift signal for both the fixtures and
 // the live CLI.
 func assertEnvelopeMembers(t *testing.T, doc string, members []string, what string) {
 	t.Helper()
-	var parsed map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(doc), &parsed); err != nil {
+	missing, err := missingEnvelopeMembers(doc, members)
+	if err != nil {
 		t.Fatalf("%s: document is not one JSON object: %v\n%s", what, err, doc)
 	}
-	for _, member := range members {
-		if _, ok := parsed[member]; !ok {
-			t.Errorf("%s: top-level member %q missing — the document no longer matches the v2.1.0 envelope shape (drift)\n%s", what, member, doc)
-		}
+	for _, member := range missing {
+		t.Errorf("%s: top-level member %q missing — the document no longer matches the v2.1.0 envelope shape (drift)\n%s", what, member, doc)
 	}
 }
 
@@ -82,6 +99,67 @@ func TestRhizomaSearchFixtureMatchesEnvelope(t *testing.T) {
 // same way.
 func TestRhizomaContextFixtureMatchesEnvelope(t *testing.T) {
 	assertEnvelopeMembers(t, contextDoc, contextEnvelopeMembers, "context fixture")
+}
+
+// dropEnvelopeMember returns a copy of doc with one required top-level
+// member removed — the mutated fixture the drift-detection test runs
+// against. The real fixtures are never mutated.
+func dropEnvelopeMember(t *testing.T, doc, member string) string {
+	t.Helper()
+	var parsed map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(doc), &parsed); err != nil {
+		t.Fatalf("parse fixture for mutation: %v", err)
+	}
+	delete(parsed, member)
+	out, err := json.Marshal(parsed)
+	if err != nil {
+		t.Fatalf("marshal mutated fixture: %v", err)
+	}
+	return string(out)
+}
+
+// TestRhizomaFixtureShapeDriftDetected pins the teeth of the shape pin:
+// the fixture-shape detection fails on a document that lost a required
+// member or is malformed, and passes on the real refreshed fixtures — so a
+// fixture drifting from the v2.1.0 envelope fails a test instead of
+// silently rotting (the R3-fixture-envelope-unasserted lineage). The
+// adapter stays verbatim pass-through and is untouched by this test.
+func TestRhizomaFixtureShapeDriftDetected(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		doc     string
+		members []string
+	}{
+		{"search", searchDoc, searchEnvelopeMembers},
+		{"context", contextDoc, contextEnvelopeMembers},
+	} {
+		t.Run(tc.name+"-real-fixture-no-drift", func(t *testing.T) {
+			missing, err := missingEnvelopeMembers(tc.doc, tc.members)
+			if err != nil {
+				t.Fatalf("%s fixture: %v", tc.name, err)
+			}
+			if len(missing) != 0 {
+				t.Errorf("%s fixture: missing members %v — want none", tc.name, missing)
+			}
+		})
+		for _, member := range tc.members {
+			t.Run(tc.name+"-missing-"+member, func(t *testing.T) {
+				mutated := dropEnvelopeMember(t, tc.doc, member)
+				missing, err := missingEnvelopeMembers(mutated, tc.members)
+				if err != nil {
+					t.Fatalf("mutated fixture no longer parses: %v", err)
+				}
+				if len(missing) != 1 || missing[0] != member {
+					t.Errorf("dropping %q from the %s fixture: missing = %v, want exactly [%q]", member, tc.name, missing, member)
+				}
+			})
+		}
+		t.Run(tc.name+"-malformed", func(t *testing.T) {
+			if _, err := missingEnvelopeMembers("{not-json", tc.members); err == nil {
+				t.Error("malformed document parsed without an error — the drift detector would miss a corrupt fixture")
+			}
+		})
+	}
 }
 
 // resolveLiveRhiz resolves the rhiz binary for the live probe: PIP_RHIZ_BIN
