@@ -5,6 +5,8 @@ import { Mascot } from './mascot/Mascot.tsx';
 import { Stage } from './mascot/Stage.tsx';
 import { evolutionStageForLevel } from './mascot/evolution.ts';
 import type { JuiceKind } from './mascot/juice.ts';
+import { NO_PREVIEW_OVERRIDES, parsePreviewQuery } from './mascot/preview.ts';
+import { deriveMascotState } from './mascot/state.ts';
 import { SKINS, skinById } from './mascot/skins.ts';
 import { listGadgetConnectors, mountConnectors } from './gadgets/connectors.ts';
 import { createCopyGadget } from './gadgets/copy.ts';
@@ -97,6 +99,14 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * the text.
  */
 export default function App() {
+  // Deterministic visual-validation overrides from the URL query
+  // (`?pip-state=<state>&pip-reduced-motion=1`): parsed once on boot; with no
+  // parameters the app behaves exactly as before (off by default).
+  const [preview] = useState(() =>
+    typeof window === 'undefined'
+      ? NO_PREVIEW_OVERRIDES
+      : parsePreviewQuery(window.location.search),
+  );
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
   // Eat-the-prompt trigger: incremented on every send so the mascot can run
   // the cosmetic eat animation. The send flow itself never waits on it.
@@ -642,6 +652,37 @@ export default function App() {
     };
   }, []);
 
+  // The named mascot state (design/pip-mascot.md, state table): derived from
+  // the real runtime signals — never invented — and overridable only by the
+  // explicit visual-validation query parameter.
+  const liveMascotState = deriveMascotState({
+    panelOpen: state.open,
+    working: state.status === 'submitting',
+    failing: state.status === 'error' || capture.status === 'error',
+    listening: capture.status === 'listening',
+    speaking: tts.phase === 'speaking',
+  });
+  const mascotState = preview.state ?? liveMascotState;
+
+  // Visual validation: `?pip-state=prompt-open` also opens the prompt panel so
+  // the prompt-open screenshot shows the real panel beside the ball.
+  useEffect(() => {
+    if (preview.state !== 'prompt-open') return;
+    dispatch({ type: 'open' });
+    dispatch({ type: 'draft', text: currentDraft(sessionStoreRef.current) });
+  }, [preview.state]);
+
+  // Visual validation: `?pip-reduced-motion=1|0` mirrors the override onto
+  // the document so the CSS affordances respect it too (the media query
+  // remains the default when no override is given).
+  useEffect(() => {
+    if (preview.reducedMotion === null) return;
+    document.documentElement.setAttribute(
+      'data-pip-reduced-motion',
+      preview.reducedMotion ? '1' : '0',
+    );
+  }, [preview.reducedMotion]);
+
   // The session-linked state of the headphones (S4/B6): which session the
   // voice input is tied to, surfaced in the pill's accessible label and the
   // session-link indicator.
@@ -665,7 +706,7 @@ export default function App() {
     .join(' ');
 
   return (
-    <div className="stage">
+    <div className="stage" data-mascot-state={mascotState}>
       <Canvas
         shadows
         dpr={[1, 2]}
@@ -674,8 +715,10 @@ export default function App() {
       >
         <Stage />
         <Mascot
+          state={mascotState}
+          reducedMotion={preview.reducedMotion ?? undefined}
           mouthOpen={state.open}
-          error={capture.status === 'error'}
+          error={mascotState === 'error'}
           speech={
             tts.phase === 'speaking'
               ? { durationMs: tts.durationMs ?? 0, startedAtMs: tts.startedAtMs ?? 0 }

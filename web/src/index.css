@@ -1154,3 +1154,42 @@ html[data-desktop-pet] body {
     animation: none;
   }
 }
+
+/* prefers-reduced-motion, the remaining animated affordances: the STT
+ * listening waveform + dot pulse, the TTS speaking pulse, the session-running
+ * pulse and the generic active pulse all become steady (the state is still
+ * legible, the motion is gone). The same rules apply when the deterministic
+ * visual-validation override sets `data-pip-reduced-motion="1"` on <html>. */
+@media (prefers-reduced-motion: reduce) {
+  .stt-pill-listening .stt-wave > span,
+  .stt-pill-listening .stt-dot,
+  .tts-gadget-speaking .tts-dot,
+  .session-state-running,
+  .generic-gadget-active {
+    animation: none;
+  }
+  .stt-pill-listening .stt-wave > span {
+    transform: scaleY(0.8);
+  }
+  .stt-pill-listening .stt-dot,
+  .tts-gadget-speaking .tts-dot {
+    opacity: 1;
+  }
+}
+
+html[data-pip-reduced-motion='1'] .stt-pill-listening .stt-wave > span,
+html[data-pip-reduced-motion='1'] .stt-pill-listening .stt-dot,
+html[data-pip-reduced-motion='1'] .tts-gadget-speaking .tts-dot,
+html[data-pip-reduced-motion='1'] .session-state-running,
+html[data-pip-reduced-motion='1'] .generic-gadget-active {
+  animation: none;
+}
+
+html[data-pip-reduced-motion='1'] .stt-pill-listening .stt-wave > span {
+  transform: scaleY(0.8);
+}
+
+html[data-pip-reduced-motion='1'] .stt-pill-listening .stt-dot,
+html[data-pip-reduced-motion='1'] .tts-gadget-speaking .tts-dot {
+  opacity: 1;
+}

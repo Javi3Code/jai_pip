@@ -27,6 +27,7 @@ import {
   type JuiceState,
 } from './juice.ts';
 import { createPhysicsState, stepPhysics, type PhysicsState } from './physics.ts';
+import { poseForState, type MascotState } from './state.ts';
 import { speechOpenFactor } from '../tts/rhythm.ts';
 import type { Mood } from '../progression/mood.ts';
 
@@ -235,6 +236,18 @@ export interface MascotProps {
    */
   juice?: { kind: JuiceKind; token: number } | null;
   /**
+   * The named contract state (design/pip-mascot.md, state table): idle,
+   * focused, prompt-open, listening, speaking, error. It drives the visible
+   * pose through the pure table in ./state.ts. Optional: when omitted it is
+   * derived from the legacy `error` / `speech` / `mouthOpen` props.
+   */
+  state?: MascotState;
+  /**
+   * Deterministic reduced-motion override for automated visual validation
+   * (`?pip-reduced-motion=1`). Undefined follows the media query.
+   */
+  reducedMotion?: boolean;
+  /**
    * Called when the body is tapped — a press that barely moved and did not
    * start on an eye. The care interaction (petting): love mood + bond.
    */
@@ -263,8 +276,16 @@ export function Mascot({
   evolution = EVOLUTION_STAGES[0],
   skin = null,
   juice = null,
+  state,
+  reducedMotion,
   onPetPress,
 }: MascotProps = {}) {
+  // The named contract state: the explicit `state` prop wins; without it the
+  // legacy props derive one (backwards compatible rest pose).
+  const resolvedState: MascotState =
+    state ?? (error ? 'error' : speech ? 'speaking' : mouthOpen ? 'prompt-open' : 'idle');
+  const pose = poseForState(resolvedState);
+  const warn = pose.warn;
   const visorGeo = useMemo(
     () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 0.09, 1.015),
     [],
@@ -332,7 +353,7 @@ export function Mascot({
   const gazePointerRef = useRef<GazePointer>({ x: 0, y: 0, active: false });
   // Initialized synchronously from the media query so the first frame never
   // drifts under prefers-reduced-motion before the effect has committed.
-  const reducedMotionRef = useRef<boolean>(prefersReducedMotion());
+  const reducedMotionRef = useRef<boolean>(reducedMotion ?? prefersReducedMotion());
   // Reusable world-space target for the eye aim: the head's actual position.
   const headWorldRef = useRef(new THREE.Vector3());
 
@@ -352,6 +373,19 @@ export function Mascot({
   // (mood x evolution x juice) and the error colour shift apply everywhere
   // at once. The error state shifts cyan to warning amber (state table).
   const accentMaterial = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: PALETTE.cyanGlow,
+        emissive: PALETTE.cyanGlow,
+        emissiveIntensity: 2.4,
+        toneMapped: false,
+      }),
+    [],
+  );
+  // The mic capsule bar has its own material: same accent colour (amber in
+  // `error`, skin tint otherwise), but the `listening` state brightens it
+  // (state table: "mic capsule bar brightens").
+  const micMaterial = useMemo(
     () =>
       new THREE.MeshStandardMaterial({
         color: PALETTE.cyanGlow,
@@ -389,17 +423,24 @@ export function Mascot({
   const eatTokenRef = useRef(eatToken);
   const eatOrbRef = useRef<THREE.Group>(null);
   const orbTrailRefs = useRef<Array<THREE.Mesh | null>>([null, null]);
+  // The wide-open mouth cavity (prompt-open / listening reaction): shown while
+  // the mouth is wide, hidden at the resting smile.
+  const cavityRef = useRef<THREE.Group>(null);
   // Eased eye-widen factor: the eyes swell with excited anticipation while
   // the prompt panel is open (settled side-panel decision).
   const eyeWideRef = useRef(1);
+  // Eased forward lean: `focused` leans slightly toward the work.
+  const leanRef = useRef(0);
+  // Deterministic reduced-motion override (visual validation). When set it
+  // replaces the OS media query for every motion path in the scene.
+  const reducedOverrideRef = useRef<boolean | null>(reducedMotion ?? null);
+  reducedOverrideRef.current = reducedMotion ?? null;
+  const isReducedMotion = (): boolean => reducedOverrideRef.current ?? prefersReducedMotion();
 
   useEffect(() => {
     if (eatToken === eatTokenRef.current) return;
     eatTokenRef.current = eatToken;
-    const reduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    eatRef.current = startEating(eatRef.current, reduced);
+    eatRef.current = startEating(eatRef.current, isReducedMotion());
   }, [eatToken]);
 
   // Juice trigger: a new token starts a burst (the same token pattern as the
@@ -407,11 +448,14 @@ export function Mascot({
   useEffect(() => {
     if (!juice || juice.token === juiceTokenRef.current) return;
     juiceTokenRef.current = juice.token;
-    const reduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    juiceRef.current = triggerJuice(juiceRef.current, juice.kind, reduced);
+    juiceRef.current = triggerJuice(juiceRef.current, juice.kind, isReducedMotion());
   }, [juice]);
+
+  // Sync the reduced-motion ref with an override (or back to the media query)
+  // so turning `?pip-reduced-motion` on/off holds the eyes live.
+  useEffect(() => {
+    reducedMotionRef.current = reducedOverrideRef.current ?? prefersReducedMotion();
+  }, [reducedMotion]);
 
   // Gaze input: the pointer position normalized to the viewport (+y up)
   // feeds the attention target; leaving the window or blurring it returns
@@ -434,7 +478,7 @@ export function Mascot({
         ? window.matchMedia('(prefers-reduced-motion: reduce)')
         : null;
     const onMotionChange = () => {
-      reducedMotionRef.current = motionQuery?.matches ?? false;
+      reducedMotionRef.current = reducedOverrideRef.current ?? (motionQuery?.matches ?? false);
     };
     onMotionChange();
     window.addEventListener('pointermove', onPointerMove);
@@ -473,22 +517,31 @@ export function Mascot({
     }
     const jp = juicePose(juiceRef.current);
 
-    // Accent glow: mood x evolution x juice boost; the error state shifts
-    // the accent to warning amber (state table), and the active skin (D3)
-    // tints the accent everywhere at once.
-    accentMaterial.color.set(
-      error ? WARNING_AMBER : (skin?.palette.accent ?? PALETTE.cyanGlow),
-    );
+    // Accent glow: mood x evolution x state x juice boost; the error state
+    // shifts the accent to warning amber (state table), and the active skin
+    // (D3) tints the accent everywhere at once. The mic capsule bar shares
+    // the colour but takes the state's mic boost (listening brightens it).
+    const accentColor = warn ? WARNING_AMBER : (skin?.palette.accent ?? PALETTE.cyanGlow);
+    accentMaterial.color.set(accentColor);
     accentMaterial.emissive.copy(accentMaterial.color);
-    accentMaterial.emissiveIntensity = 2.4 * expr.glow * evolution.glow + jp.glowBoost;
+    accentMaterial.emissiveIntensity =
+      2.4 * expr.glow * evolution.glow * pose.glow + jp.glowBoost;
+    micMaterial.color.set(accentColor);
+    micMaterial.emissive.copy(micMaterial.color);
+    micMaterial.emissiveIntensity =
+      2.4 * expr.glow * evolution.glow * pose.micBoost + jp.glowBoost;
+
+    // State lean: `focused` leans slightly toward the work, eased.
+    leanRef.current += (pose.lean - leanRef.current) * Math.min(1, dt * 6);
 
     if (root) {
       root.position.set(
         s.position.x,
-        s.position.y + s.breathLift + (evoScale - 1) * 1.3,
+        s.position.y + s.breathLift * pose.breathScale + (evoScale - 1) * 1.3,
         s.position.z,
       );
       root.rotation.z = s.roll;
+      root.rotation.x = leanRef.current;
     }
 
     // Eat-the-prompt: step the pure eat machine while an eat is in
@@ -506,10 +559,10 @@ export function Mascot({
           Math.abs(Math.cos((Math.PI * s.blinkPhase) / PHYSICS.blinkDurationSeconds)),
         )
       : 1;
-    const relax = speech ? 0.62 : 1;
-    // Excited anticipation: the eyes widen while the prompt panel is open.
-    const wideTarget = mouthOpen ? 1.22 : 1;
-    eyeWideRef.current += (wideTarget - eyeWideRef.current) * Math.min(1, dt * 8);
+    const relax = pose.eyeRelax;
+    // Excited anticipation: the eyes widen while the prompt panel is open
+    // (and listening reads alert); the pose table carries the target.
+    eyeWideRef.current += (pose.eyeWiden - eyeWideRef.current) * Math.min(1, dt * 8);
     // The mood expression scales the eyes on top of blink/relax/anticipation.
     const eyeX = eyeWideRef.current * expr.eyeWidth;
     const eyeY = blink * relax * eyeWideRef.current * expr.eyeHeight;
@@ -522,7 +575,7 @@ export function Mascot({
       gazeRef.current,
       {
         pointer: gazePointerRef.current,
-        open: mouthOpen,
+        open: pose.steadyGaze,
         reducedMotion: reducedMotionRef.current,
       },
       dt,
@@ -550,7 +603,7 @@ export function Mascot({
     // rest/panel target; the mood curve bends the smile (below).
     const mouth = mouthRef.current;
     if (mouth) {
-      let target = (mouthOpen ? 2.6 : 1) * expr.mouthOpen;
+      let target = pose.mouthOpen * expr.mouthOpen;
       let ease = 12;
       if (speech) {
         const open = speechOpenFactor(
@@ -567,6 +620,16 @@ export function Mascot({
       }
       const next = mouth.scale.x + (target - mouth.scale.x) * Math.min(1, dt * ease);
       mouth.scale.setScalar(next);
+      // Prompt-open / listening reaction: the mouth scale reveals the wide
+      // dark cavity (cyan rim, blue inner glow) and hides the smile arc.
+      const openFrac = Math.max(0, Math.min(1, (next - 1.4) / 1.2));
+      const cavity = cavityRef.current;
+      if (cavity) {
+        cavity.visible = openFrac > 0.02;
+        cavity.scale.setScalar(0.35 + 0.65 * openFrac);
+      }
+      const smile = mouthMeshRef.current;
+      if (smile) smile.visible = openFrac < 0.5;
     }
     // The mouth curve: rotate the smile arc between smile (+1), flat (0)
     // and frown (-1) — the mood reads on the face, eased, never snapped.
@@ -579,10 +642,12 @@ export function Mascot({
     // horizontally); the breath scale multiplies on top; the evolution
     // scale applies to the whole form.
     if (root) {
+      // Breathing is scaled by the state (`focused` reduces it).
+      const breath = 1 + (s.breathScale - 1) * pose.breathScale;
       root.scale.set(
-        s.breathScale * eat.squashXZ * evoScale,
-        s.breathScale * eat.squashY * evoScale,
-        s.breathScale * eat.squashXZ * evoScale,
+        breath * eat.squashXZ * evoScale,
+        breath * eat.squashY * evoScale,
+        breath * eat.squashXZ * evoScale,
       );
     }
 
@@ -800,6 +865,24 @@ export function Mascot({
         </mesh>
       </group>
 
+      {/* wide-open mouth cavity (prompt-open / listening reaction): a dark
+          cavity with a bright cyan glowing rim and a soft blue glow inside its
+          bottom (contract, "Mouth"). Revealed per frame while the mouth is
+          wide; hidden at the resting smile. */}
+      <group ref={cavityRef} position={mouthPos} visible={false}>
+        <mesh scale={[1, 1.22, 0.45]}>
+          <sphereGeometry args={[0.34, 32, 24]} />
+          <meshStandardMaterial color="#05070d" roughness={0.5} metalness={0.1} />
+        </mesh>
+        <mesh position={[0, 0, 0.05]} material={accentMaterial}>
+          <torusGeometry args={[0.32, 0.034, 12, 48]} />
+        </mesh>
+        <mesh position={[0, -0.14, 0.12]}>
+          <sphereGeometry args={[0.19, 20, 16]} />
+          <meshBasicMaterial color="#1e6dff" transparent opacity={0.45} toneMapped={false} />
+        </mesh>
+      </group>
+
       {/* juice ring (C4, level-up): an expanding, fading halo around the body */}
       <mesh ref={ringRef} visible={false} rotation-x={Math.PI / 2}>
         <torusGeometry args={[1.15, 0.02, 8, 72]} />
@@ -904,12 +987,12 @@ export function Mascot({
           <meshStandardMaterial color={PALETTE.visorDark} roughness={0.4} metalness={0.3} />
         </mesh>
       </group>
-      <mesh position={[0.5, -0.63, 0.9]} material={accentMaterial}>
+      <mesh position={[0.5, -0.63, 0.9]} material={micMaterial}>
         <boxGeometry args={[0.02, 0.13, 0.016]} />
       </mesh>
 
       {/* warning glyph — a small amber "!" on the visor, only in `error` */}
-      {error && (
+      {warn && (
         <group position={[0, 0.24, 1.09]}>
           <mesh>
             <boxGeometry args={[0.05, 0.17, 0.02]} />
@@ -944,13 +1027,18 @@ export function Mascot({
         </mesh>
       ))}
 
-      {/* idle energy ticks — two short cyan marks floating off the upper-left of the head */}
-      <mesh position={[-1.18, 1.02, 0.25]} rotation-z={0.5} material={accentMaterial}>
-        <boxGeometry args={[0.045, 0.17, 0.045]} />
-      </mesh>
-      <mesh position={[-1.44, 0.7, 0.12]} rotation-z={-0.4} material={accentMaterial}>
-        <boxGeometry args={[0.035, 0.13, 0.035]} />
-      </mesh>
+      {/* idle energy ticks — two short cyan marks floating off the upper-left
+          of the head; hidden in `focused` and the other non-idle states */}
+      {pose.ticksVisible && (
+        <>
+          <mesh position={[-1.18, 1.02, 0.25]} rotation-z={0.5} material={accentMaterial}>
+            <boxGeometry args={[0.045, 0.17, 0.045]} />
+          </mesh>
+          <mesh position={[-1.44, 0.7, 0.12]} rotation-z={-0.4} material={accentMaterial}>
+            <boxGeometry args={[0.035, 0.13, 0.035]} />
+          </mesh>
+        </>
+      )}
     </group>
   );
 }
