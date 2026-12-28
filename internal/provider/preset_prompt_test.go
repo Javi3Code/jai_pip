@@ -378,3 +378,40 @@ func TestReflectionBlockFoldsWithMemoryContext(t *testing.T) {
 		t.Errorf("the reflection section drops the declared field:\n%s", line)
 	}
 }
+
+// TestPresetInstancedAfterFirstCallTakesEffectOnNextCall pins the
+// per-request re-read seam the serve liveness rule (R4-002/S4) relies on:
+// the provider re-reads the declared location at every Plan/Act boundary, so
+// a preset instanced after the first call rides into the next call without a
+// restart — absent is the honest none state, instanced is delivered, and
+// neither is ever a stale cached none nor a fabricated block.
+func TestPresetInstancedAfterFirstCallTakesEffectOnNextCall(t *testing.T) {
+	bin := fakeOmlxClient(t, chatEnvelope, 0, "")
+	absent := filepath.Join(t.TempDir(), "pip-preset.json")
+	p := &JaiInferenceProvider{Bin: bin, PresetPath: absent}
+	if _, err := p.Plan(t.Context(), "p", agent.Contract{}); err != nil {
+		t.Fatalf("Plan with an absent preset: %v", err)
+	}
+	logPath := filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log")
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read calls.log: %v", err)
+	}
+	if strings.Contains(string(data), reflectionOpen) {
+		t.Errorf("a call before the preset is instanced carries a reflection block:\n%s", data)
+	}
+	// Instance the preset at the declared location — after the first call.
+	instancePreset(t, absent, preset.User{Name: "Ana"})
+	if _, err := p.Plan(t.Context(), "p", agent.Contract{}); err != nil {
+		t.Fatalf("Plan after instancing: %v", err)
+	}
+	data, err = os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read calls.log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, reflectionOpen) || !strings.Contains(last, "name: Ana") {
+		t.Errorf("a preset instanced after the first call did not take effect on the next call:\n%s", last)
+	}
+}

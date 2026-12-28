@@ -551,6 +551,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "prompts byte-identical; a corrupt, unsupported or unreadable preset fails")
 		fmt.Fprintln(stderr, "the server start honestly (exit 2) — never a silent skip.")
 		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "The declared location is re-read at every request boundary: a preset")
+		fmt.Fprintln(stderr, "instanced after the server started takes effect on the next request —")
+		fmt.Fprintln(stderr, "no restart needed; an explicit declaration is never silently inert.")
+		fmt.Fprintln(stderr, "Absent stays the honest none state; a preset that turns corrupt or")
+		fmt.Fprintln(stderr, "unreadable after start fails the affected request with the store's")
+		fmt.Fprintln(stderr, "named error — never a fake success.")
+		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the server is listening")
 		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter)")
@@ -594,12 +601,20 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	}
 	p := resolved.Provider
 
-	// The machine-scoped preset (PIP-13, S2): the same declaration and the
-	// same honesty as `pip -prompt` — no preset instanced is the empty path
-	// (prompts byte-identical); a corrupt, unsupported or unreadable preset
-	// fails the server start honestly with the store's named error — never a
-	// silent skip.
-	declaredPresetPath, perr := resolveRunPresetPath(*declaredPreset)
+	// The machine-scoped preset (PIP-13, S2; liveness R4-002/S4): the same
+	// declaration as `pip -prompt` (-preset > env PIP_PRESET_FILE > the
+	// gitignored local default) and the same startup honesty — a corrupt,
+	// unsupported or unreadable instanced preset fails the server start
+	// honestly with the store's named error — never a silent skip. Unlike
+	// the run path, the declared location rides into the provider even when
+	// no preset is instanced there yet: the provider re-reads the declared
+	// location at every request boundary, so a preset instanced after serve
+	// started takes effect on the next request without a restart — the
+	// explicit declaration is never silently inert. Absent is the honest none
+	// state (no reflection block, prompts byte-identical); a preset that
+	// turns corrupt or unreadable after start fails the affected request with
+	// the store's named error — never a fake success.
+	declaredPresetPath, perr := resolveServePresetPath(*declaredPreset)
 	if perr != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", perr)
 		return 2
@@ -910,6 +925,46 @@ func resolveRunPresetPath(flagValue string) (string, error) {
 	if _, err := store.Load(); err != nil {
 		return "", fmt.Errorf("preset: %w", err)
 	}
+	return store.Path(), nil
+}
+
+// resolveServePresetPath resolves the preset declaration for the serve path
+// with the same precedence and the same startup honesty as the run path —
+// an instanced preset must load (a corrupt, unsupported-version or
+// unreadable preset fails the server start honestly with the store's named
+// error) — but, unlike the run path, it hands the provider the declared
+// location even when no preset is instanced there yet (R4-002/S4): the
+// provider re-reads the declared location at every request boundary, so a
+// preset instanced after serve started takes effect on the next request
+// without a restart — the explicit declaration is never silently inert.
+//
+// This is race-free on the shared provider: the location resolves once at
+// startup and is written into the provider exactly once, before serve.New
+// builds the handler and before any request goroutine exists, and is
+// read-only thereafter — no shared provider field is mutated from a request
+// handler. The per-request reads go through the stateless preset store,
+// whose writes are atomic (temp file + rename), so a reader never observes
+// a half-written preset. The honest states at a request boundary are the
+// store's: absent is ErrNoPreset (no reflection block, prompts
+// byte-identical — never a fabricated default); a corrupt, unsupported,
+// over-cap or unreadable preset fails the affected request with the store's
+// named error — never a fake success.
+func resolveServePresetPath(flagValue string) (string, error) {
+	store := preset.NewStore(preset.ResolvePath(flagValue))
+	exists, err := store.Exists()
+	if err != nil {
+		return "", fmt.Errorf("preset: %w", err)
+	}
+	if exists {
+		// Validate the declared preset at startup, like the run path: an
+		// instanced-but-corrupt preset fails the server start honestly.
+		if _, err := store.Load(); err != nil {
+			return "", fmt.Errorf("preset: %w", err)
+		}
+	}
+	// The declared location rides into the provider even when absent: the
+	// provider re-reads it at every request boundary, so instancing the
+	// preset later takes effect without a restart.
 	return store.Path(), nil
 }
 

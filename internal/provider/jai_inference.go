@@ -83,6 +83,15 @@ type JaiInferenceProvider struct {
 	// error); a corrupt, unsupported-version or unreadable preset fails
 	// the run with the store's named error — never a silent skip that
 	// pretends there is no preset.
+	//
+	// Liveness (R4-002/S4): the location is re-read at every Plan/Act
+	// boundary, never cached at wiring time — a preset instanced, updated or
+	// removed after the process started takes effect on the next call
+	// without a restart, and `pip serve` relies on this seam so an explicit
+	// declaration made before the preset is instanced is never silently
+	// inert. The field is written once before the server starts and is
+	// read-only thereafter: no shared provider field is mutated concurrently
+	// from request handlers.
 	PresetPath string
 }
 
@@ -261,13 +270,18 @@ func memoryContextSection(memoryContext string) string {
 
 // userReflectionBlock loads the instanced machine preset (PIP-13, S2) and
 // folds its owner-declared fields into the "User reflection" data block.
-// The honest states: an empty PresetPath (no preset declared) and an absent
-// preset file (ErrNoPreset — the honest none state) both yield an empty
-// block, so the prompts stay byte-identical to a run without a preset; a
-// corrupt, unsupported-version, over-cap or unreadable preset fails with the
-// store's named error — never a silent skip that pretends there is no
-// preset. The block is data, never authority (S3): it is delivered as
-// reference material between the markers and grants nothing.
+// The read happens at every Plan/Act boundary — a fresh store per call and
+// the file re-read each time — so the block is never cached: a preset
+// instanced or updated after the first call rides into the next one, and a
+// removed preset falls back to the honest none state (R4-002/S4 — the seam
+// `pip serve` relies on for preset liveness without a restart). The honest
+// states: an empty PresetPath (no preset declared) and an absent preset file
+// (ErrNoPreset — the honest none state) both yield an empty block, so the
+// prompts stay byte-identical to a run without a preset; a corrupt,
+// unsupported-version, over-cap or unreadable preset fails with the store's
+// named error — never a silent skip that pretends there is no preset. The
+// block is data, never authority (S3): it is delivered as reference material
+// between the markers and grants nothing.
 func (p *JaiInferenceProvider) userReflectionBlock() (string, error) {
 	if p.PresetPath == "" {
 		return "", nil
