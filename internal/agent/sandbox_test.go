@@ -89,6 +89,20 @@ func markerCmdline(t *testing.T) (string, string) {
 	return "touch " + marker, marker
 }
 
+// resolvedTempDir returns the symlink-resolved real path of dir: the
+// footing the executor lands on for the mount source and the guest cwd
+// mapping (relative/absolute Dir resolution both end on the same real
+// path). macOS temp dirs live under the /var → /private/var symlink, so
+// the resolved path differs from the given one.
+func resolvedTempDir(t *testing.T, dir string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("resolve %q: %v", dir, err)
+	}
+	return resolved
+}
+
 // ---- S2: the opt-out switch — the sandbox is the default ------------------
 
 // TestSandboxExecOptOutSwitch pins the contract (unchanged by the CLI
@@ -426,8 +440,62 @@ func TestSandboxExecutorHonorsDeclaredCwd(t *testing.T) {
 				t.Errorf("output = %q, want %q", out, "hi\n")
 			}
 			args := readCapture(t, capture)
-			want := []string{"exec", "--mount", repo + ":/work:ro", "--", "sh", "-c",
+			want := []string{"exec", "--mount", resolvedTempDir(t, repo) + ":/work:ro", "--", "sh", "-c",
 				"cd '" + tc.guestCwd + "' && " + cmdline}
+			if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+				t.Errorf("argv = %v, want %v", args, want)
+			}
+			for _, a := range args {
+				if a == "--allow" || strings.HasPrefix(a, "--allow=") {
+					t.Errorf("argv carries an egress-policy surface (bypass): %v", args)
+				}
+			}
+			if _, statErr := os.Stat(marker); statErr == nil {
+				t.Error("the command ran through the local shell instead of the sandbox")
+			}
+		})
+	}
+}
+
+// TestSandboxExecutorHonorsRelativeRepoDir pins the relative-repo-root
+// rule (the usual `-repo .` invocation): a relative Dir is resolved to an
+// absolute, symlink-resolved path BEFORE mount/containment — the mount
+// source is absolute and the declared attrs are honored exactly as with an
+// absolute Dir, never the fail-closed ErrMountInvalid of an unresolved
+// relative source.
+func TestSandboxExecutorHonorsRelativeRepoDir(t *testing.T) {
+	repo := t.TempDir()
+	procCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("process cwd: %v", err)
+	}
+	relRepo, err := filepath.Rel(procCwd, repo)
+	if err != nil {
+		t.Fatalf("relative repo path: %v", err)
+	}
+	cases := []struct {
+		name    string
+		dir     string
+		wantSrc string
+	}{
+		{"dot", ".", resolvedTempDir(t, procCwd)},
+		{"relative temp dir", relRepo, resolvedTempDir(t, repo)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmdline, marker := markerCmdline(t)
+			bin, capture := fakeSandboxCLI(t, "success")
+			s := SandboxExecutor{Dir: tc.dir, Client: &sandboxmcp.Client{Bin: bin, Timeout: 15 * time.Second}}
+			out, err := s.Execute(context.Background(), cmdline, DeclaredCommand{Cwd: "."})
+			if err != nil {
+				t.Fatalf("Execute with relative Dir %q: %v", tc.dir, err)
+			}
+			if out != "hi\n" {
+				t.Errorf("output = %q, want %q", out, "hi\n")
+			}
+			args := readCapture(t, capture)
+			want := []string{"exec", "--mount", tc.wantSrc + ":/work:ro", "--", "sh", "-c",
+				"cd '/work' && " + cmdline}
 			if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
 				t.Errorf("argv = %v, want %v", args, want)
 			}
@@ -474,7 +542,7 @@ func TestSandboxExecutorHonorsDeclaredEnv(t *testing.T) {
 				t.Errorf("output = %q, want %q", out, "hi\n")
 			}
 			args := readCapture(t, capture)
-			want := []string{"exec", "--mount", repo + ":/work:ro", "--", "sh", "-c", tc.wrapped}
+			want := []string{"exec", "--mount", resolvedTempDir(t, repo) + ":/work:ro", "--", "sh", "-c", tc.wrapped}
 			if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
 				t.Errorf("argv = %v, want %v", args, want)
 			}

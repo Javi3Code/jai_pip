@@ -154,7 +154,17 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 		} else if !fi.IsDir() {
 			return "", fmt.Errorf("%w: repo root %q is not a directory; the command does not run (fail closed)", ErrSandboxRepoDirMissing, s.Dir)
 		}
-		guestCwd, err := sandboxGuestCwd(s.Dir, attrs.Cwd)
+		// Resolve the repo root to an absolute, symlink-resolved path before
+		// mount/containment: a relative repo path (the usual invocation) is
+		// anchored on the same footing the containment rule resolves on, so
+		// the mount source is absolute and clean and the containment verdict
+		// and the guest cwd mapping all agree on one real path. A root that
+		// cannot be resolved honestly fails closed — never a silent fallback.
+		repoRoot, err := resolveRepoRootForSandbox(s.Dir)
+		if err != nil {
+			return "", err
+		}
+		guestCwd, err := sandboxGuestCwd(repoRoot, attrs.Cwd)
 		if err != nil {
 			return "", err
 		}
@@ -163,7 +173,7 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 			return "", err
 		}
 		command = []string{"sh", "-c", wrapGuestCommand(guestCwd, exports, cmdline)}
-		opts = sandboxmcp.ExecOptions{Mounts: []sandboxmcp.Mount{{Src: s.Dir, Dst: guestRepoMountDst, ReadOnly: true}}}
+		opts = sandboxmcp.ExecOptions{Mounts: []sandboxmcp.Mount{{Src: repoRoot, Dst: guestRepoMountDst, ReadOnly: true}}}
 	}
 	outcome, err := s.Client.ExecWithOptions(ctx, command, timeoutMs, opts)
 	if err != nil {
@@ -270,6 +280,26 @@ func wrapGuestCommand(guestCwd, exports, cmdline string) string {
 	}
 	parts = append(parts, cmdline)
 	return strings.Join(parts, " && ")
+}
+
+// resolveRepoRootForSandbox makes the repo root an absolute, symlink-
+// resolved path on the same footing the cwd containment rule resolves on:
+// a relative root anchors to the process cwd (the same anchor the shell
+// executor's chdir of a relative Dir gets — the exec resolves it against
+// the process cwd), and symlink components resolve so the mount source,
+// the containment verdict, and the guest cwd mapping all agree on one
+// real path. A root that cannot be resolved honestly fails closed with the
+// named error — never a silent fallback.
+func resolveRepoRootForSandbox(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("%w: repo root %q cannot be made absolute (%v); the command does not run (fail closed)", ErrSandboxRepoDirMissing, dir, err)
+	}
+	resolved, ok := resolveExistingPath(abs)
+	if !ok {
+		return "", fmt.Errorf("%w: repo root %q cannot be resolved (dangling symlink); the command does not run (fail closed)", ErrSandboxRepoDirMissing, dir)
+	}
+	return resolved, nil
 }
 
 // sandboxGuestCwd resolves a declared cwd against the repo root exactly
