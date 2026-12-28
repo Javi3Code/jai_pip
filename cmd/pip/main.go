@@ -298,12 +298,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "at runtime). The schema is strict (unknown")
 		fmt.Fprintln(stderr, "fields rejected, string caps, reserved reflection markers, version must be 1); absent never fabricates a")
 		fmt.Fprintln(stderr, "default and corrupt/unsupported/unreadable surface named errors. The preset is")
-		fmt.Fprintln(stderr, "data, never authority — it grants nothing and enables nothing. The run and")
-		fmt.Fprintln(stderr, "serve paths resolve the same declaration (-preset > env PIP_PRESET_FILE > the")
-		fmt.Fprintln(stderr, "default): an instanced preset rides into the prompts as the delimited")
-		fmt.Fprintln(stderr, "reflection data block; no preset instanced keeps the prompts byte-identical;")
-		fmt.Fprintln(stderr, "a corrupt, unsupported or unreadable preset fails the run (or the server")
-		fmt.Fprintln(stderr, "start) honestly with the store's named error — never a silent skip.")
+		fmt.Fprintln(stderr, "data, never authority — it grants nothing and enables nothing. The run,")
+		fmt.Fprintln(stderr, "serve and resume paths resolve the same declaration (-preset > env")
+		fmt.Fprintln(stderr, "PIP_PRESET_FILE > the default): an instanced preset rides into the")
+		fmt.Fprintln(stderr, "prompts of the connectors that consume it — today the jai_inference")
+		fmt.Fprintln(stderr, "provider, the default — as the delimited reflection data block; other")
+		fmt.Fprintln(stderr, "declared connectors stay inert; no preset instanced keeps the prompts")
+		fmt.Fprintln(stderr, "byte-identical; a corrupt, unsupported or unreadable preset fails the")
+		fmt.Fprintln(stderr, "run (or the server start, or the resumed run) honestly with the store's")
+		fmt.Fprintln(stderr, "named error — never a silent skip.")
 		fmt.Fprintln(stderr, "The config subcommand inspects a repo, proposes a jai_faust.yml iteratively")
 		fmt.Fprintln(stderr, "until it validates, and walks the owner through the grant boundary propose-only")
 		fmt.Fprintln(stderr, "(PIP never runs `grant --allow`).")
@@ -542,10 +545,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "The machine-scoped preset resolves by declaration (-preset > env")
 		fmt.Fprintln(stderr, "PIP_PRESET_FILE > the gitignored local default): an instanced preset rides")
-		fmt.Fprintln(stderr, "into every prompt run's prompts as the delimited reflection data block; no")
-		fmt.Fprintln(stderr, "preset instanced keeps the prompts byte-identical; a corrupt, unsupported")
-		fmt.Fprintln(stderr, "or unreadable preset fails the server start honestly (exit 2) — never a")
-		fmt.Fprintln(stderr, "silent skip.")
+		fmt.Fprintln(stderr, "into every prompt run's prompts for the connectors that consume it — today")
+		fmt.Fprintln(stderr, "the jai_inference provider, the default — as the delimited reflection data")
+		fmt.Fprintln(stderr, "block; other declared connectors stay inert; no preset instanced keeps the")
+		fmt.Fprintln(stderr, "prompts byte-identical; a corrupt, unsupported or unreadable preset fails")
+		fmt.Fprintln(stderr, "the server start honestly (exit 2) — never a silent skip.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the server is listening")
@@ -634,7 +638,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 // remaining steps re-run through the faust guard gate: every re-executed
 // command line passes the guard again, no verdict is ever cached or
 // skipped. The repo, prompt and plan come from the record; the wiring
-// (resolver, connector, faust binary) is declared like `pip -prompt`.
+// (resolver, connector, faust binary, preset) is declared like `pip
+// -prompt`.
 //
 // Exit codes:
 //
@@ -644,13 +649,15 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 //	   session already completed (nothing to resume — a named error, never
 //	   a silent success that pretends work was done)
 //	2  loop failure — the resumed run failed (contract resolution, the
-//	   guard gate, a step, or cancellation)
+//	   guard gate, a step, cancellation, or a corrupt/unsupported/
+//	   unreadable declared preset)
 func runResume(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pip resume", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
+	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: pip resume [flags] <session-id>")
 		fmt.Fprintln(stderr, "")
@@ -660,13 +667,23 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "gate — every re-executed command line passes the guard again; no verdict is")
 		fmt.Fprintln(stderr, "ever cached or skipped. Flags precede the session id.")
 		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "The machine-scoped preset resolves exactly as in `pip -prompt` (-preset >")
+		fmt.Fprintln(stderr, "env PIP_PRESET_FILE > the gitignored local default): an instanced preset")
+		fmt.Fprintln(stderr, "rides into the resumed run's prompts for the connectors that consume it —")
+		fmt.Fprintln(stderr, "today the jai_inference provider, the default — as the delimited")
+		fmt.Fprintln(stderr, "reflection data block; other declared connectors stay inert; no preset")
+		fmt.Fprintln(stderr, "instanced keeps the prompts byte-identical; a corrupt, unsupported or")
+		fmt.Fprintln(stderr, "unreadable preset fails the resumed run honestly (exit 2) — never a")
+		fmt.Fprintln(stderr, "silent skip.")
+		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the resumed run completed")
 		fmt.Fprintln(stderr, "  1  usage error, or an honest reference failure: the session state store is")
 		fmt.Fprintln(stderr, "     disabled (PIP_SESSION_DIR unset), the session is unknown, or the session")
 		fmt.Fprintln(stderr, "     already completed (nothing to resume)")
 		fmt.Fprintln(stderr, "  2  loop failure — the resumed run failed (contract resolution, the guard")
-		fmt.Fprintln(stderr, "     gate, a step, or cancellation)")
+		fmt.Fprintln(stderr, "     gate, a step, cancellation, or a corrupt/unsupported/unreadable")
+		fmt.Fprintln(stderr, "     declared preset)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -704,6 +721,20 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	p := resolved.Provider
+
+	// The machine-scoped preset (PIP-13, S2): the same declaration and the
+	// same honesty as `pip -prompt` and `pip serve` — the -preset flag, over
+	// env PIP_PRESET_FILE, over the gitignored local default. No preset
+	// instanced is the empty path (prompts byte-identical); a corrupt,
+	// unsupported or unreadable preset fails the resumed run honestly with
+	// the store's named error — never a silent skip that loses the
+	// delimited reflection block the run and serve paths deliver.
+	declaredPresetPath, perr := resolveRunPresetPath(*declaredPreset)
+	if perr != nil {
+		fmt.Fprintf(stderr, "pip resume: %v\n", perr)
+		return 2
+	}
+	applyRunPreset(p, declaredPresetPath)
 
 	// The trust verification declaration (S4), exactly as in `pip
 	// -prompt`: the resolved trust adapter plus the manifest declared by

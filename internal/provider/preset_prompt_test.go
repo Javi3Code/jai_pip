@@ -292,8 +292,13 @@ func TestCorruptPresetFailsHonestly(t *testing.T) {
 	if _, err := p.Act(t.Context(), "p", "step"); err == nil {
 		t.Fatal("Act with a corrupt preset: expected error, got nil")
 	}
-	// The transport was never invoked: the run failed before the call.
-	if _, err := os.Stat(filepath.Join(dir, "calls.log")); !errors.Is(err, os.ErrNotExist) {
+	// The transport was never invoked: the run failed before the call. The
+	// fake client logs every invocation in $FAKE_OMLX_DIR/calls.log — its
+	// own directory, never the preset file's — so the no-transport boundary
+	// is checked where the transport would actually write (R3-004: the old
+	// assertion checked the preset file's directory, where calls.log can
+	// never exist regardless of whether the transport ran).
+	if _, err := os.Stat(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a corrupt preset still invoked the transport (calls.log present): %v", err)
 	}
 }

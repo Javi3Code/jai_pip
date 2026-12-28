@@ -11,6 +11,7 @@ package main
 // real faust binary, no network, no machine state.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -325,6 +326,159 @@ func TestRunDefaultOffWritesNoSessionState(t *testing.T) {
 	}
 	if strings.Contains(stderr, "session") {
 		t.Errorf("a default-off run announces a session:\n%s", stderr)
+	}
+}
+
+// TestResumePathPresetFlagCorruptIsHonestError pins the resume-path
+// wiring: a corrupt declared preset fails the resumed run honestly with the
+// store's named error (exit 2) — the same semantics as `pip -prompt` and
+// `pip serve` — surfacing before the session reference and before any
+// transport side effect. A resumed run never silently loses the declared
+// preset, and never pretends a corrupt one is absent.
+func TestResumePathPresetFlagCorruptIsHonestError(t *testing.T) {
+	t.Setenv("PIP_PROVIDER", "")
+	t.Setenv("PIP_PRESET_FILE", "")
+	t.Setenv("PATH", t.TempDir()) // hermetic: no omlx-client anywhere
+	t.Setenv("PIP_SESSION_DIR", t.TempDir())
+	path := presetTestPath(t)
+	if err := os.WriteFile(path, []byte(`not json`), 0o644); err != nil {
+		t.Fatalf("write preset: %v", err)
+	}
+	var out, errBuf bytes.Buffer
+	code := run([]string{"resume", "-preset", path, "pip-anything"}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (the corrupt preset surfaces before the session reference and the loop; stderr: %s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "corrupt preset") {
+		t.Errorf("stderr does not surface the named corrupt preset error:\n%s", errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), "unknown session") {
+		t.Errorf("the corrupt preset did not surface before the session reference:\n%s", errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), "omlx-client") {
+		t.Errorf("the corrupt preset did not surface before the transport failure:\n%s", errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on preset failure: %q", out.String())
+	}
+}
+
+// phaseFakeOmlxClientOnPath installs a phase-aware fake omlx-client: a
+// mode file selects the behavior — "fail" (the default) lets the first
+// invocation (the plan) succeed and fails every later one (the act steps),
+// leaving a resumable record; "ok" lets every invocation succeed. Same
+// logging pattern as fakeOmlxClientOnPath (one line per call in calls.log,
+// newlines flattened).
+func phaseFakeOmlxClientOnPath(t *testing.T, chatOut string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("FAKE_OMLX_DIR", dir)
+	script := `#!/bin/sh
+dir="${FAKE_OMLX_DIR:?FAKE_OMLX_DIR not set}"
+printf '%s' "$*" | tr '\n' ' ' >> "$dir/calls.log"
+printf '\n' >> "$dir/calls.log"
+mode=$(cat "$dir/mode" 2>/dev/null || echo fail)
+if [ "$mode" = "ok" ]; then
+	cat "$dir/chat.out"
+	exit 0
+fi
+n=$(cat "$dir/count" 2>/dev/null || echo 0)
+n=$((n+1))
+printf '%s' "$n" > "$dir/count"
+if [ "$n" -eq 1 ]; then
+	cat "$dir/chat.out"
+	exit 0
+fi
+echo "connection refused" >&2
+exit 1
+`
+	bin := filepath.Join(dir, "omlx-client")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake omlx-client: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "chat.out"), []byte(chatOut), 0o644); err != nil {
+		t.Fatalf("write chat.out: %v", err)
+	}
+	// The fake wins over any host omlx-client; the rest of PATH stays
+	// intact (the CLI-level helper pattern, main_test.go).
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestResumePathPresetFlagWiresReflectionIntoResumedPrompts pins the resume
+// wiring end to end through the stub wiring (the provider's Act seam, the
+// same seam the resumed run re-acts through): the resumed run delivers the
+// same delimited reflection data block the run and serve paths deliver —
+// the post-resume transport invocations carry the instanced preset's
+// declared fields between the reserved markers, while the phase-1
+// invocations (no preset declared) carry none. A resumed run never
+// silently loses the reflection block.
+func TestResumePathPresetFlagWiresReflectionIntoResumedPrompts(t *testing.T) {
+	bin := buildPipBinary(t)
+	phaseFakeOmlxClientOnPath(t, `{"model":"fake-model","text":"step one\nstep two","usage":{"completion_tokens":9}}`)
+
+	// The fixture contract is a repo-relative path: resolve it before the
+	// cwd move below keeps the cwd-default preset resolution honest.
+	repo, err := filepath.Abs(fixtureRepo)
+	if err != nil {
+		t.Fatalf("resolve fixture repo: %v", err)
+	}
+	stateDir := t.TempDir()
+	// Keep the cwd-default preset resolution honest: nothing instanced in
+	// the working directory (the default is cwd-relative at runtime).
+	t.Chdir(t.TempDir())
+	presetPath := presetTestPath(t)
+	writeValidPreset(t, presetPath, "Ana")
+
+	// Phase 1: the plan succeeds, the first act step fails (the transport is
+	// down) with no preset declared — a failed, resumable record.
+	exit, stdout, stderr := runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS="},
+		"-prompt", "p", "-repo", repo, "-resolver", "stub")
+	if exit != 2 {
+		t.Fatalf("phase 1 exit code = %d, want 2 (the failing step; stderr: %s)", exit, stderr)
+	}
+	sid := onlySessionID(t, stateDir)
+	rec, err := session.NewStore(stateDir).Load(sid)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if rec.Status != session.StatusFailed || rec.LastCompleted != -1 || len(rec.Plan) != 2 {
+		t.Fatalf("phase 1 record = %+v, want failed/-1/2 plan steps", rec)
+	}
+	phase1Calls, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read phase-1 calls.log: %v", err)
+	}
+	if strings.Contains(string(phase1Calls), "USER_REFLECTION") {
+		t.Errorf("phase 1 (no preset declared) carries a reflection section:\n%s", phase1Calls)
+	}
+	phase1Lines := strings.Count(strings.TrimRight(string(phase1Calls), "\n"), "\n") + 1
+
+	// Phase 2: the transport is up again; resume with the preset declared.
+	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "mode"), []byte("ok"), 0o644); err != nil {
+		t.Fatalf("raise the fake transport: %v", err)
+	}
+	exit, stdout, stderr = runPip(t, bin, []string{"PIP_SESSION_DIR=" + stateDir, "PIP_EVENTS="},
+		"resume", "-resolver", "stub", "-preset", presetPath, sid)
+	if exit != 0 {
+		t.Fatalf("resume exit code = %d, want 0 (stderr: %s)", exit, stderr)
+	}
+	if !strings.Contains(stdout, "resumed: "+sid) {
+		t.Errorf("the resumed report is not marked with the session id:\n%s", stdout)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read calls.log after resume: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) <= phase1Lines {
+		t.Fatalf("the resumed run made no transport invocation (%d lines, want more than %d)", len(lines), phase1Lines)
+	}
+	resumed := strings.Join(lines[phase1Lines:], "\n")
+	if !strings.Contains(resumed, "<<<USER_REFLECTION") || !strings.Contains(resumed, "USER_REFLECTION>>>") {
+		t.Errorf("the resumed run's prompts carry no delimited reflection block:\n%s", resumed)
+	}
+	if !strings.Contains(resumed, "name: Ana") {
+		t.Errorf("the resumed run's reflection block does not carry the instanced field:\n%s", resumed)
 	}
 }
 
