@@ -1,8 +1,8 @@
-PASS build (go build ./...): wall=1.26s loop=1.03s
-PASS lint (go vet ./...): wall=1.07s loop=1.06s
-PASS test (go test ./... -count=1): wall=9.77s loop=9.76s
-PASS x-git-diff (git diff --stat): wall=627ms loop=621ms
-PASS x-git-status (git status --short): wall=668ms loop=662ms
-PASS x-gofmt (gofmt -l .): wall=708ms loop=702ms
+PASS build (go build ./...): wall=16.28s loop=16.18s
+PASS lint (go vet ./...): wall=13.66s loop=13.65s
+PASS test (go test ./... -count=1): wall=23.53s loop=23.53s
+PASS x-git-diff (git diff --stat): wall=14.32s loop=14.32s
+PASS x-git-status (git status --short): wall=11.49s loop=11.48s
+PASS x-gofmt (gofmt -l .): wall=9.98s loop=9.98s
 PASS summary.json: schema pip-e2e/v2-summary
-summary: 7 checks passed (6 task artifacts + 1 summary schema check), 0 failed, total wall=14.10s
+summary: 7 checks passed (6 task artifacts + 1 summary schema check), 0 failed, total wall=89.27s
