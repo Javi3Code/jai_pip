@@ -37,6 +37,11 @@
 # failed build leaves any previous output intact and removes its own staging
 # directory, so no partial output is ever left in place and a following plain
 # (non-force) invocation is not blocked by partial output.
+# Concurrency: the final check+move is serialized by an atomic mkdir lock
+# (web/release/.pip-pet-lock), so two simultaneous non-force invocations cannot
+# both move into place — exactly one creates the output, the other refuses
+# honestly (bounded wait; a stale lock left by a killed run is reported, not
+# hung on forever).
 set -eu
 
 usage() {
@@ -107,13 +112,20 @@ fi
 # --- Assemble into the staging dir; move into place only once all succeeded. -
 stage="web/release/.pip-pet-stage.$$"
 stage_done=0
-cleanup_stage() {
+lock="web/release/.pip-pet-lock"
+lock_held=0
+cleanup_on_exit() {
 	if [ "$stage_done" -ne 1 ] && [ -n "$stage" ] && [ -d "$stage" ]; then
 		rm -rf -- "$stage"
 	fi
+	# Release the finalize lock only when THIS invocation holds it — a waiter
+	# that never acquired it must not remove the holder's lock.
+	if [ "$lock_held" -eq 1 ] && [ -d "$lock" ]; then
+		rmdir -- "$lock" 2>/dev/null || true
+	fi
 	return 0
 }
-trap cleanup_stage EXIT
+trap cleanup_on_exit EXIT
 mkdir -p web/release "$stage/app" "$stage/bin"
 
 # --- Build the web app (tsc --noEmit && vite build -> web/dist). ------------
@@ -195,6 +207,28 @@ esac
 # aborts this run honestly — the staging tree is dropped by the trap and the
 # existing output stays intact. With --force the previous output is removed
 # here, only after staging succeeded; a failed build never reaches this point.
+#
+# The check+move is serialized against concurrent invocations (R1-001/R4-001/
+# R3-001): the existence check alone is a TOCTOU — two non-force runs can both
+# see no output, and the second `mv` would then nest its staged tree INSIDE the
+# output the first run created, exit 0 and report its own staged checksum.
+# mkdir(1) on a sibling lock path is atomic on POSIX filesystems, so exactly
+# one invocation enters the critical section; the others wait (bounded) for the
+# holder to finish and then re-run the same check against the output that now
+# exists — refusing honestly instead of nesting. The lock is released by the
+# exit trap on every path; a holder killed before its trap (kill -9) leaves a
+# stale lock that the bounded wait reports honestly instead of hanging forever.
+lock_wait=0
+while ! mkdir "$lock" 2>/dev/null; do
+	lock_wait=$((lock_wait + 1))
+	if [ "$lock_wait" -ge 60 ]; then
+		echo "package-pet.sh: timed out waiting for the finalize lock: $lock (another run may hold it; a killed run can leave it stale — remove it and retry)" >&2
+		exit 1
+	fi
+	sleep 1
+done
+lock_held=1
+
 if [ -e "$out" ]; then
 	if [ "$force" -ne 1 ]; then
 		echo "package-pet.sh: refusing to overwrite release output created during this build: $out (use --force)" >&2

@@ -6,10 +6,13 @@
 # Static probes — executable bit, POSIX-sh syntax, argument parsing — and the
 # no-sha256-utility probe (stubbed toolchain, restricted PATH) need no
 # toolchain, no Electron distribution and no network, so the suite stays
-# environment-independent. The two gated behavioural probes (overwrite refusal
-# and staged-build atomicity) are gated on the packaging prerequisites (node,
-# npm, go, one sha256 utility, installed Electron distribution) and SKIP —
-# they never fail — when those are absent.
+# environment-independent. The concurrency probe (two simultaneous non-force
+# invocations, pip-preset-followups T3/S3) is hermetic too: it runs the script
+# from a throwaway fake repo with a stubbed node/npm/go/shasum toolchain, so
+# it always runs and never touches the real release output. The two gated
+# behavioural probes (overwrite refusal and staged-build atomicity) are gated
+# on the packaging prerequisites (node, npm, go, one sha256 utility, installed
+# Electron distribution) and SKIP — they never fail — when those are absent.
 #
 # Usage: sh scripts/package-pet_test.sh   (or: scripts/package-pet_test.sh)
 set -eu
@@ -28,12 +31,16 @@ fail() { printf 'FAIL - %s\n' "$1" >&2; failures=$((failures + 1)); }
 # Remove this probe's own scratch directory on any exit path.
 tmpdir=""
 hashdir=""
+concurrency_tmp=""
 cleanup() {
 	if [ -n "$tmpdir" ] && [ -d "$tmpdir" ]; then
 		rm -rf -- "$tmpdir"
 	fi
 	if [ -n "$hashdir" ] && [ -d "$hashdir" ]; then
 		rm -rf -- "$hashdir"
+	fi
+	if [ -n "$concurrency_tmp" ] && [ -d "$concurrency_tmp" ]; then
+		rm -rf -- "$concurrency_tmp"
 	fi
 	return 0
 }
@@ -129,7 +136,10 @@ if [ "$out_before" -eq "$out_after" ]; then
 else
 	fail "no-sha256 failure changed the release output state (before=$out_before after=$out_after)"
 fi
-stale=$(find "$repo_root/web/release" -maxdepth 1 -name '.pip-pet-stage-*' 2>/dev/null || true)
+# The stage name is dot-separated (package-pet.sh: web/release/.pip-pet-stage.$$),
+# so the probe must match '.pip-pet-stage.*' — a hyphen pattern could never
+# match a real leftover and would prove nothing.
+stale=$(find "$repo_root/web/release" -maxdepth 1 -name '.pip-pet-stage.*' 2>/dev/null || true)
 if [ -z "$stale" ]; then
 	ok "no-sha256 failure leaves no staging leftovers"
 else
@@ -212,7 +222,7 @@ EOF
 	fi
 
 	if [ -d "$repo_root/web/release" ]; then
-		stale=$(find "$repo_root/web/release" -maxdepth 1 -name '.pip-pet-stage-*' 2>/dev/null || true)
+		stale=$(find "$repo_root/web/release" -maxdepth 1 -name '.pip-pet-stage.*' 2>/dev/null || true)
 		if [ -z "$stale" ]; then
 			ok "no staging leftovers after the failed build"
 		else
@@ -223,6 +233,165 @@ EOF
 	fi
 else
 	skip "staged-build atomicity probe (packaging prerequisites absent)"
+fi
+
+# --- Concurrency probe: two simultaneous non-force invocations (hermetic). ---
+# R1-001/R4-001/R3-001: the finalize check+move used to be a TOCTOU — two
+# concurrent non-force runs could both pass the existence check before either
+# moved its staged tree; the second `mv` then nested its staging dir inside
+# the output created by the first, exited 0 and reported its own staged
+# checksum. The probe runs the script from a throwaway fake repo (stubbed
+# node/npm/go/shasum toolchain: no real build, no network, no Electron needed)
+# and launches two non-force invocations at the same time. Exactly one may
+# succeed: the winner reports a checksum that matches the created output; the
+# loser refuses with the existing 'refusing to overwrite' message, exits
+# non-zero, drops its own staging dir and leaves no staging/lock leftovers.
+ctmp=$(mktemp -d)
+concurrency_tmp=$ctmp
+mkdir -p "$ctmp/scripts" "$ctmp/stubbin" "$ctmp/cmd/pip" \
+	"$ctmp/web/dist" "$ctmp/web/electron" \
+	"$ctmp/web/node_modules/electron/dist"
+cp "$script" "$ctmp/scripts/package-pet.sh"
+chmod +x "$ctmp/scripts/package-pet.sh"
+
+printf '#!/bin/sh\nexit 0\n' >"$ctmp/stubbin/node"
+printf '#!/bin/sh\nexit 0\n' >"$ctmp/stubbin/npm"
+cat >"$ctmp/stubbin/go" <<'EOF'
+#!/bin/sh
+# Stub `go build -o <out> <pkg>`: create the artifact so the packaging flow
+# hashes a real file. The pid tags the content so the two concurrent
+# invocations stage distinguishable binaries.
+out=""
+prev=""
+for a; do
+	if [ "$prev" = "-o" ]; then
+		out=$a
+	fi
+	prev=$a
+done
+[ -n "$out" ] || exit 1
+printf 'stub-pip-artifact-%s\n' "$$" >"$out"
+EOF
+cat >"$ctmp/stubbin/shasum" <<'EOF'
+#!/bin/sh
+# Stub sha256: deterministic content checksum (POSIX cksum), printed as a
+# single field so the script's `awk '{print $1}'` picks it up. The probe
+# recomputes it against the created output to prove the reported sum belongs
+# to the tree that was actually moved into place.
+file=""
+for a; do
+	file=$a
+done
+if [ -z "$file" ] || [ ! -f "$file" ]; then
+	exit 1
+fi
+sum=$(cksum <"$file") || exit 1
+printf '%s\n' "$sum" | awk '{print $1}'
+EOF
+chmod +x "$ctmp/stubbin/node" "$ctmp/stubbin/npm" "$ctmp/stubbin/go" "$ctmp/stubbin/shasum"
+
+printf '{"name":"pip-web-probe","version":"0.0.0-probe"}\n' >"$ctmp/web/package.json"
+printf '<html><body><script src="/assets/app.js"></script></body></html>\n' >"$ctmp/web/dist/index.html"
+printf 'body { background: url(/img/bg.png); }\n' >"$ctmp/web/dist/app.css"
+printf '// probe main\n' >"$ctmp/web/electron/main.cjs"
+printf '// probe preload\n' >"$ctmp/web/electron/preload.cjs"
+printf 'electron-bin\n' >"$ctmp/web/node_modules/electron/path.txt"
+printf '#!/bin/sh\nexit 0\n' >"$ctmp/web/node_modules/electron/dist/electron-bin"
+chmod +x "$ctmp/web/node_modules/electron/dist/electron-bin"
+
+# Launch both invocations concurrently; each records its exit code in a file
+# so the probe can read the results after both finished.
+launch_invocation() {
+	(
+		rc=0
+		PATH="$ctmp/stubbin:$PATH" "$ctmp/scripts/package-pet.sh" \
+			>"$ctmp/$1.out" 2>"$ctmp/$1.err" || rc=$?
+		printf '%s\n' "$rc" >"$ctmp/$1.rc"
+	) &
+}
+launch_invocation a
+pid_a=$!
+launch_invocation b
+pid_b=$!
+wait "$pid_a"
+wait "$pid_b"
+
+rc_a=1
+rc_b=1
+if [ -f "$ctmp/a.rc" ]; then
+	rc_a=$(cat "$ctmp/a.rc")
+fi
+if [ -f "$ctmp/b.rc" ]; then
+	rc_b=$(cat "$ctmp/b.rc")
+fi
+
+win=""
+los=""
+if [ "$rc_a" -eq 0 ] && [ "$rc_b" -ne 0 ]; then
+	win=a
+	los=b
+	ok "concurrent non-force pair: invocation A created the output (exit 0), B refused (exit $rc_b)"
+elif [ "$rc_b" -eq 0 ] && [ "$rc_a" -ne 0 ]; then
+	win=b
+	los=a
+	ok "concurrent non-force pair: invocation B created the output (exit 0), A refused (exit $rc_a)"
+elif [ "$rc_a" -eq 0 ] && [ "$rc_b" -eq 0 ]; then
+	fail "concurrent non-force pair: BOTH invocations succeeded (rc=0) — finalize is not serialized"
+else
+	fail "concurrent non-force pair: neither invocation succeeded (rc_a=$rc_a rc_b=$rc_b)"
+fi
+
+if [ -n "$win" ]; then
+	if grep -q "packaged desktop-pet artifact" "$ctmp/$win.out"; then
+		ok "winner reports the packaged artifact"
+	else
+		fail "winner stdout lacks 'packaged desktop-pet artifact': $(cat "$ctmp/$win.out")"
+	fi
+	reported=$(awk '/pip artifact sha256/ {print $(NF - 1)}' "$ctmp/$win.out")
+	actual=""
+	if [ -f "$ctmp/web/release/pip-pet/bin/pip" ]; then
+		actual=$(cksum <"$ctmp/web/release/pip-pet/bin/pip" | awk '{print $1}')
+	fi
+	if [ -n "$reported" ] && [ "$reported" = "$actual" ]; then
+		ok "winner's reported checksum matches the created output ($reported)"
+	else
+		fail "winner's reported checksum does not match the created output (reported='$reported' actual='$actual')"
+	fi
+	if grep -q "refusing to overwrite" "$ctmp/$los.err"; then
+		ok "loser refuses with the existing 'refusing to overwrite' message"
+	else
+		fail "loser stderr lacks 'refusing to overwrite': $(cat "$ctmp/$los.err")"
+	fi
+fi
+
+out_dir="$ctmp/web/release/pip-pet"
+if [ -d "$out_dir" ]; then
+	nested=$(find "$out_dir" -name '.pip-pet-stage.*' 2>/dev/null || true)
+	if [ -z "$nested" ]; then
+		ok "no nested staging tree inside the created output"
+	else
+		fail "a staged tree was nested inside the created output: $nested"
+	fi
+	entries=$(cd "$out_dir" && find . -mindepth 1 -maxdepth 1 | LC_ALL=C sort)
+	expected=$(printf '%s\n' ./app ./bin ./dist ./electron ./pip-pet | LC_ALL=C sort)
+	if [ "$entries" = "$expected" ]; then
+		ok "output holds exactly one packaged tree (app/ bin/ dist/ electron/ pip-pet)"
+	else
+		fail "output top-level entries unexpected (nesting or leftovers): $entries"
+	fi
+else
+	fail "no output directory at $out_dir"
+fi
+
+if [ -d "$ctmp/web/release" ]; then
+	release_entries=$(cd "$ctmp/web/release" && find . -mindepth 1 -maxdepth 1 | LC_ALL=C sort)
+	if [ "$release_entries" = "./pip-pet" ]; then
+		ok "no staging or lock leftovers in the release dir after the race"
+	else
+		fail "release dir holds leftovers after the race: $release_entries"
+	fi
+else
+	fail "release dir missing after the race"
 fi
 
 if [ "$failures" -ne 0 ]; then
