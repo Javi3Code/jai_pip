@@ -54,6 +54,25 @@ recorded git outputs are replaced.
 across all tasks. `validation.txt` is the validator verdict over the
 committed artifacts (see below).
 
+## Voice live artifact
+
+`voice-live.json` (schema `pip-voice-live/v1`) is a separate record, not a
+harness run artifact: it records the real local-model voice round-trip
+verification observed on 2026-12-28 against the local omlx server
+(http://127.0.0.1:8082) — the serve bridge's frozen STT/TTS models
+(`parakeet-tdt-0.6b-v3` / `Qwen3-TTS-12Hz-0.6B-Base-8bit`), the opt-in live
+test `TestLiveAudioRoundTrip` (`internal/serve/audio_live_test.go`,
+`PIP_AUDIO_LIVE=1`), the cold/warm observed durations and wav byte counts,
+and the two observed transcripts verbatim (real-model transcription varies
+across runs and versions, so the test asserts shape, not exact text). No
+audio bytes are tracked — only durations, sizes and text. Regenerate by
+running the live test against a reachable omlx server and recording the
+observed numbers honestly:
+`PIP_AUDIO_LIVE=1 go test -count=1 -run TestLiveAudioRoundTrip ./internal/serve/`.
+The validator below checks `run-*.json` and `summary.json` only (other files
+are skipped), so `voice-live.json` is never part of its tally — it stands as
+its own record of this one verification.
+
 ## The validator
 
 `e2e/cmd/pip-e2e-validate` (gitignored harness) reads each artifact and

@@ -1,0 +1,64 @@
+{
+  "schema": "pip-voice-live/v1",
+  "timestamp_utc": "2026-12-28",
+  "timestamp_note": "Record date only (UTC); the exact run times were not recorded, only the observed durations below.",
+  "upstream": {
+    "provider": "omlx",
+    "server": "omlx-client serve",
+    "base_url": "http://127.0.0.1:8082",
+    "transport": "loopback HTTP"
+  },
+  "models": {
+    "stt": "parakeet-tdt-0.6b-v3",
+    "tts": "Qwen3-TTS-12Hz-0.6B-Base-8bit",
+    "source": "frozen model constants of the serve bridge (internal/serve); the models are fixed by the bridge, not selected per run"
+  },
+  "test": {
+    "name": "TestLiveAudioRoundTrip",
+    "file": "internal/serve/audio_live_test.go",
+    "opt_in_env": "PIP_AUDIO_LIVE=1",
+    "command": "PIP_AUDIO_LIVE=1 go test -count=1 -run TestLiveAudioRoundTrip ./internal/serve/"
+  },
+  "round_trip_contract": {
+    "tts": "POST /api/tts {\"text\": ...} -> HTTP 200, Content-Type audio/wav, body starts with RIFF/WAVE magic bytes, non-empty",
+    "stt": "the exact wav bytes from the TTS step are POSTed as the multipart \"file\" field of /api/stt -> HTTP 200 with {\"ok\": true, \"text\": ..., \"exitCode\": 0}",
+    "transcript_assertion": "the transcript is asserted by honest shape (non-empty text, ok:true, exitCode 0), never by an exact string: real-model transcription varies across runs and model versions"
+  },
+  "observations": [
+    {
+      "label": "cold",
+      "description": "first run after idle (models not warm)",
+      "result": "pass",
+      "duration_seconds": 82.45,
+      "tts": {
+        "duration_seconds": 52.1,
+        "wav_bytes": 65324
+      },
+      "stt": {
+        "duration_seconds": 30.3,
+        "transcript": "Hola, soy Pipe."
+      }
+    },
+    {
+      "label": "warm",
+      "description": "rerun immediately after the cold run (models warm)",
+      "result": "pass",
+      "duration_seconds": 1.1,
+      "tts": {
+        "duration_seconds": 0.798,
+        "wav_bytes": 96044
+      },
+      "stt": {
+        "duration_seconds": 0.301,
+        "transcript": "Hola. soy Peipe."
+      }
+    }
+  ],
+  "notes": [
+    "Both observations passed the full round-trip contract; the durations are the values observed in this session's verified runs, not averages.",
+    "Cold vs warm: the cold run pays the local-model load/warm cost (~82.45s total); the warm rerun completes in ~1.10s.",
+    "The two transcripts differ (\"Hola, soy Pipe.\" vs \"Hola. soy Peipe.\") — real-model STT is non-deterministic across runs and model versions; both observed strings are recorded verbatim and the test asserts shape, not exact text.",
+    "No audio bytes are tracked in this artifact: only durations, wav byte counts and transcripts are recorded.",
+    "This file is a separate record from the e2e harness run-*.json/summary.json family: the validator (e2e/cmd/pip-e2e-validate) checks run-*.json and summary.json only and skips other files, so voice-live.json is never part of that tally."
+  ]
+}

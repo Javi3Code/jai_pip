@@ -14,7 +14,7 @@ pinned by `internal/version/version_test.go`.
 | jai_faust | `v2.1.5` | separate binary; PIP reads the contract only through its public interfaces (`faust/v1` envelopes for `show`/`session`/`plan`/`validate`/`grant --propose`, exit codes 0-5, `guard --stage pre-tool --json` verdicts) |
 | Rhizoma (jai_rizhoma) | `v2.5.0` | the memory adapter (`internal/memory`) consumes it through the public `rhiz` CLI (`rhiz search --query`, `rhiz context --query --max-tokens`), never its internal modules; Rhizoma is a Rust workspace (`rhizoma-cli` builds the `rhiz` binary) |
 | jai_istari | `v1.4.0` | the trust adapter (`internal/trust`) consumes it through the public CLI (`python3 -m istari.saruman sbom` / `verify`), never its Python modules |
-| jai_sandbox | commit `a723904` (pre-tag, no remote) | the isolated-exec consumption seam: at this commit jai_sandbox retired its MCP stdio surface (`cmd/jai-sandbox-mcp` deleted by user decision; only the `cmd/jai-sandbox` CLI remains); the adapter seam is being adapted to the CLI surface as a separate follow-up work unit — until it lands, the current `internal/sandboxmcp` MCP path cannot resolve its server binary at this commit and fails honestly with a named error |
+| jai_sandbox | commit `a723904` (pre-tag, no remote) | the isolated-exec consumption seam: at this commit jai_sandbox retired its MCP stdio surface (`cmd/jai-sandbox-mcp` deleted by user decision; only the `cmd/jai-sandbox` CLI remains); the adapter (`internal/sandboxmcp`) consumes the current CLI — one spawn per exec, `jai-sandbox exec [--timeout-ms N] -- <argv...>`, one JSON document on stdout, fail-closed exit mapping (exit 0 = success document `{exitCode,signal,stdout,stderr}`, a non-zero guest exit is data; exit 1 = denied verdict `{"isError":true,"denied"}`; exit 2 = usage error; everything else a named error, never a success); it never passes `--allow` or any egress policy (deny-by-default); binary resolution is Bin > `PIP_SANDBOX_BIN` > PATH `jai-sandbox`, the retired MCP names (`JAI_SANDBOX_MCP_BIN`/`jai_sandbox_mcp_server`/`jai-sandbox-mcp`) are deliberately not resolved, and an absent binary is a named `BinaryError` stating the retired seam and the owner action; the `PIP_EXEC_SANDBOX=0/off` opt-out and the guard-verdict-precedes-execution discipline are unchanged (the CLI seam landed in PIP commit `8156374`) |
 | jai-inference (`omlx-client`) | `v0.4.0` | the provider adapter (`internal/provider`) consumes its public `omlx-client` CLI (`chat --envelope`); the STT/TTS/chat loopback forwarder default `127.0.0.1:8082` is `omlx-client serve`'s default port; `v0.4.0` is the latest release tag |
 
 Verified (2026-12-23): jai_faust tag
@@ -384,16 +384,22 @@ after the bump:
   upstreams in `internal/serve`). Any change to the flag set, the envelope
   shape or the default port is readapted in the adapter, never leaked into
   the loop.
-- **jai_sandbox MCP surface** — the sandbox adapter
-  (`internal/sandboxmcp`) consumes the MCP server jai_sandbox builds
-  (`cmd/jai-sandbox-mcp`) over newline-delimited JSON-RPC 2.0 on stdio:
-  the `initialize` handshake negotiating protocol `2025-06-18`, the
-  `sandbox_exec` argument shape (`command` required, `allow`, optional
-  `timeoutMs`) and the fail-closed result mapping (success
-  `{exitCode, signal, stdout, stderr}`; deny `{isError: true, denied}`;
-  everything else an error, never a success). Any change to the protocol
-  version, the argument shape or the result mapping is readapted in the
-  adapter, never leaked into the loop. jai_sandbox is pre-tag (no tags,
+- **jai_sandbox CLI surface** — the sandbox adapter
+  (`internal/sandboxmcp`) consumes the `jai-sandbox` CLI jai_sandbox builds
+  (`cmd/jai-sandbox`): one spawn per exec,
+  `jai-sandbox exec [--timeout-ms N] -- <argv...>`, one JSON document on
+  stdout, and the fail-closed exit mapping (exit 0 = success document
+  `{exitCode, signal, stdout, stderr}` — a non-zero guest exit is data;
+  exit 1 = denied verdict `{"isError": true, "denied"}`; exit 2 = usage
+  error; everything else an error, never a success). The client never
+  passes `--allow` or any egress policy: the egress policy is derived
+  server-side and an empty allow list means no egress at all
+  (deny-by-default). Binary resolution is Bin > `PIP_SANDBOX_BIN` > PATH
+  `jai-sandbox`; the retired MCP resolution surfaces (`JAI_SANDBOX_MCP_BIN`,
+  `jai_sandbox_mcp_server`, `jai-sandbox-mcp`) are deliberately not
+  consulted, and an absent binary is a named `*BinaryError`. Any change to
+  the CLI contract, the exit mapping or the result shape is readapted in
+  the adapter, never leaked into the loop. jai_sandbox is pre-tag (no tags,
   no remote): its pin is a commit sha, and the re-check is against that
   commit's tree.
 
