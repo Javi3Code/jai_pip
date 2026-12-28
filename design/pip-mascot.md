@@ -199,9 +199,9 @@ residues/data).
 | `idle` | At rest, nothing pending | Visor dark with cyan rim; two cyan pill eyes open, blinking and drifting with the pointer; small pink smile | Ticks float upper-left; STT pill idle (dot steady) | `focused` (task activity), `prompt-open` (visor press) |
 | `focused` | The agent is working on a task | Eyes steady and bright, posture leans slightly toward the work; breathing reduced | Ticks hidden; STT pill idle | `idle` (done), `prompt-open` (visor press), `error` |
 | `prompt-open` | Prompt panel open beside the ball | Mouth wide open as the prompt-open reaction: dark cavity, cyan rim, soft blue glow inside its bottom; eyes widened with excited anticipation (about 1.22×) | Prompt panel open beside the ball, focused, taking typed/STT text; ticks visible | `listening` (STT pressed), `idle` (panel closed), `speaking` (TTS on, response spoken) |
-| `listening` | STT gadget capturing speech | Eyes alert; mouth open as in `prompt-open` | STT pill active: waveform bars animate, status dot pulses; mic capsule bar brightens; capture lands in the prompt panel | `prompt-open` (text captured), `error` (capture failed) |
+| `listening` | STT gadget capturing speech | Eyes alert; mouth open as in `prompt-open`; mouth/eyes/mic react to the capture level | STT pill active: waveform bars animate, status dot pulses; mic capsule bar brightens; capture lands in the prompt panel | `prompt-open` (text captured), `error` (capture failed) |
 | `speaking` | TTS mode speaking a response | Mouth animates open/closed with speech rhythm; eyes relaxed | TTS gadget active indicator lit; prompt panel shows the spoken text | `idle`, `focused`, `prompt-open` |
-| `error` | Something failed (capture, provider, guard) | Cyan accents shift to a warning amber/red; a warning glyph appears in the visor | Whatever failed stays marked; the recovery path stays available | `idle` (acknowledged / recovered) |
+| `error` | Something failed (capture, provider, guard) | Cyan accents shift to a warning amber/red; a warning glyph appears in the visor; the mouth is tinted warning amber | Whatever failed stays marked; the recovery path stays available | `idle` (acknowledged / recovered) |
 
 The ball never sits in `error` without a path back to `idle`: pressing the
 visor returns it to `idle`. The `error` state has no visible control of its own
@@ -225,13 +225,101 @@ to the scene through its pose table (`MASCOT_POSES`):
 | `idle` | Rest face, ticks floating upper-left, full breath, gaze drift + pointer attention |
 | `focused` | Ticks hidden, reduced breathing, slight forward lean, steady bright eyes |
 | `prompt-open` | Wide-open dark mouth cavity (cyan rim, blue inner glow), eyes widened 1.22× and held in place, ticks visible, prompt panel open |
-| `listening` | Alert eyes (1.16×), wide mouth cavity, mic capsule bar brightened, STT pill waveform/dot active |
-| `speaking` | Relaxed eyes (0.62× vertical), mouth driven by the speech rhythm, TTS indicator lit |
-| `error` | Cyan accents shifted to warning amber (eyes, visor rim, mic bar, halo, eat orb), warning glyph in the visor, and the mouth reads concerned (the smile arc flattens/frowns); recovery by pressing the visor or the STT pill |
+| `listening` | Alert eyes (1.16×), wide mouth cavity, mic capsule bar brightened, STT pill waveform/dot active; the pose follows the real capture level (mic glow, accent glow, eye widen, mouth openness — `web/src/mascot/listen.ts`) when the mic adapter reports it |
+| `speaking` | Relaxed eyes (0.62× vertical), mouth driven by the speech articulation envelope (`web/src/mascot/speak.ts`: syllable openness synced to the real audio window, eased every frame at 28/s), TTS indicator lit |
+| `error` | Cyan accents shifted to warning amber (eyes, visor rim, mic bar, halo, eat orb, juice ring, sparks), warning glyph in the visor, and the mouth tinted warning amber too (`mouthColorFor` in `web/src/mascot/expression.ts`) so the whole pose reads coherent; idle/focused/speaking smiles keep pink/skin mouth; recovery by pressing the visor or the STT pill |
 
 The warning amber is a palette entry (`PALETTE.warningAmber` in
 `web/src/mascot/contract.ts`), the single source for the error accent — the
-scene materials, the visor glyph and the eat orb all read it.
+scene materials, the mouth, the juice ring, the particles, the visor glyph
+and the eat orb all read it.
+
+### Speech articulation (speaking mouth)
+
+While TTS is really speaking, the `speech` drive (`startedAtMs`, `durationMs`)
+drives the mouth through the pure module `web/src/mascot/speak.ts`
+(`speakAt`): syllable openness from `../tts/rhythm.ts`, tied to the audio
+window (closed at the start and end, zero without a valid duration) and eased
+every frame. Under `prefers-reduced-motion` the mouth holds a steady speaking
+openness (`SPEECH.reducedOpen`) — it still reads speaking, the oscillation
+stops. The window edges are checked before the reduced-motion branch: before
+`startedAtMs` or at/after the end the mouth is closed (0) even under reduced
+motion, and the preview rest gap is closed while the synthetic utterance
+interior holds steady, so reduced motion never claims speech outside the
+window.
+
+For deterministic visual validation, `?pip-state=speaking` passes a drive
+marked `preview: true` (`speakAt` returns `preview: true`): the documented
+preview-only simulation is a deterministic cyclic talk/rest envelope
+(`previewSpeechOpen`) so captures across frames show the talking mouth. It
+is never a claim of real audio, and the stage root still carries
+`data-pip-preview="1"`. Reduced motion holds the steady pose inside the
+preview utterance and closes the rest gap too. Mid-articulation frames hide the smile arc (mouth layer coherence
+below), so no pink band sits under the open cavity.
+
+### Listening level reaction
+
+The mic adapter (`web/src/stt/mic.ts`) derives a REAL input level from the
+captured buffer: RMS (`bufferRms`), normalized (`normalizeLevel`) and
+attack/release smoothed (`stepLevel`) by the pure module
+`web/src/mascot/listen.ts`; the session exposes `level()` and the scene
+samples it through the `listenLevel` getter every frame. The listening pose
+reacts subtly — additive mic-bar glow, accent glow, eye widen and mouth
+openness (`listeningReaction`) — all clamped and bounded.
+
+When no capture runs, `?pip-state=listening` presents a deterministic marked
+level pulse (`previewListeningLevel`, cyclic raised cosine) so the state
+reads alive in captures; it is preview-only (`data-pip-preview="1"`) and
+never fakes real capture. Under `prefers-reduced-motion` the level reaction
+is skipped and the listening base pose holds steady.
+
+### Responsive framing and evolution layout
+
+The app camera aims at the world origin from `(0, CAMERA.height, distance)`
+(R3F's default `lookAt(0,0,0)`), so the projection depends on the camera
+distance and the viewport aspect. Accessory sizes and positions live in
+`EVOLUTION_LAYOUT` (`web/src/mascot/contract.ts`); the pure module
+`web/src/mascot/layout.ts` owns the camera constants, the projection, and
+`cameraDistanceFor(viewport)`: a deterministic binary solve for the smallest
+camera distance that keeps the whole resting form inside the safe frame
+inset (`FRAME_SAFE_NDC = 0.9`). `framingSamplePoints` covers the grown body
+sphere, the halo ring, the crown band/points, the orbiting sparks (particles),
+the idle energy ticks, the headband/ear housing, the mouth-cavity extents and
+the feet — transformed with the largest evolution scale plus the breathing
+margin (`PHYSICS.breathAmplitude` / `breathLiftAmplitude`), so breathing cannot
+push a sampled extreme out of frame. `App.tsx` tracks `window.innerWidth/Height`
+and `<ResponsiveCamera>` applies the solved distance and `lookAt(0,0,0)` on
+every viewport change; the same solve covers desktop-pet transparent mode
+(same canvas).
+
+Measured solve: `distance 5.869` at 1280×800, 1024×768 and the 520×480 pet
+window (worst |NDC| 0.900 vertical, 0.552 / 0.662 / 0.815 horizontal; body
+presence 0.585 of the viewport height). The old fixed distance 4.6 projected
+the form to |NDC| y 1.181 — clipped; the tests pin that regression. Narrower
+aspects lengthen the camera (400×800, aspect 0.5 → 11.3) and the aspect sweep
+0.5–2.5 keeps the fit with a body-presence floor of 0.28 (lowest observed
+0.304 at aspect 0.5); required viewports keep presence above 0.5. The durable
+probe `web/src/mascot/framing.probe.test.ts` pins the projection against an
+independent view-matrix derivation, the solved distances/NDC numbers and
+minimality, the envelope coverage with the breathing margin, and the
+speech/listening/mouth boundary edges. Transient juice bursts (ring/particles) are cosmetic
+feedback that expands past the resting form and fades; they are not part of
+the resting frame envelope. The stage scales were restrained to
+`[1, 1.04, 1.08, 1.12, 1.16]`; the root lift per scale unit (`liftPerScale`)
+keeps the feet on the floor. The skin accent tints every accent surface
+coherently (eyes, rim, mic bar, halo, crown, orbiters, juice ring, sparks),
+warning amber in `error`. Under `prefers-reduced-motion` the orbiting sparks
+hold fixed positions (no orbit or bob).
+
+### Mouth layer coherence
+
+The wide-open dark cavity and the pink smile arc are mutually exclusive
+(`mouthLayers` / `MOUTH_CAVITY_SCALE = 1.4` in
+`web/src/mascot/expression.ts`): when the mouth scale passes the cavity
+threshold the cavity is revealed and the smile arc is hidden, for
+prompt-open, listening and speech articulation alike; when the mouth is
+closed/small the smile stays. No pink band shows under an open mouth; the
+smile arc never renders together with the cavity.
 
 Accessible state announcement: the app carries a visually hidden live region
 (`role="status"`, `aria-live="polite"`, class `sr-only`) whose text is
@@ -240,10 +328,23 @@ per named state, so it changes only on a state transition and never spams on
 a glance or physics tick. It is the accessible twin of the
 `data-mascot-state` attribute.
 
+Keyboard access and interaction: the visor press has a focusable affordance
+(a transparent button over the visor area, `.visor-control` in
+`web/src/index.css`; pointer events pass through to the canvas so pointer
+press/drag/pet stay untouched). Enter/Space opens or closes the prompt panel;
+its `aria-label` tracks the action (`Open prompt panel` / `Close prompt
+panel`), with `aria-expanded` and `aria-controls="prompt-panel"`. When the
+panel opens the prompt textarea receives focus; Escape closes the panel from
+anywhere and restores focus to the visor control (the session selector's own
+Escape stops propagation and closes only itself). Gadget buttons keep their
+coherent `aria-pressed` / `aria-expanded` / `aria-label`; the state live
+region is one sentence per state, never per tick.
+
 Reduced motion (`prefers-reduced-motion: reduce`): eyes hold at rest, the
-eat chomp and juice motion are dropped, and the animated CSS affordances
-(STT waveform bars + dot, TTS speaking dot, session-running dot, generic
-active dot) hold steady.
+eat chomp and juice motion are dropped, the speaking mouth holds a steady
+openness, the listening level reaction is skipped, the orbiting sparks hold
+fixed positions, and the animated CSS affordances (STT waveform bars + dot,
+TTS speaking pulse, session-running dot, generic active dot) hold steady.
 
 ### Visual validation overrides (off by default)
 
@@ -255,10 +356,13 @@ ignored (never guessed):
 - `?pip-state=<idle|focused|prompt-open|listening|speaking|error>` — forces
 the named mascot state. With `prompt-open` the prompt panel is also opened
 so the real panel appears beside the ball; with `speaking` the TTS gadget
-also presents the lit speaking affordance (dot on, pulse) and with
+also presents the lit speaking affordance (dot on, pulse) and the mascot
+runs the preview speech envelope (`speech.preview = true`, deterministic
+cyclic talk/rest) so captures across frames show the talking mouth; with
 `listening` the STT pill presents the listening affordance (waveform/dot
-active, `aria-pressed` true), so the capture shows the complete state. Those
-gadget presentations are preview-only.
+active, `aria-pressed` true) and the mascot runs the preview listening level
+pulse (`listenPreview`). Those gadget presentations and level/speech
+envelopes are preview-only, never a claim of real audio or capture.
 - `?pip-reduced-motion=1|true|0|false` — forces the reduced-motion pose on or
 off independent of the OS media query and sets
 `data-pip-reduced-motion="1"` on `<html>` so the CSS affordances hold steady
@@ -298,11 +402,15 @@ active-sessions icon with its simplified selector, and continue/discard for
 completed sessions). The 3D scene, physics, gadgets and state machine of this
 contract exist in `web/`, including the six named states driving distinct
 poses through the pure state table (`web/src/mascot/state.ts`), the
-prompt-open/listening wide mouth cavity, the listening mic-bar boost, the
-focused lean/reduced breath/steady eyes, the error concerned-mouth pose,
-`PALETTE.warningAmber` as the single error accent (skin-tinted eat orb
-included), the sr-only live state announcement and the URL visual-validation
-overrides for state, reduced motion, skin and evolution
+prompt-open/listening wide mouth cavity, the listening mic-bar boost plus the
+real-capture level reaction (`web/src/mascot/listen.ts`), the focused
+lean/reduced breath/steady eyes, the speaking mouth driven by the pure
+articulation envelope (`web/src/mascot/speak.ts`), the error pose with the
+shared warning amber tint (accents and mouth) and its concerned frown, the
+restrained evolution accessory layout with a proven frame fit
+(`web/src/mascot/layout.ts`), the keyboard-accessible visor control with
+Escape focus restore, the sr-only live state announcement and the URL
+visual-validation overrides for state, reduced motion, skin and evolution
 (`web/src/mascot/preview.ts`, off by default).
 
 Still specified, not built: the progression layer (XP/levels, mood/emotional
