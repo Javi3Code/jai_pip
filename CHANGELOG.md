@@ -430,6 +430,21 @@ is proven by the live bridge round-trip. The local installation preset was
 instanced at the gitignored `tmp/pip-preset.json` with local model notes —
 never committed.
 
+### Added — refreshed Qwen 4 e2e audit artifacts (2026-12-28) — `542184c`
+
+The committed e2e run was refreshed against the live local omlx Qwen 4 with
+the pinned jai_faust v2.1.5 (stamp `20261228T155449Z`): 6 tasks all ok,
+89.27s total wall (build 16.28s, lint 13.66s, test 23.53s, x-git-diff
+14.32s, x-git-status 11.49s, x-gofmt 9.98s), validate 7 passed 0 failed,
+`wiring.model=qwen4` recorded on every artifact, post-run git snapshots.
+Verification on the same pass, honestly framed: the full suites are green
+(root gofmt 0 files, `go vet ./...` OK, `go test -count=1 ./...` all
+packages ok; web npm test 441/441 + typecheck + build, the pre-existing
+chunk warning; e2e module `go test ./...` ok) and the warm live-audio
+rerun (`PIP_AUDIO_LIVE=1`) PASSed in 1.10s (TTS 798ms, 96044 wav bytes,
+STT 301ms, transcript «Hola. soy Peipe.») alongside the earlier cold-ish
+82.45s record — the two runs bracket the cache/model-warmth range.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the

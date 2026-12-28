@@ -118,10 +118,12 @@ regeneration replaces them (this README is left untouched). Latency
 numbers depend on cache warmth: a cold run (first `go build`/`go test`
 of the session, cold omlx model) takes tens of seconds per task — keep
 that in mind when comparing runs. The committed run (stamp
-20261228T092501Z) ran warm: 14.10s total across 6 tasks (build 1.26s,
-lint 1.07s, test 9.77s, x-git-diff 627ms, x-git-status 668ms,
-x-gofmt 708ms), every task ok, with the model qwen4 recorded on every
-artifact and the post-run git snapshot on the two git tasks.
+20261228T155449Z) ran against the live local omlx Qwen 4 with the pinned
+jai_faust v2.1.5: 89.27s total across 6 tasks (build 16.28s,
+lint 13.66s, test 23.53s, x-git-diff 14.32s, x-git-status 11.49s,
+x-gofmt 9.98s), every task ok, validate 7 passed 0 failed, with the model
+qwen4 recorded on every artifact and the post-run git snapshot on the two
+git tasks.
 
 ## Task set
 
