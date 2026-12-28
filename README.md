@@ -65,6 +65,22 @@ strictly its own:
   enforces the decision; it never substitutes for the guard and never
   bypasses the sandbox.
 
+Declared attributes are honored across the boundary (commits `63f8704`,
+`dc7d8f0`): a declared cwd is resolved inside the repo root with the same
+containment as the shell executor (`ErrCwdEscapesRepo` before any spawn,
+symlink parity) and mapped into the guest under `/work`, and declared env
+vars are exported inside the guest shell with POSIX single-quote escaping
+and validated keys. The repo root is mounted read-only via
+`--mount <repo>:/work:ro`, which requires the owner's `JAI_SANDBOX_MOUNT_ROOTS`
+allowlist — an unset or denied mount surfaces the CLI denial naming that
+variable; `--env` and `--workdir` cannot combine with the mount. Commands
+without attributes keep the previous argv byte-identically, and a relative
+repo path (`pip -repo .`) is resolved to its absolute real path before the
+mount. The guest is alpine and carries no Go/Git toolchain, so toolchain
+commands fail honestly with exit 127 and guest stderr (e.g.
+`sh: gofmt: not found`) until the sandbox image provides them — that gap is
+a jai_sandbox domain item, never faked.
+
 The owner opts out of the default sandbox **explicitly**: `PIP_EXEC_SANDBOX=0`
 (or `off`) runs the guarded command through the local shell after the guard;
 unset or `1` keeps the sandbox on. Any other value is a named configuration
@@ -548,8 +564,10 @@ commands](#trust-commands)), and the isolated-execution
 switch `PIP_EXEC_SANDBOX` (unset or `1`: the jai_sandbox CLI boundary —
 the `jai-sandbox exec` seam, the default; `0` or `off`: explicit opt-out to
 the local shell; any other value: the named configuration error) with the
-sandbox binary resolution env var `PIP_SANDBOX_BIN` (see [Trust
-boundary](#trust-boundary)). Exit codes: `0` ok, `1` usage error (including
+sandbox binary resolution env var `PIP_SANDBOX_BIN` and the sandbox mount
+allowlist `JAI_SANDBOX_MOUNT_ROOTS` (the owner's root allowlist for the
+read-only repo mount; a denied or unset mount names the variable; see
+[Trust boundary](#trust-boundary)). Exit codes: `0` ok, `1` usage error (including
 an invalid `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard
 deny, an unavailable transport, a trust verification failure, or an
 unresolvable jai-sandbox CLI binary with the sandbox on).
@@ -563,7 +581,8 @@ role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, the trust
 manifest declaration `PIP_TRUST_MANIFEST` and the trust transport's istari
 repo root `PIP_ISTARI_ROOT`, the
 isolated-execution switch `PIP_EXEC_SANDBOX` and the sandbox binary
-resolution env var `PIP_SANDBOX_BIN`, and
+resolution env var `PIP_SANDBOX_BIN` plus the sandbox mount allowlist
+`JAI_SANDBOX_MOUNT_ROOTS`, and
 jai_faust's own `FAUST_STATE_DIR` (consumed by jai_faust itself, never by
 PIP). The only
 writes are the proposed `jai_faust.yml` manifest in the target repo (the

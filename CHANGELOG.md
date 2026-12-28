@@ -502,6 +502,49 @@ above is observed, not simulated. Pending by design: the local preset owner
 fields (name/address/reply_language) remain unset (PIP never guesses owner
 data), and PIP-14 is blocked (no `research/` corpus).
 
+### Fixed — sandbox boundary honors declared cwd and env (2026-12-28) — `63f8704`, `dc7d8f0`
+
+- **Declared cwd/env honored across the jai-sandbox boundary**
+  (`63f8704`): the executor no longer blanket-rejects declared attrs — the
+  cwd is resolved inside the repo root with the same containment as the
+  shell executor (`ErrCwdEscapesRepo` before any spawn, symlink parity) and
+  mapped into the guest under `/work`; the repo root is mounted read-only via
+  `--mount <repo>:/work:ro` (requires the owner's `JAI_SANDBOX_MOUNT_ROOTS`
+  allowlist; denied mounts surface the CLI denial naming the variable);
+  declared env vars are exported inside the guest shell with POSIX
+  single-quote escaping and validated keys (`^[A-Za-z_][A-Za-z0-9_]*$`);
+  commands without attributes keep the previous argv byte-identically; never
+  `--allow` (deny-by-default egress), the guard verdict still precedes
+  execution, the `PIP_EXEC_SANDBOX` opt-out is unchanged, and there is no
+  host-shell fallback; guest non-zero exits carry guest stderr detail (e.g.
+  `127 sh: gofmt: not found`). `sandboxmcp` gained Mount/ExecOptions/
+  ExecWithOptions rendering `--mount src:dst[:ro]` with fail-closed
+  validation (`ErrMountInvalid` before spawn), a byte-identical zero-options
+  Exec, and exit-2 usage denials showing the CLI denied text.
+- **Relative repo root resolved absolute** (`dc7d8f0`): `pip -repo .`
+  (relative repo path) previously failed closed at the mount (`source "." is
+  not absolute`); the executor now resolves Dir to an absolute
+  symlink-resolved path (Abs anchored to process cwd + resolveExistingPath,
+  same footing as the shell executor) before guest-cwd/mount; missing or
+  unresolvable roots still `ErrSandboxRepoDirMissing`; tests pin argv for
+  Dir `"."` and relative temp dirs, and all pins are green.
+
+Verification after the wave, honestly framed: the independent verifier MET,
+including mutation non-vacuity M1–M5 and real-boundary probes (the mounted
+read-only repo visible via `cat go.mod`, a write to `/work` denied Read-only
+file system, the env injection value passed literally, gofmt an honest 127
+with stderr, the `JAI_SANDBOX_MOUNT_ROOTS`-unset denial naming the variable;
+a durable real-boundary env-literal probe was added). Parent real smoke
+(local env, not committed code): with `JAI_SANDBOX_MOUNT_ROOTS` set, the
+default-sandbox smoke with `-repo .` now honors the mount and runs the
+declared gofmt in the guest → honest `sandbox exec exited with code 127
+(stderr: sh: line 0: gofmt: not found)` — the alpine guest has no Go/Git
+toolchain (a jai_sandbox domain item, never faked); with
+`PIP_EXEC_SANDBOX=0` the same prompt succeeds (provider `jai_inference`,
+model `qwen4`, contract `jai_pip (5 task(s))`, `gofmt -l . => ""`,
+`status: ok`). The locally installed `pip` was reinstalled from the updated
+tree (environment, not committed).
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
