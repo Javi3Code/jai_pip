@@ -387,3 +387,31 @@ func TestSessionAndPlanConsumeEnvelope(t *testing.T) {
 		t.Errorf("calls = %q, want %q", calls, want)
 	}
 }
+
+// ---- violation wire shape ----------------------------------------------------
+
+// TestViolationJSONEncoding pins the wire shape the Violation doc describes:
+// `code` is the violation's identity and is always emitted; every other
+// member is omitempty, so a producer that does not populate one emits no
+// JSON for it.
+func TestViolationJSONEncoding(t *testing.T) {
+	bare, err := json.Marshal(faust.Violation{Code: "invalid_name"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(bare), `"code":"invalid_name"`) {
+		t.Errorf("code is not always emitted: %s", bare)
+	}
+	if strings.Contains(string(bare), `"message"`) || strings.Contains(string(bare), `"field"`) || strings.Contains(string(bare), `"pattern"`) {
+		t.Errorf("unpopulated members must be omitted (omitempty): %s", bare)
+	}
+	full, err := json.Marshal(faust.Violation{Code: "deny_path", Message: "m", Field: "f", Pattern: "p", Input: "i", Boundary: "b", Rule: "r", Reason: "n"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, want := range []string{`"code"`, `"message"`, `"field"`, `"pattern"`, `"input"`, `"boundary"`, `"rule"`, `"reason"`} {
+		if !strings.Contains(string(full), want) {
+			t.Errorf("populated member %s missing from the wire: %s", want, full)
+		}
+	}
+}

@@ -150,6 +150,17 @@ func GuardDoc(decision string, exitCode int) string {
 	)
 }
 
+// RetryableFailureDoc builds a failure envelope whose error.retryable is
+// true — jai_faust's honest transient-failure flag (faust/v1 SPEC §4.2).
+// Tests use it to serve a transient failure the consumer is expected to
+// retry (the grant-propose retry semantics).
+func RetryableFailureDoc(command string, exitCode int) string {
+	return fmt.Sprintf(
+		`{"schema":"faust/v1","command":%q,"ok":false,"data":null,"warnings":[],"error":{"code":%q,"message":"transient failure","retryable":true},"meta":{"exit_code":%d},"next":[]}`,
+		command, errorCodeFor(exitCode), exitCode,
+	)
+}
+
 // ValidateViolationDoc builds a `validate` exit-2 envelope carrying the
 // given error.violations array (the jai_faust internal/manifest.Issue wire
 // shape: {code,message,field} objects). The violations parameter is the raw

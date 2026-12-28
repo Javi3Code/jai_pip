@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Javi3Code/jai_pip/internal/faust"
@@ -36,6 +37,23 @@ import (
 // patterns, and the flow fails honestly instead of looping forever.
 const MaxValidateIterations = 5
 
+// DefaultCallTimeout bounds every jai_faust subprocess call of the config
+// flow when the caller's context carries no deadline of its own (the
+// rhizoma/jai_inference convention): a hung jai_faust cannot pin the flow
+// forever. Rationale: faust reads (validate/show/plan) and grant --propose
+// are local process invocations, so a minute is generous headroom while
+// keeping every call honestly bounded. Options.CallTimeout injects a shorter
+// bound (tests may shorten it; the CLI never does).
+const DefaultCallTimeout = 60 * time.Second
+
+// GrantProposeAttempts bounds the retries of a transient `grant --propose`
+// failure (R4-grant-not-retryable): only failures the faust envelope marks
+// retryable are retried, at most this many attempts, with no sleep — the
+// retries are deterministic. A non-retryable failure, or a transient one
+// that persists, fails honestly naming the failure and the attempts — the
+// flow never fakes a proposal.
+const GrantProposeAttempts = 3
+
 // Options configures the config flow.
 type Options struct {
 	// Repo is the target repo path (must be an existing directory).
@@ -43,6 +61,10 @@ type Options struct {
 	// Client is the jai_faust binary client (the flow consumes jai_faust
 	// strictly as a separate binary).
 	Client *faust.Client
+	// CallTimeout bounds each jai_faust subprocess call of the flow when the
+	// caller's context carries no deadline of its own; 0 uses
+	// DefaultCallTimeout. Injectable in tests (R4-no-subprocess-deadline).
+	CallTimeout time.Duration
 	// Stdout receives the flow report.
 	Stdout io.Writer
 	// Stderr receives honest failure messages.
@@ -65,6 +87,10 @@ type Result struct {
 	// ProposalsPath is the pending-proposal file path jai_faust reported
 	// ("" when no proposal was written).
 	ProposalsPath string
+	// ManifestWrites counts the manifest writes the flow performed: the
+	// propose path writes once per validate iteration (the happy path writes
+	// exactly once — no duplicate first write); the inspect path writes none.
+	ManifestWrites int
 }
 
 // ViolationError is the honest failure of the validate iteration: the
@@ -102,15 +128,22 @@ func (e *ViolationError) Error() string {
 //     never overwritten; an existing manifest that does not validate fails
 //     honestly naming the violations (it is the owner's, never rewritten).
 //  2. Propose: the deterministic skeleton (skeleton.go) is written to the
-//     repo as jai_faust.yml only when absent.
+//     repo as jai_faust.yml only when absent — the validate iteration
+//     writes it before each validate; the happy path writes it exactly once
+//     (no separate initial write).
 //  3. Validate iteration: `validate --manifest <path> --json`; on exit 2 the
 //     envelope's error violations are parsed and known patterns fixed in a
 //     bounded loop (MaxValidateIterations); unknown violations or budget
 //     exhaustion fail honestly.
 //  4. Grant propose: for the capabilities the proposed manifest
-//     declares, `grant --propose` records the request; the proposal path
-//     and the exact owner command are printed. PIP NEVER runs `grant
-//     --allow`.
+//     declares, `grant --propose` records the request — transient failures
+//     the envelope marks retryable are retried, bounded by
+//     GrantProposeAttempts; the proposal path and the exact owner command
+//     are printed. PIP NEVER runs `grant --allow`.
+//
+// Every jai_faust subprocess call runs under a bounded per-call deadline
+// (DefaultCallTimeout, or Options.CallTimeout when injected): a hung binary
+// fails the flow with a clear honest timeout error, never a fake success.
 //
 // Every error returned is a loop failure (exit 2 at the CLI); usage errors
 // are the CLI's responsibility.
@@ -123,6 +156,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("repo %q is not a directory", opts.Repo)
 	}
 	manifestPath := filepath.Join(repo, ManifestFileName)
+	timeout := opts.CallTimeout
+	if timeout <= 0 {
+		timeout = DefaultCallTimeout
+	}
 
 	// The filesystem is the authority on manifest presence: the propose
 	// path writes only when absent, and an existing manifest is never
@@ -131,7 +168,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	// the propose branch below tolerates not_found on the read surface.
 	if _, statErr := os.Stat(manifestPath); statErr == nil {
 		// Existing manifest: inspect it (validate/show/plan), never overwrite.
-		if err := inspectExisting(ctx, opts.Client, repo, manifestPath); err != nil {
+		if err := inspectExisting(ctx, opts.Client, repo, manifestPath, timeout); err != nil {
 			return Result{ManifestPath: manifestPath}, err
 		}
 		fmt.Fprintf(opts.Stdout, "pip config: repo %s\n", repo)
@@ -142,17 +179,18 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	// Propose path: no manifest on disk. Exercise the read surface —
 	// through the real binary show/plan report not_found (exit 3), the
 	// propose path, not an error — then propose the deterministic skeleton.
-	if err := exerciseReadSurface(ctx, opts.Client, repo); err != nil {
+	if err := exerciseReadSurface(ctx, opts.Client, repo, timeout); err != nil {
 		return Result{ManifestPath: manifestPath}, err
 	}
 	doc := Propose(repo)
-	if err := writeManifest(manifestPath, doc); err != nil {
-		return Result{ManifestPath: manifestPath, WroteManifest: true}, err
-	}
 
-	// 3. Validate iteration: bounded loop fixing known violations.
-	if err := iterateValidate(ctx, opts.Client, repo, manifestPath, doc, filepath.Base(repo)); err != nil {
-		return Result{ManifestPath: manifestPath, WroteManifest: true}, err
+	// 3. Validate iteration: bounded loop fixing known violations. The loop
+	// writes the manifest before each validate — the flow's only manifest
+	// write; the happy path writes it exactly once (R2-duplicate-manifest-
+	// write / R3-redundant-first-write: no separate initial write).
+	writes := 0
+	if err := iterateValidate(ctx, opts.Client, repo, manifestPath, doc, filepath.Base(repo), timeout, &writes); err != nil {
+		return Result{ManifestPath: manifestPath, WroteManifest: writes > 0, ManifestWrites: writes}, err
 	}
 	fmt.Fprintf(opts.Stdout, "pip config: repo %s\n", repo)
 	fmt.Fprintf(opts.Stdout, "pip config: manifest %s proposed and validates\n", manifestPath)
@@ -162,14 +200,14 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if len(caps) == 0 {
 		fmt.Fprintf(opts.Stdout, "pip config: capabilities declared: none (commands are guard-gated, boundaries and budgets are declarative — never grant-gated)\n")
 		fmt.Fprintf(opts.Stdout, "pip config: nothing to propose — no grant proposal was written\n")
-		return Result{ManifestPath: manifestPath, WroteManifest: true}, nil
+		return Result{ManifestPath: manifestPath, WroteManifest: true, ManifestWrites: writes}, nil
 	}
 	fmt.Fprintf(opts.Stdout, "pip config: capabilities declared: %s\n", strings.Join(caps, ", "))
-	res := Result{ManifestPath: manifestPath, WroteManifest: true, ProposedCaps: caps}
+	res := Result{ManifestPath: manifestPath, WroteManifest: true, ManifestWrites: writes, ProposedCaps: caps}
 	for _, cap := range caps {
-		env, err := opts.Client.GrantPropose(ctx, repo, []string{cap}, "pip", "pip config flow")
+		env, err := proposeGrant(ctx, opts.Client, repo, cap, timeout)
 		if err != nil {
-			return res, fmt.Errorf("grant --propose %s: %w", cap, err)
+			return res, err
 		}
 		if path := proposalsPath(env); path != "" {
 			res.ProposalsPath = path
@@ -184,19 +222,26 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 // inspectExisting inspects an existing manifest through the full surface:
 // `validate` must pass — an invalid manifest fails honestly naming the
 // violations, and the owner's document is never rewritten — then `show` and
-// `plan` exercise the read surface.
-func inspectExisting(ctx context.Context, client *faust.Client, repo, manifestPath string) error {
-	env, err := client.Validate(ctx, repo, manifestPath)
+// `plan` exercise the read surface. Every call runs under the bounded
+// per-call deadline.
+func inspectExisting(ctx context.Context, client *faust.Client, repo, manifestPath string, timeout time.Duration) error {
+	env, err := callWithDeadline(ctx, timeout, func(callCtx context.Context) (*faust.Envelope, error) {
+		return client.Validate(callCtx, repo, manifestPath)
+	})
 	if err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
 	if !env.OK {
 		return &ViolationError{Violations: envViolations(env)}
 	}
-	if _, err := client.Show(ctx, repo); err != nil {
+	if _, err := callWithDeadline(ctx, timeout, func(callCtx context.Context) (*faust.Envelope, error) {
+		return client.Show(callCtx, repo)
+	}); err != nil {
 		return fmt.Errorf("show: %w", err)
 	}
-	if _, err := client.Plan(ctx, repo); err != nil {
+	if _, err := callWithDeadline(ctx, timeout, func(callCtx context.Context) (*faust.Envelope, error) {
+		return client.Plan(callCtx, repo)
+	}); err != nil {
 		return fmt.Errorf("plan: %w", err)
 	}
 	return nil
@@ -205,10 +250,14 @@ func inspectExisting(ctx context.Context, client *faust.Client, repo, manifestPa
 // exerciseReadSurface runs the read surface (`show --json`, `plan --json`)
 // on a repo without a manifest. Through the real binary both report not_found
 // (exit 3) — the propose path, not an error — and that is tolerated; any
-// other failure is reported honestly.
-func exerciseReadSurface(ctx context.Context, client *faust.Client, repo string) error {
+// other failure is reported honestly. Every call runs under the bounded
+// per-call deadline.
+func exerciseReadSurface(ctx context.Context, client *faust.Client, repo string, timeout time.Duration) error {
 	for _, read := range []func(context.Context, string) (*faust.Envelope, error){client.Show, client.Plan} {
-		if _, err := read(ctx, repo); err != nil {
+		_, err := callWithDeadline(ctx, timeout, func(callCtx context.Context) (*faust.Envelope, error) {
+			return read(callCtx, repo)
+		})
+		if err != nil {
 			var notFound *faust.NotFoundError
 			if !errors.As(err, &notFound) {
 				return fmt.Errorf("inspect: %w", err)
@@ -218,16 +267,79 @@ func exerciseReadSurface(ctx context.Context, client *faust.Client, repo string)
 	return nil
 }
 
+// callWithDeadline runs one jai_faust call under the flow's bounded per-call
+// deadline (R4-no-subprocess-deadline): the binary runs under a context that
+// expires at timeout — a caller deadline earlier than timeout wins (context
+// semantics) — and an expiry fails the flow with a clear honest timeout
+// error naming the bound, never a fake success. Any other error passes
+// through unchanged for the caller to name.
+func callWithDeadline[T any](ctx context.Context, timeout time.Duration, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out, err := fn(callCtx)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) {
+		// Honesty rule (the rhizoma/jai_inference lineage): the failure names
+		// the bound even when the cause is the call deadline — never a bare
+		// ctx.Err() and never a fake success.
+		return zero, fmt.Errorf("jai_faust call timed out after %s: %w", timeout, err)
+	}
+	return out, err
+}
+
+// proposeGrant runs `grant --propose` for one capability with bounded honest
+// retries (R4-grant-not-retryable): the faust envelope's error.retryable flag
+// is the transient-failure signal — only retryable failures are retried, at
+// most GrantProposeAttempts attempts, with no sleep. A non-retryable failure,
+// or a transient one that persists, fails honestly naming the failure and the
+// attempts; the flow never fakes a proposal. PIP NEVER runs `grant --allow`:
+// propose-only.
+func proposeGrant(ctx context.Context, client *faust.Client, repo, cap string, timeout time.Duration) (*faust.Envelope, error) {
+	var lastErr error
+	for attempt := 1; attempt <= GrantProposeAttempts; attempt++ {
+		env, err := callWithDeadline(ctx, timeout, func(callCtx context.Context) (*faust.Envelope, error) {
+			return client.GrantPropose(callCtx, repo, []string{cap}, "pip", "pip config flow")
+		})
+		if err == nil {
+			return env, nil
+		}
+		lastErr = err
+		if !retryableFailure(err) {
+			return nil, fmt.Errorf("grant --propose %s: %w", cap, err)
+		}
+	}
+	return nil, fmt.Errorf("grant --propose %s: %w — no proposal was recorded after %d attempts; the owner may run `jai_faust grant --propose %s --requested-by pip --context \"pip config flow\"` directly", cap, lastErr, GrantProposeAttempts, cap)
+}
+
+// retryableFailure reports whether a faust failure is transient per the
+// envelope's honest retryable flag (faust/v1 SPEC §4.2): only those
+// failures are retried. Local conditions (a missing binary, a call-deadline
+// expiry) carry no envelope flag and are never retried blindly.
+func retryableFailure(err error) bool {
+	var fe faust.FaustError
+	if errors.As(err, &fe) {
+		env := fe.Envelope()
+		return env != nil && env.Error != nil && env.Error.Retryable
+	}
+	return false
+}
+
 // iterateValidate runs the bounded validate-iteration loop: render, write,
 // validate; on exit 2 parse the envelope's error violations and fix known
-// patterns; unknown violations or budget exhaustion fail honestly.
-func iterateValidate(ctx context.Context, client *faust.Client, repo, manifestPath string, doc *Manifest, repoBase string) error {
+// patterns; unknown violations or budget exhaustion fail honestly. The write
+// before each validate is the flow's only manifest write (no separate initial
+// write); writes counts the manifest writes performed. Every validate call
+// runs under the bounded per-call deadline.
+func iterateValidate(ctx context.Context, client *faust.Client, repo, manifestPath string, doc *Manifest, repoBase string, timeout time.Duration, writes *int) error {
 	var last []faust.Violation
 	for i := 0; i < MaxValidateIterations; i++ {
 		if err := writeManifest(manifestPath, doc); err != nil {
 			return err
 		}
-		env, err := client.Validate(ctx, repo, manifestPath)
+		*writes++
+		env, err := callWithDeadline(ctx, timeout, func(callCtx context.Context) (*faust.Envelope, error) {
+			return client.Validate(callCtx, repo, manifestPath)
+		})
 		if err != nil {
 			return fmt.Errorf("validate: %w", err)
 		}

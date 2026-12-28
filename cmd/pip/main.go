@@ -1379,7 +1379,7 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
 		fmt.Fprintln(stderr, "  1  usage error")
-		fmt.Fprintln(stderr, "  2  loop failure (a manifest that does not validate, a failed proposal)")
+		fmt.Fprintln(stderr, "  2  loop failure (a manifest that does not validate, a failed proposal, a timed-out jai_faust call)")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

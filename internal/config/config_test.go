@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/config"
+	"github.com/Javi3Code/jai_pip/internal/faust"
 	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
 )
 
@@ -314,6 +316,9 @@ func TestExistingManifestNeverOverwritten(t *testing.T) {
 	if res.WroteManifest {
 		t.Errorf("WroteManifest = true, want false: an existing manifest must never be overwritten")
 	}
+	if res.ManifestWrites != 0 {
+		t.Errorf("ManifestWrites = %d, want 0: the inspect path writes nothing", res.ManifestWrites)
+	}
 	after := readManifest(t, repo)
 	if after != original {
 		t.Errorf("the existing manifest was modified:\n--- before ---\n%s\n--- after ---\n%s", original, after)
@@ -355,6 +360,167 @@ func TestMissingRepoIsAnError(t *testing.T) {
 	_, err := config.Run(context.Background(), config.Options{Repo: filepath.Join(t.TempDir(), "nope"), Client: client, Stdout: &out, Stderr: &errBuf})
 	if err == nil {
 		t.Fatalf("Run succeeded on a missing repo; want an error")
+	}
+}
+
+// ---- grant-propose retry semantics (R4-grant-not-retryable) ----------------
+
+// TestGrantTransientFailureIsRetriedAndRecovered pins the honest retry
+// semantics of the grant-propose step: a transient failure the faust
+// envelope marks retryable is retried (bounded, deterministic — no sleep)
+// and recovered — the proposal is eventually recorded, no `grant --allow`
+// ever runs, and no success is faked before the proposal lands.
+func TestGrantTransientFailureIsRetriedAndRecovered(t *testing.T) {
+	f, client := fausttest.New(t)
+	repo := goRepo(t) // go.mod → verification.checks → checks/declared
+	// The first grant invocation serves a retryable transient failure; the
+	// second serves the default success response.
+	f.SetSeq(t, "grant", 0, fausttest.RetryableFailureDoc("grant --propose", 4), 4)
+
+	var out, errBuf strings.Builder
+	res, err := config.Run(context.Background(), config.Options{Repo: repo, Client: client, Stdout: &out, Stderr: &errBuf})
+	if err != nil {
+		t.Fatalf("Run: %v (stderr: %s) — a retryable transient grant failure must be retried, not strand the flow", err, errBuf.String())
+	}
+	if len(res.ProposedCaps) != 1 || res.ProposedCaps[0] != "checks/declared" {
+		t.Errorf("ProposedCaps = %v, want [checks/declared]", res.ProposedCaps)
+	}
+	var grantCalls int
+	for _, call := range f.Calls(t) {
+		if strings.HasPrefix(call, "grant ") {
+			grantCalls++
+		}
+	}
+	if grantCalls != 2 {
+		t.Errorf("grant calls = %d, want 2 (transient failure, then success): %v", grantCalls, f.Calls(t))
+	}
+	calls := strings.Join(f.Calls(t), "\n")
+	if strings.Contains(calls, "--allow") {
+		t.Errorf("PIP ran grant --allow — the propose-only boundary is broken; faust calls:\n%s", calls)
+	}
+	if !strings.Contains(out.String(), "grant-proposals.yml") {
+		t.Errorf("stdout does not print the proposal path:\n%s", out.String())
+	}
+}
+
+// TestGrantNonRetryableFailureFailsHonestly pins the other half of the
+// honest retry semantics: a failure NOT marked retryable is never retried —
+// it fails immediately, honestly, naming the failure, and the grant call
+// runs exactly once.
+func TestGrantNonRetryableFailureFailsHonestly(t *testing.T) {
+	f, client := fausttest.New(t)
+	repo := goRepo(t)
+	f.SetSeq(t, "grant", 0, fausttest.EnvDoc("grant --propose", false, `null`, 4), 4)
+
+	var out, errBuf strings.Builder
+	_, err := config.Run(context.Background(), config.Options{Repo: repo, Client: client, Stdout: &out, Stderr: &errBuf})
+	if err == nil {
+		t.Fatalf("Run succeeded on a non-retryable grant failure; want an honest failure")
+	}
+	if !strings.Contains(err.Error(), "grant --propose") {
+		t.Errorf("the failure does not name the grant step:\n%v", err)
+	}
+	var grantCalls int
+	for _, call := range f.Calls(t) {
+		if strings.HasPrefix(call, "grant ") {
+			grantCalls++
+		}
+	}
+	if grantCalls != 1 {
+		t.Errorf("grant calls = %d, want 1 (a non-retryable failure is never retried): %v", grantCalls, f.Calls(t))
+	}
+}
+
+// ---- read surface not_found tolerance (R3-READ-SURFACE-NOTFOUND-UNTESTED) ---
+
+// TestReadSurfaceNotFoundIsTolerated pins the propose-path tolerance: on a
+// repo without a manifest the read surface (`show --json`, `plan --json`)
+// reports not_found (exit 3) through the real binary — the propose path, not
+// an error — and the flow proceeds to propose. This branch had no test.
+func TestReadSurfaceNotFoundIsTolerated(t *testing.T) {
+	f, client := fausttest.New(t)
+	repo := goRepo(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", false, `null`, 3), 3)
+	f.Set(t, "plan", fausttest.EnvDoc("plan", false, `null`, 3), 3)
+
+	var out, errBuf strings.Builder
+	res, err := config.Run(context.Background(), config.Options{Repo: repo, Client: client, Stdout: &out, Stderr: &errBuf})
+	if err != nil {
+		t.Fatalf("Run: %v (stderr: %s) — read-surface not_found is the propose path, not an error", err, errBuf.String())
+	}
+	if !res.WroteManifest {
+		t.Errorf("WroteManifest = false, want true: the propose path must proceed after a tolerated not_found")
+	}
+}
+
+// TestReadSurfaceOtherFailureFailsHonestly pins the honesty boundary of the
+// same branch: only not_found is tolerated on the read surface; any other
+// failure (here exit 4) fails the flow honestly naming it.
+func TestReadSurfaceOtherFailureFailsHonestly(t *testing.T) {
+	f, client := fausttest.New(t)
+	repo := goRepo(t)
+	f.Set(t, "show", fausttest.EnvDoc("show", false, `null`, 4), 4)
+
+	var out, errBuf strings.Builder
+	_, err := config.Run(context.Background(), config.Options{Repo: repo, Client: client, Stdout: &out, Stderr: &errBuf})
+	if err == nil {
+		t.Fatalf("Run succeeded on a read-surface failure that is not not_found; want an honest failure")
+	}
+	if !strings.Contains(err.Error(), "inspect") {
+		t.Errorf("the failure does not name the inspect step:\n%v", err)
+	}
+}
+
+// ---- bounded per-call deadline (R4-no-subprocess-deadline) ------------------
+
+// TestCallDeadlineBoundsFaustCalls pins the bounded per-call deadline: every
+// jai_faust subprocess call of the flow runs under a deadline the flow
+// injects. A binary that hangs past the injected deadline fails the flow
+// with a clear honest timeout error naming the bound — never an unbounded
+// hang, never a fake success.
+func TestCallDeadlineBoundsFaustCalls(t *testing.T) {
+	repo := goRepo(t)
+	bin := filepath.Join(t.TempDir(), "hang.sh")
+	script := "#!/bin/sh\n# hangs far past any test budget\nsleep 60\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write stub binary: %v", err)
+	}
+	client := &faust.Client{Bin: bin}
+	var out, errBuf strings.Builder
+	start := time.Now()
+	_, err := config.Run(context.Background(), config.Options{
+		Repo: repo, Client: client, CallTimeout: 100 * time.Millisecond, Stdout: &out, Stderr: &errBuf,
+	})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("Run succeeded against a hanging jai_faust binary; want an honest timeout failure")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("the failure is not a clear honest timeout error:\n%v", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("Run took %s — the per-call deadline did not bound the flow", elapsed)
+	}
+}
+
+// ---- manifest write counting (R2-duplicate-manifest-write, ------------------
+// R3-redundant-first-write) ---------------------------------------------------
+
+// TestManifestWrittenExactlyOnceOnProposePath pins the write fix: on the
+// propose path the manifest is written exactly once per validate iteration —
+// the happy path writes it once, not twice (no redundant initial write plus
+// the iteration loop's write).
+func TestManifestWrittenExactlyOnceOnProposePath(t *testing.T) {
+	_, client := fausttest.New(t)
+	repo := goRepo(t)
+
+	var out, errBuf strings.Builder
+	res, err := config.Run(context.Background(), config.Options{Repo: repo, Client: client, Stdout: &out, Stderr: &errBuf})
+	if err != nil {
+		t.Fatalf("Run: %v (stderr: %s)", err, errBuf.String())
+	}
+	if res.ManifestWrites != 1 {
+		t.Errorf("ManifestWrites = %d, want 1: the propose path writes the manifest once (no duplicate first write)", res.ManifestWrites)
 	}
 }
 

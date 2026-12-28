@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Exit codes are the stable faust contract (jai_faust SPEC §4.4, invariant
@@ -93,7 +94,8 @@ type NextEntry struct {
 // superset populated per producer: guard verdicts (jai_faust
 // internal/guard.Violation) carry code/pattern/input/boundary/rule/reason;
 // validate envelopes (jai_faust internal/manifest.Issue) carry
-// code/message/field. Every member is omitempty, so a producer that does
+// code/message/field. The `code` member is the violation's identity and is
+// always emitted; every other member is omitempty, so a producer that does
 // not populate one emits no JSON for it.
 type Violation struct {
 	Code     string `json:"code"`
@@ -300,6 +302,15 @@ func (c *Client) run(ctx context.Context, dir string, stdin []byte, args ...stri
 		return nil, 0, err
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// Bound the I/O drain too (R4-no-subprocess-deadline): with a caller
+	// deadline, WaitDelay caps how long Wait reads the output pipes after
+	// the context is done or the process exits — a child process that
+	// outlives the killed binary and holds the pipes must not pin the call
+	// past the deadline. No deadline keeps the default read-until-EOF
+	// behavior for callers that carry none.
+	if deadline, ok := ctx.Deadline(); ok {
+		cmd.WaitDelay = time.Until(deadline)
+	}
 	cmd.Dir = dir
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
