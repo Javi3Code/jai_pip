@@ -5,8 +5,11 @@
  * `{"ok": false, "error": "...", "exitCode": n}`. This helper normalises
  * both shapes and never fabricates a success — anything that is not a
  * well-formed 200 audio body becomes an honest failure naming the `tts`
- * component. The fetch implementation is injectable for tests; the
- * audio device is never touched here (see ./player.ts).
+ * component. A 200 is only trusted as audio when its Content-Type declares
+ * wav (see `isWavContentType`); otherwise the body is rejected with a named
+ * honest error instead of being handed back as bytes. The fetch
+ * implementation is injectable for tests; the audio device is never touched
+ * here (see ./player.ts).
  */
 
 export interface TtsSuccess {
@@ -30,6 +33,19 @@ const FAILURE_EXIT_CODE = 2;
 
 function asNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Strict honesty rule for 200 bodies: the bridge sends `Content-Type:
+ * audio/wav`, so a 200 is only treated as wav bytes when its Content-Type
+ * is exactly the `audio/wav` MIME (media parameters such as `; charset=...`
+ * allowed) or its registered alias `audio/x-wav`. A missing Content-Type or
+ * any other type (JSON, HTML, …) is rejected — never handed back as audio.
+ */
+function isWavContentType(contentType: string | null): boolean {
+  if (contentType === null) return false;
+  const mime = contentType.split(';')[0].trim().toLowerCase();
+  return mime === 'audio/wav' || mime === 'audio/x-wav';
 }
 
 /** POST the response text to /api/tts; resolves to the honest result. */
@@ -74,6 +90,18 @@ export async function requestSpeech(
     return {
       ok: false,
       error: `tts bridge returned HTTP ${res.status}`,
+      exitCode: FAILURE_EXIT_CODE,
+    };
+  }
+
+  // A 200 that does not declare wav content is not audio: refuse it honestly
+  // instead of treating JSON/HTML bytes as a wav stream.
+  const contentType = res.headers.get('content-type');
+  if (!isWavContentType(contentType)) {
+    const declared = contentType === null ? 'no Content-Type' : contentType;
+    return {
+      ok: false,
+      error: `tts bridge returned an unexpected response content type ${JSON.stringify(declared)} (expected audio/wav)`,
       exitCode: FAILURE_EXIT_CODE,
     };
   }
