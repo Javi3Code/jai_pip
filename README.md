@@ -313,6 +313,19 @@ The core is implemented on `main` (commits through the hardening units):
   provider actually reported — never guessed, never read from shared
   provider state on pre-call paths; error texts, exit codes, event emission,
   session records and serve envelopes are unchanged.
+- **Sibling-synergy refresh wave** (commits `6d789fd`, `8156374`,
+  `9607886`): the version pins were re-adapted to the locally installed
+  `jai_org_tools` family — jai_faust `v2.1.5`, Rhizoma `v2.5.0`,
+  jai_istari `v1.4.0`, jai_sandbox `a723904`, jai-inference `v0.4.0` — with
+  every consumption surface re-checked per `docs/versions-policy.md`; the
+  sandbox isolated-exec seam was adapted to the current `jai-sandbox` CLI
+  (honest fail-closed exit mapping, an absent binary a named `BinaryError`);
+  and the linked product family is documented, including the jai_fathom
+  context linkage (see [Linked products](#linked-products)).
+- **Faust route budget fix** (commit `d6b6586`): the `version-policy` task
+  route budgets its real ~7176-token injected docs (300 → 8000) so no
+  declared route truncates, and `max_writes_bytes` was raised 10 MiB →
+  50 MiB; the real protections and `tooling` are unchanged.
 
 The current state on `main`: the provider-agnostic mini loop and `pip`
 CLI, the declared provider connector, the faust harness and guard gate,
@@ -322,7 +335,10 @@ progression, the meta layer, the agent integration), the gadget SDK with
 faust-declared connectors, the declared adapter set (inference, memory,
 trust) with the trust chain running in the loop and exposed in the CLI
 (`pip trust record` / `pip trust verify`), the personality prompt and the
-machine preset with its follow-ups — and the real-loop e2e harness whose
+machine preset with its follow-ups, the sibling-family linkage (pins
+re-adapted to the locally installed `jai_org_tools` family, the sandbox
+seam over the `jai-sandbox` CLI, and the documented linked-products
+family) — and the real-loop e2e harness whose
 validated artifacts are committed under `e2e-results/`. The machine
 preset, gadget SDK and e2e audit review follow-ups are closed on `main`.
 Nothing is published or installed; delivery remains the user's decision.
