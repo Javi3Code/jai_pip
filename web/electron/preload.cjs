@@ -14,7 +14,7 @@
  * The renderer ray-tests the visible scene on window capture, before our
  * document listeners. Only a boolean crosses the isolated DOM boundary.
  */
-const { ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 const UI_SELECTOR = 'button, input, textarea, .prompt-panel, .session-selector, .progression-details';
 
 // 1. Desktop-pet mode flag.
@@ -84,4 +84,11 @@ document.addEventListener('mouseup', (e) => {
   dragging = false;
   ipcRenderer.send('pet:drag', { type: 'end' });
   track(overUi(e) || overMascot());
+});
+
+// 4. Quit bridge (S2): the pet-mode quit control on the ball's lower body
+// calls this; main.cjs turns pet:quit into app.quit() — the pet closes
+// completely. Exposed through the isolated bridge only: no Node in the page.
+contextBridge.exposeInMainWorld('pipPet', {
+  quit: () => ipcRenderer.send('pet:quit'),
 });

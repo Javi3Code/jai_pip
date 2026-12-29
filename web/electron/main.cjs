@@ -21,7 +21,9 @@ const { pathToFileURL } = require('node:url');
 
 // Pet window size in px. The mascot's apparent size is fixed by the app
 // camera (fov/distance in App.tsx), so this only sets how much transparent
-// margin surrounds the pet.
+// margin surrounds the pet. Desktop-pet mode (S1): the renderer doubles the
+// camera distance, so the ball measures half its browser on-screen size and
+// this window mostly sets the transparent margin around it.
 const PET_WIDTH = 520;
 const PET_HEIGHT = 480;
 const SCREEN_MARGIN = 24;
@@ -90,6 +92,13 @@ function createPetWindow() {
 ipcMain.on('pet:cursor', (event, interactive) => {
   if (!petWindow || typeof interactive !== 'boolean') return;
   petWindow.setIgnoreMouseEvents(!interactive, { forward: true });
+});
+
+// Quit control from the pet's lower body (S2): the preload's bridge sends
+// pet:quit when the renderer's quit control is pressed; the pet closes
+// completely. The global shortcut above remains.
+ipcMain.on('pet:quit', () => {
+  app.quit();
 });
 
 // Drag-to-move: the preload reports screen-space deltas while the left button

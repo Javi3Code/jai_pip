@@ -257,13 +257,36 @@ export function cameraDistanceFor(viewport: { width: number; height: number }): 
 
 /**
  * The grown body's apparent height as a fraction of the viewport height
- * (0..1) at the solved camera distance — the "pleasing presence" metric.
- * Pure.
+ * (0..1) at a camera distance — the "pleasing presence" metric. Pure.
  */
-export function bodyPresence(viewport: { width: number; height: number }): number {
-  const distance = cameraDistanceFor(viewport);
+export function bodyPresenceAt(distance: number): number {
   const radius = MAX_STAGE.scale * (1 + PHYSICS.breathAmplitude);
   return radius / (distance * TAN_HALF_FOV);
+}
+
+/** The body presence at the viewport's solved camera distance. Pure. */
+export function bodyPresence(viewport: { width: number; height: number }): number {
+  return bodyPresenceAt(cameraDistanceFor(viewport));
+}
+
+/**
+ * Desktop-pet mode (S1): the Electron shell renders the same solved form at
+ * half its browser on-screen size. The lever is the camera — doubling the
+ * distance halves the presence metric exactly (it scales as 1/distance) and
+ * keeps the whole envelope inside the safe frame (the fit is monotone in
+ * distance). The browser stage — no `data-desktop-pet` on <html> — keeps
+ * `cameraDistanceFor` exactly as it is. Pure.
+ */
+export const PET_DISTANCE_FACTOR = 2;
+
+/** The camera distance for desktop-pet mode: the browser solve, doubled. */
+export function petCameraDistance(viewport: { width: number; height: number }): number {
+  return cameraDistanceFor(viewport) * PET_DISTANCE_FACTOR;
+}
+
+/** The body presence in desktop-pet mode — exactly half the browser one. */
+export function petBodyPresence(viewport: { width: number; height: number }): number {
+  return bodyPresenceAt(petCameraDistance(viewport));
 }
 
 // Re-export the evolution scale tunable so tests can read the max stage size.

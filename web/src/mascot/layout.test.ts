@@ -10,6 +10,7 @@ import {
   CAMERA,
   FIT_VIEWPORTS,
   FRAME_SAFE_NDC,
+  PET_DISTANCE_FACTOR,
   aspectOf,
   bodyPresence,
   cameraDistanceFor,
@@ -17,6 +18,8 @@ import {
   frameFitAt,
   framingLocalPoints,
   framingSamplePoints,
+  petBodyPresence,
+  petCameraDistance,
   projectToNdc,
 } from './layout.ts';
 import { EVOLUTION_STAGES } from './evolution.ts';
@@ -105,4 +108,30 @@ test('the solved distance is minimal and the fit check is never vacuous', () => 
   assert.equal(frameFitAt(5, viewport, [[0, 3, 0]]).fits, false, 'an oversize point fails');
   assert.equal(aspectOf(viewport), 1.6);
   assert.ok(framingSamplePoints().length === framingLocalPoints().length);
+});
+
+test('desktop-pet mode halves the on-screen size; the browser solve is untouched', () => {
+  for (const viewport of Object.values(FIT_VIEWPORTS)) {
+    const browser = cameraDistanceFor(viewport);
+    const pet = petCameraDistance(viewport);
+    assert.equal(
+      pet,
+      browser * PET_DISTANCE_FACTOR,
+      `${viewport.width}x${viewport.height} pet distance is the browser solve doubled`,
+    );
+    // S1: the browser stage keeps its exact framing — the same solved
+    // distance and fit as before the pet gate existed.
+    assert.equal(browser, 5.869, `${viewport.width}x${viewport.height} browser distance unchanged`);
+    assert.equal(frameFitAt(browser, viewport).fits, true);
+    // The pet solve keeps the whole envelope inside the safe frame too: the
+    // fit is monotone in distance, so a longer camera only adds margin.
+    assert.equal(frameFitAt(pet, viewport).fits, true);
+    // Presence — the deterministic on-screen size metric — halves exactly.
+    assert.ok(
+      Math.abs(petBodyPresence(viewport) - bodyPresence(viewport) / 2) < 1e-12,
+      'pet presence is exactly half the browser presence',
+    );
+    assert.ok(Math.abs(petBodyPresence(viewport) - 0.2926) < 1e-3, 'pet presence pinned');
+    assert.ok(petBodyPresence(viewport) < bodyPresence(viewport), 'the pet renders smaller');
+  }
 });

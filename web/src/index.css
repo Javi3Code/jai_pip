@@ -129,6 +129,38 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
   box-shadow: 0 0 22px rgba(63, 217, 255, 0.45);
 }
 
+/* Desktop-pet quit control (S2): a small power button on the ball's lower
+ * body, between the legs — visible without hover (the rest state hides the
+ * rack, never this), keyboard reachable, above the stage. The browser stage
+ * never renders it (App.tsx gates on data-desktop-pet). */
+.pet-quit {
+  position: fixed;
+  left: 50%;
+  top: 60%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(125, 225, 255, 0.48);
+  background: rgba(11, 18, 30, 0.96);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  color: #7de1ff;
+  cursor: pointer;
+}
+.pet-quit:hover {
+  border-color: rgba(125, 225, 255, 0.8);
+  box-shadow: 0 0 10px rgba(63, 217, 255, 0.4);
+}
+.pet-quit:focus-visible {
+  outline: 2px solid #3fd9ff;
+  outline-offset: 2px;
+}
+
 /* Prompt panel (design/pip-mascot.md, "Prompt panel"): the prompt-entry
  * surface beside the ball — a wide glassy rounded rectangle, deep blue
  * translucent, with a bright cyan glowing border and glow halo. Opened by

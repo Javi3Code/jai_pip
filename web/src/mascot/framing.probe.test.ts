@@ -28,6 +28,8 @@ import {
   frameFitAt,
   framingLocalPoints,
   framingSamplePoints,
+  petBodyPresence,
+  petCameraDistance,
   projectToNdc,
 } from './layout.ts';
 import { SPEECH, previewSpeechOpen, speakAt } from './speak.ts';
@@ -120,6 +122,35 @@ test('probe: solved framing numbers and body presence at the required viewports'
   assert.equal(cameraDistanceFor(narrow), 11.3);
   assert.equal(frameFitAt(11.3, narrow).fits, true);
   assert.ok(Math.abs(bodyPresence(narrow) - 0.304) < 1e-3);
+});
+
+test('probe: the desktop-pet solve is the browser solve doubled — independently derived', () => {
+  // Independent derivation (the module's pet helpers are the claim under
+  // test): the on-screen size metric scales as 1/distance through the same
+  // tanHalfFov derived above, so doubling the camera distance halves it;
+  // the safe-frame fit is monotone in distance, so the doubled distance
+  // still fits everything the browser solve fits.
+  const tanHalf = Math.tan((CAMERA.fovDegrees * Math.PI) / 360);
+  const maxScale = EVOLUTION.scales[EVOLUTION.scales.length - 1];
+  const radius = maxScale * (1 + PHYSICS.breathAmplitude);
+  for (const vp of [FIT_VIEWPORTS.capture, FIT_VIEWPORTS.mid, FIT_VIEWPORTS.pet]) {
+    const browser = cameraDistanceFor(vp);
+    const pet = petCameraDistance(vp);
+    assert.equal(pet, browser * 2, `${vp.width}x${vp.height} doubled distance`);
+    assert.ok(
+      Math.abs(radius / (pet * tanHalf) - bodyPresence(vp) / 2) < 1e-9,
+      'presence halves with the doubled distance',
+    );
+    assert.ok(Math.abs(bodyPresence(vp) - 0.585) < 1e-3, 'browser presence unchanged');
+    assert.ok(
+      Math.abs(petBodyPresence(vp) - radius / (browser * 2 * tanHalf)) < 1e-12,
+      'pet presence matches the independent derivation',
+    );
+    assert.equal(frameFitAt(pet, vp).fits, true, 'the pet solve fits the envelope');
+    assert.equal(frameFitAt(browser, vp).fits, true, 'the browser solve fits');
+  }
+  // S1 keeps the pet window at 520x480: only the camera moved, not the frame.
+  assert.deepEqual(FIT_VIEWPORTS.pet, { width: 520, height: 480 });
 });
 
 test('probe: solve is minimal and the old fixed D=4.6 fails (clipped)', () => {

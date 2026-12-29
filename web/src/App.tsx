@@ -6,7 +6,7 @@ import { Stage } from './mascot/Stage.tsx';
 import { EVOLUTION_STAGES, evolutionStageForLevel } from './mascot/evolution.ts';
 import type { JuiceKind } from './mascot/juice.ts';
 import { NO_PREVIEW_OVERRIDES, parsePreviewQuery } from './mascot/preview.ts';
-import { CAMERA, cameraDistanceFor } from './mascot/layout.ts';
+import { CAMERA, cameraDistanceFor, petCameraDistance } from './mascot/layout.ts';
 import { announcementForState, deriveMascotState } from './mascot/state.ts';
 import { SKINS, skinById } from './mascot/skins.ts';
 import { listGadgetConnectors, mountConnectors } from './gadgets/connectors.ts';
@@ -115,6 +115,18 @@ function ResponsiveCamera({ distance }: { distance: number }) {
   return null;
 }
 
+/**
+ * Desktop-pet quit bridge (electron/preload.cjs): present only in the
+ * Electron shell. The pet-mode quit control calls it; main.cjs turns
+ * pet:quit into app.quit(), so pressing it closes the pet completely (S2).
+ * The browser stage never renders the control, so the bridge is never
+ * needed there.
+ */
+function requestPetQuit(): void {
+  const bridge = (window as unknown as { pipPet?: { quit?: () => void } }).pipPet;
+  bridge?.quit?.();
+}
+
 export default function App() {
   // Deterministic visual-validation overrides from the URL query
   // (`?pip-state=<state>&pip-reduced-motion=1`): parsed once on boot; with no
@@ -137,7 +149,18 @@ export default function App() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-  const cameraDistance = useMemo(() => cameraDistanceFor(viewport), [viewport]);
+  // Desktop-pet mode: the Electron shell's preload sets `data-desktop-pet`
+  // on <html> before modules evaluate (preload.cjs); the browser stage
+  // (pip serve) never has it. S1: the pet renders the form at half its
+  // on-screen size — the camera doubles its distance; the browser stage
+  // keeps the solved distance exactly.
+  const desktopPet =
+    typeof document !== 'undefined' &&
+    document.documentElement.hasAttribute('data-desktop-pet');
+  const cameraDistance = useMemo(
+    () => (desktopPet ? petCameraDistance(viewport) : cameraDistanceFor(viewport)),
+    [viewport, desktopPet],
+  );
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
   // Eat-the-prompt trigger: incremented on every send so the mascot can run
   // the cosmetic eat animation. The send flow itself never waits on it.
@@ -824,6 +847,38 @@ export default function App() {
         aria-controls="prompt-panel"
         onClick={handleTogglePanel}
       />
+      {/* Desktop-pet quit control (S2): a small power button on the ball's
+          lower body, between the legs — visible without hover (the rest
+          state hides the rack, never this), keyboard reachable, and it
+          closes the pet completely through the preload's bridge (main.cjs
+          turns pet:quit into app.quit()). The browser stage never renders
+          it: the gate is the same data-desktop-pet marker Stage.tsx reads. */}
+      {desktopPet && (
+        <button
+          type="button"
+          className="pet-quit"
+          aria-label="Quit PIP"
+          title="Quit PIP"
+          onClick={requestPetQuit}
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
+            <path
+              d="M12 3v9"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              fill="none"
+            />
+            <path
+              d="M18.4 6.6a9 9 0 1 1-12.8 0"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              fill="none"
+            />
+          </svg>
+        </button>
+      )}
       <Canvas
         shadows
         dpr={[1, 2]}
