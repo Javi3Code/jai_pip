@@ -13,6 +13,13 @@
  *
  * The renderer ray-tests the visible scene on window capture, before our
  * document listeners. Only a boolean crosses the isolated DOM boundary.
+ *
+ * The prompt bridge (S3): the pet page loads over file:// and `pip serve`
+ * sends no CORS header, so the prompt cannot go same-origin like the browser
+ * stage's. `window.pipPet.prompt` hands the payload to main.cjs, which does
+ * the HTTP against the configured pip serve base URL (env PIP_SERVE_URL,
+ * default http://127.0.0.1:8798) from the main process — no Node in the
+ * page, no new dependency, no CORS surface added to the Go server.
  */
 const { contextBridge, ipcRenderer } = require('electron');
 const UI_SELECTOR = 'button, input, textarea, .prompt-panel, .session-selector, .progression-details';
@@ -89,6 +96,12 @@ document.addEventListener('mouseup', (e) => {
 // 4. Quit bridge (S2): the pet-mode quit control on the ball's lower body
 // calls this; main.cjs turns pet:quit into app.quit() — the pet closes
 // completely. Exposed through the isolated bridge only: no Node in the page.
+// 5. Prompt bridge (S3): the prompt shell submits through this — main.cjs's
+// 'pet:prompt' handler POSTs the payload to the configured pip serve base
+// URL (env PIP_SERVE_URL, default http://127.0.0.1:8798) from the main
+// process; the answer crosses back as plain data. The browser stage never
+// renders the pet UI, so the bridge is never needed there.
 contextBridge.exposeInMainWorld('pipPet', {
   quit: () => ipcRenderer.send('pet:quit'),
+  prompt: (payload) => ipcRenderer.invoke('pet:prompt', payload),
 });

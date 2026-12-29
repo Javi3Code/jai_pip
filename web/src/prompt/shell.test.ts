@@ -114,6 +114,64 @@ test('submitFailure only applies from submitting and records the honest error', 
   assert.equal(failed.response, null);
 });
 
+// S3 — honest offline state: when no pip serve is listening at the
+// configured base URL the pet states it plainly. The lifecycle stage is
+// `unavailable`, NOT `error`: the error stage (and the mascot's error face)
+// belongs to a failure the server really answered with — never to a server
+// that never answered at all.
+
+test('serverUnavailable applies from submitting: honest message, draft kept, not an error status', () => {
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+  );
+  const offline = apply(submitting, {
+    type: 'serverUnavailable',
+    error: 'pip serve is not running at http://127.0.0.1:8798 — start it with `pip serve` (connect ECONNREFUSED)',
+  });
+  assert.equal(offline.status, 'unavailable');
+  assert.notEqual(offline.status, 'error', 'an unanswered server is not an agent failure');
+  assert.equal(offline.error?.startsWith('pip serve is not running at http://127.0.0.1:8798'), true);
+  assert.equal(offline.draft, 'hi', 'the draft must survive so the user can retry');
+  assert.equal(offline.response, null);
+  assert.equal(offline.exitCode, null, 'no server answer — no exit code');
+});
+
+test('serverUnavailable is ignored outside submitting', () => {
+  assert.deepEqual(
+    apply(initialShellState, { type: 'serverUnavailable', error: 'late' }),
+    initialShellState,
+  );
+  const done = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'submitSuccess', response: 'ok', exitCode: 0 },
+  );
+  assert.deepEqual(
+    apply(done, { type: 'serverUnavailable', error: 'late' }),
+    done,
+  );
+});
+
+test('a submit from unavailable restarts the lifecycle and clears the message', () => {
+  const unavailable = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+    { type: 'serverUnavailable', error: 'pip serve is not running at http://127.0.0.1:8798' },
+  );
+  assert.equal(canSubmit(unavailable), true, 'the user can retry without retyping');
+  const retry = apply(unavailable, { type: 'submit' });
+  assert.equal(retry.status, 'submitting');
+  assert.equal(retry.error, null, 'the honest message clears on the next attempt');
+  assert.equal(retry.draft, 'hi');
+});
+
 test('a success or failure outside submitting never fakes a result', () => {
   // Idle shell: a stray success must not render as a response.
   assert.deepEqual(

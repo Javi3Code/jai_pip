@@ -16,8 +16,12 @@
  * - `submit` requires a non-blank draft; empty prompts are never sent.
  */
 
-/** Submit lifecycle of the prompt bar. */
-export type SubmitStatus = 'idle' | 'submitting' | 'done' | 'error';
+/** Submit lifecycle of the prompt bar. `unavailable` (S3, desktop pet):
+ * no pip serve was listening at the configured base URL — the prompt states
+ * it honestly and the draft survives for a retry. It is NOT `error`: the
+ * error stage (and the mascot's error face) belongs to a failure the server
+ * really answered with, never to a server that never answered at all. */
+export type SubmitStatus = 'idle' | 'submitting' | 'done' | 'error' | 'unavailable';
 
 /** Full shell state. */
 export interface ShellState {
@@ -73,6 +77,15 @@ export type ShellAction =
   | { type: 'submitSuccess'; response: string; exitCode: number }
   /** Server answered `{"ok": false, "error": ..., "exitCode": n}`. */
   | { type: 'submitFailure'; error: string; exitCode: number }
+  /**
+   * No pip serve was listening at the configured base URL (S3, desktop
+   * pet): the honest offline message is recorded and the lifecycle moves
+   * to `unavailable` — never `error`, so the mascot keeps its rest face.
+   * The draft survives so the user can retry once the server is up. Ignored
+   * unless a submit is in flight — a late offline notice can never fake a
+   * result.
+   */
+  | { type: 'serverUnavailable'; error: string }
   /**
    * TTS synthesis failed for the rendered response: record
    * the honest error naming the failing component; the response text keeps
@@ -137,6 +150,13 @@ export function shellReducer(state: ShellState, action: ShellAction): ShellState
     case 'submitFailure':
       return state.status === 'submitting'
         ? { ...state, status: 'error', response: null, error: action.error, speechError: null, exitCode: action.exitCode }
+        : state;
+    case 'serverUnavailable':
+      // Honest offline state (S3): the message renders, the draft survives
+      // for the retry, and the stage stays out of `error` — the error face
+      // belongs to a failure the server really answered with.
+      return state.status === 'submitting'
+        ? { ...state, status: 'unavailable', response: null, error: action.error, speechError: null, gadgetError: null, exitCode: null }
         : state;
     case 'ttsFailed':
       return state.open && state.status === 'done'

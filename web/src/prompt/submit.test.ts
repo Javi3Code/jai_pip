@@ -6,13 +6,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { submitPrompt } from './submit.ts';
+import {
+  submitPrompt,
+  submitPromptViaBridge,
+  type PetPromptBridge,
+  type PetPromptBridgeResult,
+} from './submit.ts';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+/** A stub bridge returning one fixed result — the network is never touched. */
+function bridgeReturning(result: PetPromptBridgeResult): PetPromptBridge {
+  return { prompt: async () => result };
 }
 
 test('success surfaces the additive session field (server-minted id)', async () => {
@@ -102,6 +112,124 @@ test('transport failure is reported honestly', async () => {
   assert.equal(result.ok, false);
   if (!result.ok) {
     assert.match(result.error, /connection refused/);
+    assert.equal(result.exitCode, 2);
+    // The same-origin browser path never marks a failure offline: the
+    // offline marker belongs to the Electron bridge path only (S3).
+    assert.equal(result.offline, undefined);
+  }
+});
+
+// S3 — the desktop pet's prompt client: it reaches pip serve through the
+// Electron main bridge (preload.cjs → main.cjs → POST /api/prompt). The
+// bridge result is injected; the network is never touched in tests.
+
+test('bridge success normalizes the frozen envelope (additive session surfaced)', async () => {
+  const result = await submitPromptViaBridge('hola', undefined, bridgeReturning({
+    reached: true,
+    status: 200,
+    body: { ok: true, response: 'hi', session: 'sess-123', exitCode: 0 },
+  }));
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.response, 'hi');
+    assert.equal(result.session, 'sess-123');
+    assert.equal(result.exitCode, 0);
+  }
+});
+
+test('the bridge body carries the held session additively (continue path)', async () => {
+  const seen: unknown[] = [];
+  const bridge: PetPromptBridge = {
+    prompt: async (payload) => {
+      seen.push(payload);
+      return { reached: true, status: 200, body: { ok: true, response: 'ok', session: 'sess-old', exitCode: 0 } };
+    },
+  };
+  const result = await submitPromptViaBridge('more work', 'sess-old', bridge);
+  assert.deepEqual(seen, [{ prompt: 'more work', session: 'sess-old' }]);
+  assert.equal(result.ok, true);
+});
+
+test('without a held session the bridge body is exactly {prompt}', async () => {
+  const seen: unknown[] = [];
+  const bridge: PetPromptBridge = {
+    prompt: async (payload) => {
+      seen.push(payload);
+      return { reached: true, status: 200, body: { ok: true, response: 'ok', exitCode: 0 } };
+    },
+  };
+  await submitPromptViaBridge('hola', '', bridge);
+  await submitPromptViaBridge('hola', undefined, bridge);
+  assert.deepEqual(seen, [{ prompt: 'hola' }, { prompt: 'hola' }]);
+});
+
+test('a failure the server really answered is a plain failure, never offline', async () => {
+  const result = await submitPromptViaBridge('hola', undefined, bridgeReturning({
+    reached: true,
+    status: 400,
+    body: { ok: false, error: 'prompt request: session busy "x"', exitCode: 1 },
+  }));
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.offline, undefined, 'a server-answered failure is not an offline state');
+    assert.match(result.error, /session busy/);
+    assert.equal(result.exitCode, 1);
+  }
+});
+
+test('no server listening is an honest offline failure naming the URL', async () => {
+  const result = await submitPromptViaBridge('hola', undefined, bridgeReturning({
+    reached: false,
+    url: 'http://127.0.0.1:8798',
+    detail: 'connect ECONNREFUSED 127.0.0.1:8798',
+  }));
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.offline, true, 'the pet must not read this as an agent failure');
+    assert.equal(result.exitCode, 2);
+    assert.match(result.error, /pip serve is not running at http:\/\/127\.0\.0\.1:8798/);
+    assert.match(result.error, /not running/);
+    assert.match(result.error, /ECONNREFUSED/);
+  }
+});
+
+test('a non-JSON bridge body is an honest invalid-response failure', async () => {
+  const result = await submitPromptViaBridge('hola', undefined, bridgeReturning({
+    reached: true,
+    status: 502,
+    body: null,
+  }));
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.offline, undefined);
+    assert.match(result.error, /invalid response from \/api\/prompt \(HTTP 502\)/);
+    assert.equal(result.exitCode, 2);
+  }
+});
+
+test('an unexpected bridge body stays honest, never a fake success', async () => {
+  const result = await submitPromptViaBridge('hola', undefined, bridgeReturning({
+    reached: true,
+    status: 200,
+    body: { ok: true },
+  }));
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.match(result.error, /unexpected response from \/api\/prompt \(HTTP 200\)/);
+  }
+});
+
+test('a throwing bridge is reported honestly, never offline', async () => {
+  const bridge: PetPromptBridge = {
+    prompt: async () => {
+      throw new Error('No handler registered for "pet:prompt"');
+    },
+  };
+  const result = await submitPromptViaBridge('hola', undefined, bridge);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.offline, undefined, 'a broken bridge is not proof the server is down');
+    assert.match(result.error, /No handler registered/);
     assert.equal(result.exitCode, 2);
   }
 });

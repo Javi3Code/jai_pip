@@ -14,10 +14,25 @@
  * Desktop-pet mode is signalled to the renderer by preload.cjs, which sets
  * `data-desktop-pet` on <html>; index.css and mascot/Stage.tsx read it to
  * drop the opaque dark stage so the desktop shows through (S2).
+ *
+ * The pet's prompt (S3): the renderer cannot POST same-origin (the page
+ * loads over file://) and `pip serve` sends no CORS header, so a file://
+ * page cannot reach the Go server directly. The prompt is therefore routed
+ * through this main process: preload.cjs exposes `window.pipPet.prompt`,
+ * and the 'pet:prompt' handler below does the HTTP with Node's http/https
+ * (no new dependency, and no CORS surface is added to the Go server). The
+ * base URL is `http://127.0.0.1:8798` by default — pip serve's default
+ * listen address — configurable through the shell with env PIP_SERVE_URL
+ * (an http(s) URL; an unusable value falls back to the default). When
+ * nothing listens there the renderer states it honestly (naming the URL and
+ * that `pip serve` is not running) and the pet keeps its rest face: the
+ * error face belongs to a failure the server really answered with.
  */
 const { app, BrowserWindow, globalShortcut, ipcMain, screen } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { request: httpRequest } = require('node:http');
+const { request: httpsRequest } = require('node:https');
 
 // Pet window size in px. The mascot's apparent size is fixed by the app
 // camera (fov/distance in App.tsx), so this only sets how much transparent
@@ -30,6 +45,93 @@ const SCREEN_MARGIN = 24;
 
 // Quit shortcut — global, so it works even when the pet is not focused.
 const QUIT_ACCELERATOR = 'CommandOrControl+Shift+Q';
+
+// The pip serve base URL the pet's prompt reaches (S3): pip serve's default
+// listen address, overridable through the shell with env PIP_SERVE_URL.
+const DEFAULT_SERVE_URL = 'http://127.0.0.1:8798';
+
+/**
+ * Resolve the configured pip serve base URL: env PIP_SERVE_URL when it is a
+ * usable http(s) URL, else the default. Read per request, so a relaunch-free
+ * reconfiguration works and an unusable value falls back to the default
+ * instead of sending a request that can never succeed.
+ */
+function resolveServeUrl() {
+  const declared = String(process.env.PIP_SERVE_URL || '').trim();
+  if (!declared) return DEFAULT_SERVE_URL;
+  try {
+    const url = new URL(declared);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return DEFAULT_SERVE_URL;
+  } catch {
+    return DEFAULT_SERVE_URL;
+  }
+  return declared.replace(/\/+$/, '');
+}
+
+/**
+ * POST one prompt to the configured pip serve base URL with Node's
+ * http/https from the main process (S3). Answers the renderer's frozen
+ * bridge shape: `{reached: true, status, body}` when the server answered
+ * (`body` is the parsed JSON, null when the body was not JSON), or
+ * `{reached: false, url, detail}` when nothing was listening / the request
+ * failed before any answer — the renderer turns that into the honest
+ * "pip serve is not running" state, never a raw transport failure and never
+ * a silent hang (a refused connection fails at once).
+ */
+function requestServePrompt(payload, serveUrl) {
+  const body = JSON.stringify(payload);
+  return new Promise((resolve) => {
+    const offline = (err) =>
+      resolve({
+        reached: false,
+        url: serveUrl,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    let target;
+    let request;
+    try {
+      target = new URL('/api/prompt', serveUrl);
+      request = target.protocol === 'https:' ? httpsRequest : httpRequest;
+    } catch (err) {
+      offline(err);
+      return;
+    }
+    let req;
+    try {
+      req = request(
+        target,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body),
+          },
+        },
+        (res) => {
+          let data = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            data += chunk;
+          });
+          res.on('end', () => {
+            let parsed = null;
+            try {
+              parsed = JSON.parse(data);
+            } catch {
+              // Not JSON: the renderer reports the invalid body honestly.
+            }
+            resolve({ reached: true, status: res.statusCode, body: parsed });
+          });
+        },
+      );
+    } catch (err) {
+      offline(err);
+      return;
+    }
+    req.on('error', offline);
+    req.end(body);
+  });
+}
 
 /** @type {BrowserWindow | null} */
 let petWindow = null;
@@ -85,6 +187,27 @@ function createPetWindow() {
     dragState = null;
   });
 }
+
+// The pet's prompt bridge (S3): the renderer's prompt shell reaches pip
+// serve through here. The handler validates the payload (an invalid one is
+// an honest rejection, never a fabricated run) and does the HTTP against the
+// configured base URL — see requestServePrompt above.
+ipcMain.handle('pet:prompt', (event, payload) => {
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    typeof payload.prompt !== 'string' ||
+    payload.prompt.trim().length === 0
+  ) {
+    return Promise.reject(new Error('pet:prompt expects {"prompt": "<text>"}'));
+  }
+  if (payload.session !== undefined && typeof payload.session !== 'string') {
+    return Promise.reject(new Error('pet:prompt "session" must be a string'));
+  }
+  const forwarded = { prompt: payload.prompt };
+  if (payload.session !== undefined) forwarded.session = payload.session;
+  return requestServePrompt(forwarded, resolveServeUrl());
+});
 
 // Cursor state from the preload: re-enable mouse events only while the
 // pointer is over the mascot or its UI; everywhere else the window is

@@ -288,6 +288,88 @@ app.whenReady().then(async () => {
             assert(await toolsVisible());
             assert(await wc.executeJavaScript(`!!document.querySelector('.prompt-input')`));
             console.log({ mode, dwell, visor: true, visible: win.isVisible(), alwaysOnTop: win.isAlwaysOnTop(), size: image.getSize() });
+            // S3 end to end (offline, loopback only): the pet's prompt reaches
+            // pip serve through the real main.cjs bridge — preload's
+            // window.pipPet.prompt → the 'pet:prompt' handler → Node's
+            // http/https. A loopback stub answers POST /api/prompt with the
+            // frozen success envelope; then, with nothing listening at the
+            // configured URL, the prompt states it honestly (naming the URL
+            // and that `pip serve` is not running), the draft survives for
+            // the retry, nothing hangs in the busy state, and the mascot
+            // keeps its rest face — the error face belongs to a failure the
+            // server really answered with, never to an absent server.
+            {
+              const http = require('node:http');
+              let stubBody = null;
+              const stub = http.createServer((req, res) => {
+                let data = '';
+                req.on('data', (chunk) => { data += chunk; });
+                req.on('end', () => {
+                  if (req.method === 'POST' && req.url === '/api/prompt') {
+                    stubBody = JSON.parse(data);
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: true, response: 'stub-ok', session: 'stub-session', exitCode: 0 }));
+                    return;
+                  }
+                  res.writeHead(404, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ ok: false, error: 'unexpected route', exitCode: 1 }));
+                });
+              });
+              await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
+              const stubUrl = `http://127.0.0.1:${stub.address().port}`;
+              // A port that was listening a moment ago and is dead now: the
+              // honest offline state must name it, not hang on it.
+              const dead = http.createServer();
+              await new Promise((resolve) => dead.listen(0, '127.0.0.1', resolve));
+              const deadUrl = `http://127.0.0.1:${dead.address().port}`;
+              dead.close();
+              const type = (text) => wc.executeJavaScript(`(() => {
+                const el = document.querySelector('.prompt-input');
+                const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+                set.call(el, ${JSON.stringify(text)});
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+              })()`);
+              const send = () => wc.executeJavaScript(`document.querySelector('.prompt-send').click()`);
+              const mascot = () => wc.executeJavaScript(`document.querySelector('.stage').dataset.mascotState`);
+              const until = async (code, label) => {
+                for (let i = 0; i < 80; i++) {
+                  if (await wc.executeJavaScript(`(() => { ${code} })()`)) return;
+                  await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+                assert.fail(`timed out waiting for ${label}`);
+              };
+              try {
+                // 1. The stub server answers: the response renders, and the
+                // stub received the exact frozen body {"prompt": "..."} — no
+                // session is held at the first send, so no session key.
+                process.env.PIP_SERVE_URL = stubUrl;
+                await type('hola');
+                await send();
+                await until(`return document.querySelector('.prompt-response')?.textContent === 'stub-ok'`, 'the stub response');
+                assert(stubBody !== null && stubBody.prompt === 'hola' && stubBody.session === undefined,
+                  `the bridge did not forward {"prompt":"hola"} (got ${JSON.stringify(stubBody)})`);
+                assert.notEqual(await mascot(), 'error', 'a server-answered success must not show the error face');
+                // 2. Nothing listens at the configured URL: the prompt states
+                // it honestly, the draft survives, nothing hangs, and the
+                // pet keeps its rest face (S3).
+                process.env.PIP_SERVE_URL = deadUrl;
+                await type('otra vez');
+                await send();
+                await until(`return !!document.querySelector('.prompt-error')`, 'the honest offline message');
+                const error = await wc.executeJavaScript(`document.querySelector('.prompt-error').textContent`);
+                assert(error.includes(deadUrl) && error.includes('pip serve') && error.includes('not running'),
+                  `the offline message must name the URL and pip serve, got: ${error}`);
+                assert.equal(await mascot(), 'prompt-open', 'an absent server must not put the pet in the error face');
+                assert.equal(await wc.executeJavaScript(`document.querySelector('.prompt-input').value`), 'otra vez',
+                  'the draft must survive so the user can retry');
+                assert(!(await wc.executeJavaScript(`!!document.querySelector('.prompt-busy')`)),
+                  'the offline submit must not hang in the busy state');
+                console.log({ s3: { stub: 'stub-ok', offlineError: error, mascot: await mascot() } });
+              } finally {
+                delete process.env.PIP_SERVE_URL;
+                stub.close();
+              }
+            }
             // S2 end to end: the pet's quit control closes the pet completely
             // — the real main.cjs handler turns pet:quit into app.quit().
             assert(await wc.executeJavaScript(`!!document.querySelector('.pet-quit')`),
@@ -335,6 +417,22 @@ app.whenReady().then(async () => {
     } finally {
       win.destroy();
     }
+  }
+  // S3 end to end: the shell probe — the real main.cjs prompt bridge, the
+  // real preload, the real pet window — runs as a child process (offline:
+  // loopback stub and a dead port only). A non-zero exit fails this run.
+  {
+    const { spawn } = require('node:child_process');
+    await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(__dirname, 'presence.test.cjs'), '--shell-probe'], { stdio: 'inherit' });
+      const guard = setTimeout(() => { child.kill('SIGKILL'); }, 120000);
+      child.on('error', (err) => { clearTimeout(guard); reject(err); });
+      child.on('exit', (code, signal) => {
+        clearTimeout(guard);
+        if (code === 0) resolve();
+        else reject(new Error(`shell probe child exited (${code ?? signal})`));
+      });
+    });
   }
   app.quit();
 }).catch((error) => { console.error(error); process.exitCode = 1; app.exit(1); });

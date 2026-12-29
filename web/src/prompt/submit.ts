@@ -19,6 +19,19 @@
  * the server really returned a usable one (a non-empty string); a missing or
  * malformed field stays `undefined` — never fabricated. The frozen envelope
  * stays exact: the field is consumed additively, never diverged from.
+ *
+ * The desktop pet (S3) cannot use the same-origin path: the pet page loads
+ * over file:// and `pip serve` sends no CORS header, so a file:// page
+ * cannot POST to it directly. The pet's prompt is routed through the
+ * Electron main process instead — preload.cjs exposes `window.pipPet.prompt`
+ * and main.cjs does the HTTP against the configured pip serve base URL
+ * (default http://127.0.0.1:8798, env PIP_SERVE_URL). `submitPromptViaBridge`
+ * below is that client: it normalises the same frozen envelope and adds one
+ * honest distinction — when nothing was listening at the configured URL,
+ * the failure carries `offline: true` and names the URL, so the pet states
+ * that plainly instead of showing the error face (which belongs to a
+ * failure the server really answered with). The browser stage keeps
+ * `submitPrompt` and its exact error texts unchanged.
  */
 
 export interface PromptSuccess {
@@ -37,6 +50,14 @@ export interface PromptFailure {
   ok: false;
   error: string;
   exitCode: number;
+  /**
+   * Honest offline marker (S3, desktop pet only): true when the configured
+   * pip serve base URL was never reachable — the server never answered.
+   * The pet renders this plainly and keeps its rest face; the error face
+   * belongs to a failure the server really answered with. Never set by the
+   * same-origin browser path.
+   */
+  offline?: boolean;
 }
 
 export type PromptResult = PromptSuccess | PromptFailure;
@@ -44,8 +65,60 @@ export type PromptResult = PromptSuccess | PromptFailure;
 /** Exit code the mini loop uses for loop/transport failures. */
 const TRANSPORT_EXIT_CODE = 2;
 
+/**
+ * The Electron-shell prompt bridge (S3): preload.cjs exposes
+ * `window.pipPet.prompt`, which main.cjs answers by POSTing the payload to
+ * the configured pip serve base URL with Node's http/https from the main
+ * process (the file:// page cannot POST same-origin and the server sends no
+ * CORS header — no new CORS surface is added to the Go server).
+ */
+export interface PetPromptBridge {
+  prompt(payload: { prompt: string; session?: string }): Promise<PetPromptBridgeResult>;
+}
+
+/**
+ * One bridge answer: either the server answered (`reached: true` — the HTTP
+ * status and the parsed JSON body; `body` is null when the body was not
+ * JSON), or the configured base URL was not reachable at all
+ * (`reached: false` — the URL and the transport detail, e.g. connection
+ * refused). Never a fabricated middle ground.
+ */
+export type PetPromptBridgeResult =
+  | { reached: true; status: number; body: unknown }
+  | { reached: false; url: string; detail: string };
+
 function asNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Normalise one parsed `/api/prompt` body against the frozen envelope —
+ * shared by the same-origin client and the pet bridge client, so both
+ * normalisations stay byte-identical. Anything that is not a well-formed
+ * ok:true body becomes an honest failure (exit code 2), never a fake
+ * success.
+ */
+function normalizePromptBody(body: unknown, status: number): PromptResult {
+  if (typeof body === 'object' && body !== null) {
+    const b = body as Record<string, unknown>;
+    if (b.ok === true && typeof b.response === 'string') {
+      // The additive "session" field (E1-b) is surfaced only when the server
+      // really returned a usable id — a missing/empty/non-string field stays
+      // undefined, never fabricated.
+      const session = typeof b.session === 'string' && b.session.length > 0 ? b.session : undefined;
+      const success: PromptSuccess = { ok: true, response: b.response, exitCode: asNumber(b.exitCode, 0) };
+      if (session !== undefined) success.session = session;
+      return success;
+    }
+    if (b.ok === false && typeof b.error === 'string') {
+      return { ok: false, error: b.error, exitCode: asNumber(b.exitCode, TRANSPORT_EXIT_CODE) };
+    }
+  }
+  return {
+    ok: false,
+    error: `unexpected response from /api/prompt (HTTP ${status})`,
+    exitCode: TRANSPORT_EXIT_CODE,
+  };
 }
 
 /**
@@ -90,25 +163,60 @@ export async function submitPrompt(
     };
   }
 
-  if (typeof body === 'object' && body !== null) {
-    const b = body as Record<string, unknown>;
-    if (b.ok === true && typeof b.response === 'string') {
-      // The additive "session" field (E1-b) is surfaced only when the server
-      // really returned a usable id — a missing/empty/non-string field stays
-      // undefined, never fabricated.
-      const session = typeof b.session === 'string' && b.session.length > 0 ? b.session : undefined;
-      const success: PromptSuccess = { ok: true, response: b.response, exitCode: asNumber(b.exitCode, 0) };
-      if (session !== undefined) success.session = session;
-      return success;
-    }
-    if (b.ok === false && typeof b.error === 'string') {
-      return { ok: false, error: b.error, exitCode: asNumber(b.exitCode, TRANSPORT_EXIT_CODE) };
-    }
+  return normalizePromptBody(body, res.status);
+}
+
+/**
+ * The desktop pet's prompt client (S3): submits through the Electron main
+ * bridge to the configured pip serve base URL instead of the same-origin
+ * path the browser stage keeps. The bridge implementation is injectable for
+ * tests; the network is never touched in tests. Normalisation of the frozen
+ * envelope is shared with the same-origin client (normalizePromptBody). An
+ * unreachable base URL is an honest offline failure — it names the URL and
+ * carries `offline: true` so the UI can state plainly that `pip serve` is
+ * not running, without the error face and without a broken fetch surfacing
+ * as a raw transport failure.
+ */
+export async function submitPromptViaBridge(
+  prompt: string,
+  session: string | undefined,
+  bridge: PetPromptBridge,
+): Promise<PromptResult> {
+  const payload =
+    session !== undefined && session.length > 0 ? { prompt, session } : { prompt };
+  let result: PetPromptBridgeResult;
+  try {
+    result = await bridge.prompt(payload);
+  } catch (err) {
+    // The bridge itself failed (e.g. no handler): honest failure — but not
+    // an offline claim, because a broken bridge is no proof the server is
+    // down.
+    const detail = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: `prompt bridge failure: ${detail}`,
+      exitCode: TRANSPORT_EXIT_CODE,
+    };
   }
 
-  return {
-    ok: false,
-    error: `unexpected response from /api/prompt (HTTP ${res.status})`,
-    exitCode: TRANSPORT_EXIT_CODE,
-  };
+  if (!result.reached) {
+    return {
+      ok: false,
+      offline: true,
+      error: `pip serve is not running at ${result.url} — start it with \`pip serve\` (${result.detail})`,
+      exitCode: TRANSPORT_EXIT_CODE,
+    };
+  }
+
+  if (result.body === null) {
+    // The server answered but the body was not JSON — the same honest
+    // invalid-response failure the same-origin client reports.
+    return {
+      ok: false,
+      error: `invalid response from /api/prompt (HTTP ${result.status})`,
+      exitCode: TRANSPORT_EXIT_CODE,
+    };
+  }
+
+  return normalizePromptBody(result.body, result.status);
 }

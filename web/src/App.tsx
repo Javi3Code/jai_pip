@@ -14,7 +14,7 @@ import { createCopyGadget } from './gadgets/copy.ts';
 import { createNewSessionGadget, createSessionsGadget } from './gadgets/sessions.ts';
 import { createSkinsGadget, SKINS_GADGET_ID } from './gadgets/skins.ts';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
-import { submitPrompt } from './prompt/submit.ts';
+import { submitPrompt, submitPromptViaBridge, type PetPromptBridge } from './prompt/submit.ts';
 import { genericPillDescriptor } from './rack/index.ts';
 import { listGadgets, pressGadget, registerGadget, subscribe } from './rack/registry.ts';
 import {
@@ -161,6 +161,21 @@ export default function App() {
     () => (desktopPet ? petCameraDistance(viewport) : cameraDistanceFor(viewport)),
     [viewport, desktopPet],
   );
+  /**
+   * Desktop-pet prompt bridge (S3): the Electron shell's preload exposes
+   * `window.pipPet.prompt`, answered by main.cjs's 'pet:prompt' handler,
+   * which POSTs to the configured pip serve base URL (default
+   * http://127.0.0.1:8798, env PIP_SERVE_URL) from the main process. The
+   * pet page loads over file:// and the Go server sends no CORS header, so
+   * the prompt cannot go same-origin like the browser stage's — the bridge
+   * is the pet's only route, and it never adds a CORS surface. The browser
+   * stage has no bridge and keeps its same-origin path exactly.
+   */
+  const petPromptBridge = useMemo<PetPromptBridge | undefined>(() => {
+    if (!desktopPet) return undefined;
+    const bridge = (window as unknown as { pipPet?: { prompt?: PetPromptBridge['prompt'] } }).pipPet;
+    return typeof bridge?.prompt === 'function' ? { prompt: bridge.prompt } : undefined;
+  }, [desktopPet]);
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
   // Eat-the-prompt trigger: incremented on every send so the mascot can run
   // the cosmetic eat animation. The send flow itself never waits on it.
@@ -398,11 +413,24 @@ export default function App() {
       // the body is exactly the original {prompt} and the server mints a
       // fresh session and returns its id.
       const session = sessionStoreRef.current.currentId ?? undefined;
-      void submitPrompt(text, session).then((result) => {
+      // Desktop pet (S3): the prompt reaches pip serve through the
+      // Electron main-process bridge; the browser stage keeps the
+      // same-origin POST exactly as before.
+      const send =
+        petPromptBridge !== undefined
+          ? submitPromptViaBridge(text, session, petPromptBridge)
+          : submitPrompt(text, session);
+      void send.then((result) => {
         dispatch(
           result.ok
             ? { type: 'submitSuccess', response: result.response, exitCode: result.exitCode }
-            : { type: 'submitFailure', error: result.error, exitCode: result.exitCode },
+            : result.offline
+              ? // No pip serve was listening (S3): the honest offline
+                // message renders and the mascot keeps its rest face — the
+                // error face belongs to a failure the server really
+                // answered with, never to an absent server.
+                { type: 'serverUnavailable', error: result.error }
+              : { type: 'submitFailure', error: result.error, exitCode: result.exitCode },
         );
         // E1-b: adopt the run's session id when the UI held none and the
         // server returned one (the additive "session" field — the
@@ -438,7 +466,7 @@ export default function App() {
         }
       });
     },
-    [speak, refreshSessions, fireJuice],
+    [speak, refreshSessions, fireJuice, petPromptBridge],
   );
 
   const submit = useCallback(() => {
@@ -583,9 +611,11 @@ export default function App() {
   }, [failCapture, voiceSend]);
 
   // After a submit settles, focus returns to the panel textarea so the next
-  // prompt can be typed without reaching for the mouse.
+  // prompt can be typed without reaching for the mouse. An honest offline
+  // attempt (S3) refocuses too: the draft survived and the retry is one
+  // press away.
   useEffect(() => {
-    if (state.status === 'done' || state.status === 'error') {
+    if (state.status === 'done' || state.status === 'error' || state.status === 'unavailable') {
       textareaRef.current?.focus();
     }
   }, [state.status]);
@@ -1486,7 +1516,7 @@ export default function App() {
           {state.gadgetError !== null && (
             <div className="prompt-gadget-error" aria-live="polite">{state.gadgetError}</div>
           )}
-          {state.status === 'error' && state.error !== null && (
+          {(state.status === 'error' || state.status === 'unavailable') && state.error !== null && (
             <div className="prompt-error" aria-live="polite">{state.error}</div>
           )}
         </section>
