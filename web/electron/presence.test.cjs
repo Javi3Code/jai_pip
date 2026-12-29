@@ -17,6 +17,41 @@ ipcMain.on('pet:cursor', (_, active) => cursor.push(active));
 const quits = [];
 ipcMain.on('pet:quit', () => quits.push(true));
 
+// S4 probe handler: check() mode owns the process, so it answers the pet
+// prompt bridge itself with a deliberately LONG response — the overlap
+// assertion measures the real rects at any response length. The delay keeps
+// the submit in flight while the probe presses a gadget, so the honest
+// gadget failure lands alongside the long response (the work award that
+// would unlock a second skin only applies once the result resolves).
+// The shell-probe child runs the real main.cjs handler — never register twice.
+if (!process.argv.includes('--shell-probe')) {
+  const LONG_RESPONSE = Array.from(
+    { length: 40 },
+    (_, i) => `response line ${i + 1}: ${'x'.repeat(60)}`,
+  ).join('\n');
+  ipcMain.handle('pet:prompt', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return { reached: true, status: 200, body: { ok: true, response: LONG_RESPONSE, exitCode: 0 } };
+  });
+}
+
+/** The honest skins failure text (S4): kept intact — surfaced at the rack, never softened. */
+const S4_FAILURE =
+  'skins gadget: no other skins unlocked yet — earn achievements, keep a streak and complete quests to unlock more';
+
+/** Count rects that overlap `panel` (zero-area rects never overlap). */
+function overlapCount(rects, panel) {
+  return rects.filter(
+    (r) =>
+      r.width > 0 &&
+      r.height > 0 &&
+      r.left < panel.right &&
+      r.right > panel.left &&
+      r.top < panel.bottom &&
+      r.bottom > panel.top,
+  ).length;
+}
+
 /** Bounding box of the opaque (alpha > 240) pixels of a captured bitmap. */
 function opaqueBox(bmp) {
   let left = Number.MAX_SAFE_INTEGER, right = -1, top = Number.MAX_SAFE_INTEGER, bottom = -1;
@@ -56,9 +91,16 @@ async function check(mode) {
     return image.toBitmap();
   }
   try {
-    await win.loadFile(path.join(__dirname, '../dist/index.html'), {
-      query: { 'pip-controls': mode, 'pip-reduced-motion': '0' },
-    });
+    const query = { 'pip-controls': mode, 'pip-reduced-motion': '0' };
+    await win.loadFile(path.join(__dirname, '../dist/index.html'), { query });
+    // S4: every mode starts from a fresh save. A long response records real
+    // work, which unlocks the second skin (the 'first-steps' achievement) —
+    // and a persisted meta save would turn a later pass's skins press into a
+    // successful switch instead of the honest failure the rule pins. Clear
+    // and reload so both passes see the fresh save (only the default skin
+    // unlocked).
+    await evaluate('localStorage.clear()');
+    await win.loadFile(path.join(__dirname, '../dist/index.html'), { query });
     await frames(10);
     const state = await evaluate(`({pet:document.documentElement.hasAttribute('data-desktop-pet'),
       canvas:!!document.querySelector('.stage canvas'), background:getComputedStyle(document.body).backgroundColor})`);
@@ -200,6 +242,93 @@ async function check(mode) {
     assert.equal(collisions, 0, 'controls occluded or outside window');
     assert(await evaluate(`Array.from(document.querySelectorAll('.pet-rack > button')).every(b => b.getBoundingClientRect().bottom < 100)`), 'rack covers the headset');
     assert(await evaluate(`document.querySelector('.prompt-panel').getBoundingClientRect().top > 410`), 'empty prompt covers the feet');
+    // S4: the rack never covers the prompt panel — at rest AND at any
+    // response length — and a gadget failure surfaces at the gadget
+    // surface (the rack status region), never as a line inside the panel.
+    // The rects below are the real measured layout, not the CSS. Evidence
+    // is captured first (both passes) so one run shows every defect, then
+    // asserted with exact messages.
+    const rectScript = `(el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; }`;
+    const measure = async () => evaluate(`(() => {
+      const rect = ${rectScript};
+      const panelEl = document.querySelector('.prompt-panel');
+      const panel = panelEl ? rect(panelEl) : null;
+      const status = document.querySelector('.gadget-status');
+      const legacy = document.querySelector('.prompt-gadget-error');
+      const rackItems = [...document.querySelectorAll('.pet-rack > *')]
+        .map(rect)
+        .filter((r) => r.width > 0 && r.height > 0);
+      const overlaps = (r) => panel !== null &&
+        r.left < panel.right && r.right > panel.left && r.top < panel.bottom && r.bottom > panel.top;
+      return {
+        panel,
+        rackOverlapsPanel: rackItems.filter(overlaps).length,
+        statusOverlapsPanel: status ? overlaps(rect(status)) : null,
+        statusText: status ? status.textContent : null,
+        statusInPanel: status ? status.closest('.prompt-panel') !== null : null,
+        statusInRack: status ? status.closest('.pet-rack') !== null : null,
+        statusAnnounced: status
+          ? status.getAttribute('role') === 'status' || status.getAttribute('aria-live') === 'polite'
+          : null,
+        legacyInPanel: legacy ? legacy.closest('.prompt-panel') !== null : false,
+        legacyText: legacy ? legacy.textContent : null,
+        mascot: document.querySelector('.stage').dataset.mascotState,
+        responseLength: document.querySelector('.prompt-response')?.textContent.length ?? 0,
+        responseContained: (() => {
+          const el = document.querySelector('.prompt-response');
+          return el ? el.scrollHeight > el.clientHeight : null;
+        })(),
+      };
+    })()`);
+    // Pass 1 — a fresh save holds only the default skin, so the skins press
+    // is an honest failure: it must surface at the rack, announced, never
+    // inside the prompt panel, and never invent a face (S3/S4).
+    await evaluate(`document.querySelector('.skins-gadget').click()`);
+    await frames(3);
+    const s4 = await measure();
+    console.log({ s4 });
+    // Pass 2 — any response length: a long answer (the probe's own delayed
+    // 'pet:prompt' handler) must never let the panel grow into the rack.
+    // The skins press lands while the submit is in flight, so the honest
+    // failure (still one unlocked skin) coexists with the long response.
+    await evaluate(`(() => {
+      const el = document.querySelector('.prompt-input');
+      const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+      set.call(el, 'respuesta muy larga');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await evaluate(`document.querySelector('.prompt-send').click()`);
+    await frames(2);
+    await evaluate(`document.querySelector('.skins-gadget').click()`);
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate(`document.querySelector('.prompt-response')?.textContent.startsWith('response line 1')`)) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    await frames(3);
+    const s4Long = await measure();
+    console.log({ s4Long });
+    // S4 rule 1: the rack (pills + status row) never covers the panel.
+    assert.equal(s4.rackOverlapsPanel, 0, 'the rack covers the prompt panel');
+    // S4 rule 2: the gadget failure lives at the gadget surface — the
+    // honest text intact, announced, not inside the prompt panel; the
+    // .prompt-gadget-error block inside the panel is gone.
+    assert.equal(s4.statusText, S4_FAILURE, 'the honest skins failure text must surface intact at the rack');
+    assert.equal(s4.statusInPanel, false, 'the gadget failure must not render inside the prompt panel');
+    assert.equal(s4.statusInRack, true, 'the gadget failure must surface at the rack');
+    assert.equal(s4.statusAnnounced, true, 'the gadget failure must be announced (aria-live or equivalent)');
+    assert.equal(s4.legacyInPanel, false, 'the .prompt-gadget-error block inside the prompt panel must be gone');
+    // S3/S4: the amber «0 !» visor belongs to the mascot `error` state only
+    // — a gadget failure (and an unanswered server) never invents that face.
+    assert.equal(s4.mascot, 'prompt-open', 'a gadget failure must not put the pet in the error face');
+    // S4 rule 1 at any response length: the long response scrolls inside
+    // the capped panel; nothing in the rack band touches it.
+    assert(s4Long.responseLength > 1000, `the long response must really render (got ${s4Long.responseLength} chars)`);
+    assert.equal(s4Long.rackOverlapsPanel, 0, 'the rack covers the prompt panel with a long response');
+    assert(s4Long.panel !== null && s4Long.panel.top >= 150,
+      `the long panel must stay clear of the rack band (top ${s4Long.panel?.top})`);
+    assert.equal(s4Long.responseContained, true, 'the long response must scroll inside its box, never grow the panel');
+    assert.equal(s4Long.statusText, S4_FAILURE, 'the honest gadget failure survives the submit alongside the long response');
+    assert.equal(s4Long.statusOverlapsPanel, false, 'the gadget status covers the prompt panel');
     await evaluate(`document.querySelector('.prompt-close').click()`);
     await move(3, 3);
     await evaluate(`document.activeElement.blur(); new Promise(done => setTimeout(() => done(true), 850))`);
@@ -414,6 +543,12 @@ app.whenReady().then(async () => {
       assert(state.canvas, 'the browser stage did not mount the mascot');
       assert.equal(state.pet, false, 'the browser stage must not carry the pet marker');
       assert.equal(state.quit, false, 'the browser stage gains no quit control');
+      // S4: the browser stage shares the rack/panel CSS with the pet and
+      // keeps the same honesty — no gadget-failure surface paints at rest
+      // (no gadget failure has been reported there), and the in-panel
+      // .prompt-gadget-error block is gone there too.
+      assert.equal(await wc.executeJavaScript(`document.querySelectorAll('.gadget-status, .prompt-gadget-error').length`), 0,
+        'the browser stage renders no gadget-failure surface at rest');
     } finally {
       win.destroy();
     }

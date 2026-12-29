@@ -423,6 +423,28 @@ test('closing the shell after a gadget failure returns to rest', () => {
   assert.deepEqual(apply(done, { type: 'close' }), initialShellState);
 });
 
+// S4: the rack-status flow the probe pins — a gadget press while a submit
+// is in flight records the honest failure, and the server's success keeps
+// it (only a NEW submit clears it), so the failure surfaces at the rack
+// alongside the response instead of being lost.
+test('gadgetFailed applies while a submit is in flight and survives its success', () => {
+  const submitting = apply(
+    initialShellState,
+    { type: 'open' },
+    { type: 'draft', text: 'hi' },
+    { type: 'submit' },
+  );
+  const failed = apply(submitting, {
+    type: 'gadgetFailed',
+    error: 'skins gadget: no other skins unlocked yet',
+  });
+  assert.equal(failed.gadgetError, 'skins gadget: no other skins unlocked yet');
+  const done = apply(failed, { type: 'submitSuccess', response: 'ok', exitCode: 0 });
+  assert.equal(done.status, 'done');
+  assert.equal(done.gadgetError, 'skins gadget: no other skins unlocked yet',
+    'a successful answer never hides a gadget failure');
+});
+
 test('reopening after a completed run starts fresh', () => {
   const done = apply(
     initialShellState,

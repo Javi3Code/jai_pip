@@ -65,15 +65,35 @@ html[data-desktop-pet] .pet-rack > button:is(:hover, :focus-visible) {
 html[data-desktop-pet] .pet-rack .stt-leader,
 html[data-desktop-pet] .pet-rack .progression-bar { display: none; }
 html[data-desktop-pet] .pet-rack > button { gap: 6px; }
+/* S4: the honest gadget failure lives at the gadget surface — inside the
+ * rack it joins the rows as its own full-width status row (fixed-positioned
+ * siblings are out of flow in the browser stage; here the rack is the flex
+ * container and the pill is an in-flow item). */
+html[data-desktop-pet] .pet-rack .gadget-status {
+  position: static;
+  transform: none;
+  flex: 0 0 100%;
+  max-width: none;
+}
 html[data-desktop-pet] .prompt-panel {
   bottom: 9px;
+  /* S4: the rack floats at the top of the window (two pill rows plus the
+   * gadget status row) and must NEVER cover the panel at any response
+   * length: the panel is capped below that band (border-box: the cap is
+   * the real on-screen height) and a long response scrolls inside its own
+   * box instead of growing up into the rack. */
+  box-sizing: border-box;
+  max-height: calc(100vh - 175px);
   padding: 9px 14px;
   background: rgba(11, 18, 30, 0.96);
   border-color: rgba(125, 225, 255, 0.65);
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.2);
   font: 14px/1.35 system-ui, sans-serif;
 }
-html[data-desktop-pet] .prompt-row { align-items: center; }
+html[data-desktop-pet] .prompt-row { align-items: center; flex: none; }
+/* S4: the response is the flexible box — a long answer scrolls inside it,
+ * the capped panel never grows into the rack (the input row stays fixed). */
+html[data-desktop-pet] .prompt-response { min-height: 0; overflow-y: auto; }
 html[data-desktop-pet] .prompt-input { height: 30px; padding: 3px; box-sizing: border-box; }
 html[data-desktop-pet] .session-selector { top: 96px; max-height: 55vh; }
 html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
@@ -626,16 +646,33 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
   background: rgba(63, 217, 255, 0.25);
 }
 
-/* Honest gadget failure: reported in the shell in warning amber,
- * naming the failing component — never a silent fallback, never a fake
- * success. */
-.prompt-gadget-error {
-  padding: 0 0.25rem;
+/* Honest gadget failure (S4): reported AT THE GADGET SURFACE — a warning
+ * amber status pill floating under the rack pills, naming the failing
+ * component. The message text is the gadget's honest report, unchanged —
+ * never a silent fallback, never a fake success, and never a line inside
+ * the prompt panel. App.tsx renders it with role="status" so screen readers
+ * get the announcement too. Browser stage: the rack is display:contents,
+ * so the pill is fixed under the top pills; desktop pet: it joins the rack
+ * as its own status row (the pet override below). */
+.gadget-status {
+  position: fixed;
+  top: 5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  box-sizing: border-box;
+  max-width: min(30rem, calc(100vw - 24px));
+  padding: 6px 12px;
+  border-radius: 1rem;
+  border: 1px solid rgba(255, 176, 32, 0.6);
+  background: rgba(11, 18, 30, 0.96);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  color: #ffb020;
   font-size: 0.82rem;
   line-height: 1.35;
   white-space: pre-wrap;
   word-break: break-word;
-  color: #ffb020;
+  text-align: center;
 }
 
 /* Session gadgets (Slice B): the new-session "+" icon and the

@@ -72,6 +72,12 @@ test('the gadget press with nothing to switch to is an honest failure', () => {
   assert.deepEqual(selected, [], 'nothing is selected');
   assert.equal(failures.length, 1);
   assert.match(failures[0], /skins gadget/);
+  // S4: the honest message text stays intact — it surfaces at the rack
+  // status region, never softened, never reworded.
+  assert.equal(
+    failures[0],
+    'skins gadget: no other skins unlocked yet — earn achievements, keep a streak and complete quests to unlock more',
+  );
 });
 
 test('a refused selection surfaces as an honest failure, never a fake switch', () => {

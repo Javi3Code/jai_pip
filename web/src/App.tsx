@@ -63,7 +63,8 @@ import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
  * surface: a gadget with a new, unknown id renders through the GENERIC path
  * below — a generic pill (label, icon glyph with a generic fallback, active
  * indicator, press) — with NO edit to this file. A failing gadget action
- * reports honestly in the shell (`gadgetError`) — never a fake success.
+ * reports honestly at the rack status surface (`.gadget-status`, S4) — never
+ * a fake success, and never a line inside the prompt panel.
  *
  * Sessions (Slice B, B3–B5/B7 + Slice E): the UI holds/adopts the current
  * session id (the pure store in ./session/) and sends it additively with
@@ -673,7 +674,7 @@ export default function App() {
 
   /**
    * A rack press: dispatch through the slot registry. A gadget that throws
-   * reports honestly in the shell — never silently.
+   * reports honestly at the rack status surface (S4) — never silently.
    */
   const handleGadgetPress = useCallback((id: string) => {
     void pressGadget(id).catch((err: unknown) => {
@@ -1335,6 +1336,17 @@ export default function App() {
         );
       })}
 
+      {/* Honest gadget failure (S4): the failing gadget's own status
+          region — at the rack surface, never a line inside the prompt
+          panel. The message is the gadget's honest report, unchanged;
+          role="status" + aria-live announce it to screen readers as the
+          existing honest-failure patterns do. */}
+      {state.gadgetError !== null && (
+        <div className="gadget-status" role="status" aria-live="polite">
+          {state.gadgetError}
+        </div>
+      )}
+
       </div>
 
       {/* The session selector (B4/B5): a simplified glassy panel listing the
@@ -1512,9 +1524,6 @@ export default function App() {
           )}
           {state.speechError !== null && (
             <div className="prompt-speech-error" aria-live="polite">{state.speechError}</div>
-          )}
-          {state.gadgetError !== null && (
-            <div className="prompt-gadget-error" aria-live="polite">{state.gadgetError}</div>
           )}
           {(state.status === 'error' || state.status === 'unavailable') && state.error !== null && (
             <div className="prompt-error" aria-live="polite">{state.error}</div>

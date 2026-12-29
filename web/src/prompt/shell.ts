@@ -46,6 +46,8 @@ export interface ShellState {
    * (e.g. the copy gadget) reports here, naming the failing component.
    * Applies only while the shell is open and is cleared on a new submit.
    * Null unless a gadget action failed for the current shell session.
+   * It renders at the gadget surface — the rack status region
+   * (`.gadget-status`, S4) — never as a line inside the prompt panel.
    */
   gadgetError: string | null;
   /** Exit code reported with the result (0 on success). */
