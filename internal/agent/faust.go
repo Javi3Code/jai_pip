@@ -718,7 +718,7 @@ func RunGated(ctx context.Context, prompt, repo string, p Provider, r ContractRe
 func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em, nil, "", nil, TrustVerify{})
+	}, em, nil, "", nil, TrustVerify{}, turnPlanAct)
 }
 
 // RunGatedEventsPersisted is RunGatedEvents with the durable session state
@@ -745,5 +745,5 @@ func RunGatedEvents(ctx context.Context, prompt, repo string, p Provider, r Cont
 func RunGatedEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {
 		return ex.Execute(ctx, step, attrs)
-	}, em, st, sessionID, mem, tv)
+	}, em, st, sessionID, mem, tv, turnPlanAct)
 }

@@ -1,9 +1,11 @@
 # internal/agent — the mini loop
 
 The provider-agnostic mini loop: receive a prompt, resolve the working
-repo's contract, retrieve memory, plan, act, report. One loop
-implementation (`runLoop`, `resumeLoop`) serves every wiring; the wavings
-are seams, never duplicated loops.
+repo's contract, retrieve memory, then run the turn — plan, act, report
+(the plan/act turn) or converse, execute proposed commands, answer (the
+conversational turn, T1b). One loop implementation (`runLoop`,
+`resumeLoop`) serves every wiring; the turn mode is a seam, never a
+duplicated loop.
 
 ## Seams
 
@@ -15,6 +17,16 @@ are seams, never duplicated loops.
   The loop calls only this interface and never references a concrete
   provider. `StubProvider` is the deterministic stand-in; the declared
   connectors (`internal/provider`) fill the role in production.
+- **ConversationProvider** (`Converse(ctx, system, messages) (string,
+  error)`, T1b, S1): the optional provider capability for the normal-agent
+  turn. A provider that speaks it is driven conversationally: the loop
+  carries the system prompt (SystemPrompt + the contract + the memory
+  block) and the turns (user prompt, assistant replies, observations),
+  parses the reply ONLY with `ParseProposal`, and executes only an
+  explicitly proposed `PROPOSE CMD:` line through the Executor seam —
+  conversational text is never executed (S2). `jai_inference` and `echo`
+  speak the seam; a conversational run wired with a provider that does not
+  fails honestly with a named error, never a silent fallback.
 - **Per-call memory context** (`WithMemoryContext` / `MemoryContext(ctx)`,
   S3): the loop's memory-context seam. The loop injects the retrieved
   bundle into the per-call context of every Plan/Act call of the run, and a
@@ -34,12 +46,25 @@ are seams, never duplicated loops.
 
 ## Loop order
 
-`SESSION_STARTED` → resolve contract → `CONTEXT_RESOLVED` → memory
-retrieval → `MEMORY_RETRIEVED` → plan → `PLAN_CREATED` → per step:
+Plan/act turn (`Run` / `RunGated` families): `SESSION_STARTED` → resolve
+contract → `CONTEXT_RESOLVED` → memory retrieval → `MEMORY_RETRIEVED` →
+plan → `PLAN_CREATED` → per step: `TOOL_PROPOSED` → (guard verdict on the
+gated path: `GUARD_ALLOWED` / `GUARD_DENIED`) → execute →
+`TOOL_EXECUTED` → `RESULT_VERIFIED` → `SESSION_COMPLETED`. The resumed
+loop mirrors it (the plan is rehydrated, never re-planned).
+
+Conversational turn (`RunConversational` / `RunGatedConversational`
+families, T1b): `SESSION_STARTED` → resolve contract → `CONTEXT_RESOLVED`
+→ memory retrieval → `MEMORY_RETRIEVED` → per model call and proposal:
 `TOOL_PROPOSED` → (guard verdict on the gated path: `GUARD_ALLOWED` /
-`GUARD_DENIED`) → execute → `TOOL_EXECUTED` → `RESULT_VERIFIED` →
-`SESSION_COMPLETED`. The resumed loop mirrors it (the plan is rehydrated,
-never re-planned).
+`GUARD_DENIED`) → execute → `TOOL_EXECUTED` → … (the model is called again
+with the honest observation) … until the model answers without proposing →
+`RESULT_VERIFIED` → `SESSION_COMPLETED`. There is no `PLAN_CREATED`: the
+conversational turn plans nothing — the reply is parsed only with
+`ParseProposal`. The turn is bounded by `MaxProposalSteps`: a model that
+keeps proposing commands hits an honest failure naming the constant (S3).
+A denied or failing command comes back to the model as an observation
+naming the rule or the exit code — never an aborted run.
 
 ## Memory retrieval (S3)
 

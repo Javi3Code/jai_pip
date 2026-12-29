@@ -221,6 +221,21 @@ func (p *JaiInferenceProvider) Chat(ctx context.Context, system string, messages
 	return p.chat(ctx, conversationPrompt(messages), extra...)
 }
 
+// Converse implements agent.ConversationProvider (T1b, S1): the loop's
+// normal-agent turn calls Converse per step with the system prompt and the
+// whole conversation; Converse delegates to Chat, which carries the
+// conversation over the documented `omlx-client chat --system <system>
+// --envelope <prompt>` surface. The loop's turns map one-to-one onto the
+// transport Message turns. Every failure names the transport, exactly like
+// Chat.
+func (p *JaiInferenceProvider) Converse(ctx context.Context, system string, messages []agent.Message) (string, error) {
+	turns := make([]Message, len(messages))
+	for i, m := range messages {
+		turns[i] = Message{Role: m.Role, Text: m.Text}
+	}
+	return p.Chat(ctx, system, turns)
+}
+
 // conversationPrompt serializes the conversation into the envelope prompt:
 // one "role: text" line per turn, oldest first, under a fixed header. The
 // rendering is deterministic — the same conversation always renders

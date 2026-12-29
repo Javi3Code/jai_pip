@@ -224,6 +224,12 @@ type Report struct {
 	// durable session id the run resumed from. Empty for a fresh run, so
 	// Render stays byte-identical for every run that did not resume.
 	Resumed string
+	// Answer is the model's final plain-text answer of a conversational
+	// turn (T1b, S1): the reply with no proposal — the answer the user
+	// reads, carried so the serve wiring can return it. Empty for a
+	// plan/act run and for a failed or cancelled conversational turn, so
+	// Render stays byte-identical for every run without an answer.
+	Answer string
 }
 
 // Render formats the report as stable, deterministic text.
@@ -247,6 +253,15 @@ func (r Report) Render() string {
 	b.WriteString("actions:\n")
 	for i, res := range r.Results {
 		fmt.Fprintf(&b, "  %d. %s\n", i+1, res)
+	}
+	// The answer section (T1b, S1) is additive: it appears only when a
+	// conversational turn produced an answer, so a plan/act run renders
+	// byte-identical to the pre-T1b reports.
+	if r.Answer != "" {
+		b.WriteString("answer:\n")
+		for _, line := range strings.Split(r.Answer, "\n") {
+			fmt.Fprintf(&b, "  %s\n", line)
+		}
 	}
 	if r.Resumed != "" {
 		fmt.Fprintf(&b, "resumed: %s\n", r.Resumed)
@@ -303,7 +318,17 @@ func durationMS(start time.Time) int64 { return time.Since(start).Milliseconds()
 // fail-closed: a mismatch or any adapter failure stops the run before the
 // first command and surfaces the named error; an unresolved trust role or
 // no declared manifest is an honest skip.
-func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter, tv TrustVerify) (Report, error) {
+//
+// mode selects the turn behavior (T1b): turnPlanAct is the plan/act turn
+// (the Run/RunGated families — byte-identical to the pre-T1b behavior);
+// turnConversational is the normal-agent turn (the RunConversational/
+// RunGatedConversational families — conversational.go): the model is
+// called through the ConversationProvider seam per step, only an
+// explicitly proposed command reaches the act seam, and the reply
+// without a proposal is the answer (Report.Answer). One loop
+// implementation serves both turns — the mode is the seam, never a
+// duplicated loop.
+func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter, tv TrustVerify, mode turnMode) (Report, error) {
 	loopStart := time.Now()
 	em.Emit(events.SessionStarted, map[string]any{
 		"repo":     filepath.Clean(repo),
@@ -369,6 +394,14 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	// the handlers and leak one request's memory context into another
 	// request's prompts.
 	callCtx := WithMemoryContext(ctx, memoryContext)
+	// The conversational turn (T1b, S1/S2/S3): when the wiring declares
+	// the normal-agent turn, the loop drives the model through the
+	// ConversationProvider seam and parses the reply ONLY with
+	// ParseProposal — see conversationalTurn. The plan/act turn below is
+	// untouched for the Run/RunGated families.
+	if mode == turnConversational {
+		return conversationalTurn(ctx, prompt, repo, p, contract, callCtx, act, em, st, sessionID, loopStart, memoryContext)
+	}
 	planStart := time.Now()
 	plan, err := p.Plan(callCtx, prompt, contract)
 	if err != nil {
@@ -627,7 +660,7 @@ func Run(ctx context.Context, prompt, repo string, p Provider, r ContractResolve
 func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, prompt, step)
-	}, em, nil, "", nil, TrustVerify{})
+	}, em, nil, "", nil, TrustVerify{}, turnPlanAct)
 }
 
 // RunEventsPersisted is RunEvents with the durable session state store
@@ -654,7 +687,7 @@ func RunEvents(ctx context.Context, prompt, repo string, p Provider, r ContractR
 func RunEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, prompt, step)
-	}, em, st, sessionID, mem, tv)
+	}, em, st, sessionID, mem, tv, turnPlanAct)
 }
 
 // StubProvider is a deterministic stand-in used until the declared connector

@@ -34,12 +34,16 @@ import (
 const DefaultName = "jai_inference"
 
 // Message is one turn of the conversation a provider conversation call
-// carries (T1a, S1): the speaker's role — "user" or "assistant" in PIP's
-// loop — and the turn's text. The conversation lives in PIP, not in the
-// connector: omlx-client exposes no history or session flag (odd/tasks/
-// pip-agent-turn.md L4), so Chat serializes the turns into the prompt.
+// carries (T1a, S1): the speaker's role and the turn's text. The roles in
+// PIP's loop are "user" (the owner's prompt), "assistant" (the model's
+// reply) and "observation" (the harness feedback after a proposed command:
+// the command's stdout/stderr and exit code, or the guard's denial rule —
+// T1b, S3). The conversation lives in PIP, not in the connector:
+// omlx-client exposes no history or session flag (odd/tasks/pip-agent-turn.md
+// L4), so Chat serializes the turns into the prompt.
 type Message struct {
-	// Role is the turn's speaker ("user" or "assistant" in PIP's loop).
+	// Role is the turn's speaker ("user", "assistant" or "observation" in
+	// PIP's loop).
 	Role string
 	// Text is the turn's content.
 	Text string
