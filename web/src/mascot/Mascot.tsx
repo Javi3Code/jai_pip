@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 
 import { PALETTE, PHYSICS, PROPORTIONS, JUICE, EVOLUTION_LAYOUT } from './contract.ts';
 import { createEatState, eatPose, startEating, stepEat } from './eat.ts';
@@ -306,6 +306,32 @@ export function Mascot({
   const pendingDragRef = useRef({ dx: 0, dy: 0 });
   const dragRef = useRef({ active: false, x: 0, y: 0 });
   const rootRef = useRef<THREE.Group>(null);
+  const camera = useThree((s) => s.camera);
+  const attention = useRef({ yaw: 0, tilt: 0 });
+  useEffect(() => {
+    const html = document.documentElement;
+    if (!html.hasAttribute('data-desktop-pet')) return;
+    const ray = new THREE.Raycaster();
+    const point = new THREE.Vector2();
+    const hits: THREE.Intersection[] = [];
+    function pick(e: MouseEvent) {
+      point.set(2 * e.clientX / innerWidth - 1, 1 - 2 * e.clientY / innerHeight);
+      ray.setFromCamera(point, camera);
+      hits.length = 0;
+      rootRef.current?.traverseVisible(obj => {
+        if (!hits.length && obj instanceof THREE.Mesh && obj.material.opacity > 0.1) {
+          ray.intersectObject(obj, false, hits);
+        }
+      });
+      html.toggleAttribute('data-pet-hit', hits.length > 0);
+    }
+    const events = ['mousemove', 'mousedown', 'mouseup'] as const;
+    for (const name of events) window.addEventListener(name, pick, true);
+    return () => {
+      for (const name of events) window.removeEventListener(name, pick, true);
+      html.removeAttribute('data-pet-hit');
+    };
+  }, [camera]);
   const eyeRefs = useRef<Array<THREE.Group | null>>([null, null]);
   const mouthRef = useRef<THREE.Group>(null);
   // Where an eye press started (screen px), so pointerup can tell a press
@@ -560,10 +586,21 @@ export function Mascot({
     if (root) {
       root.position.set(
         s.position.x,
-        s.position.y + s.breathLift * pose.breathScale + (evoScale - 1) * EVOLUTION_LAYOUT.liftPerScale,
+        s.position.y + (reducedNow ? 0 : s.breathLift * pose.breathScale) + (evoScale - 1) * EVOLUTION_LAYOUT.liftPerScale,
         s.position.z,
       );
-      root.rotation.z = s.roll;
+      // The eyes acquire the target first; the heavier shell follows, then
+      // settles. A quiet off-beat head tilt keeps idle breathing asymmetric.
+      const pointer = gazePointerRef.current;
+      const idle = resolvedState === 'idle' && !dragRef.current.active;
+      const yaw = pointer.active ? pointer.x * 0.14 : Math.sin(s.time * 0.84) * 0.038;
+      const tilt = pointer.active ? -pointer.x * 0.065 : Math.sin(s.time * 1.42) * 0.024;
+      const follow = attention.current;
+      const blend = 1 - Math.exp(-dt * 4.5);
+      follow.yaw = reducedNow ? 0 : follow.yaw + ((idle ? yaw : 0) - follow.yaw) * blend;
+      follow.tilt = reducedNow ? 0 : follow.tilt + ((idle ? tilt : 0) - follow.tilt) * blend;
+      root.rotation.y = follow.yaw;
+      root.rotation.z = s.roll + follow.tilt;
       root.rotation.x = leanRef.current;
     }
 
@@ -576,7 +613,7 @@ export function Mascot({
 
     // Blink: squash the eye pills vertically while a blink is in progress.
     // While speaking the eyes relax (partially closed, state table).
-    const blink = s.blinking
+    const blink = !reducedNow && s.blinking
       ? Math.max(
           0.05,
           Math.abs(Math.cos((Math.PI * s.blinkPhase) / PHYSICS.blinkDurationSeconds)),
@@ -656,7 +693,11 @@ export function Mascot({
       const cavity = cavityRef.current;
       if (cavity) {
         cavity.visible = layers.cavity;
-        if (layers.cavity) cavity.scale.setScalar(0.35 + 0.65 * openFrac);
+        if (layers.cavity) {
+          const opening = 0.35 + 0.65 * openFrac;
+          // Keep the open-mouth silhouette below the visor.
+          cavity.scale.set(opening * 0.75, opening * 0.48, opening);
+        }
       }
       const smile = mouthMeshRef.current;
       if (smile) smile.visible = layers.smile;
@@ -676,7 +717,7 @@ export function Mascot({
     // scale applies to the whole form.
     if (root) {
       // Breathing is scaled by the state (`focused` reduces it).
-      const breath = 1 + (s.breathScale - 1) * pose.breathScale;
+      const breath = reducedNow ? 1 : 1 + (s.breathScale - 1) * pose.breathScale;
       root.scale.set(
         breath * eat.squashXZ * evoScale,
         breath * eat.squashY * evoScale,
@@ -898,7 +939,7 @@ export function Mascot({
           cavity with a bright cyan glowing rim and a soft blue glow inside its
           bottom (contract, "Mouth"). Revealed per frame while the mouth is
           wide; hidden at the resting smile. */}
-      <group ref={cavityRef} position={mouthPos} visible={false}>
+      <group ref={cavityRef} position={onSphere(1.055, 1.925, Math.PI / 2)} visible={false}>
         <mesh scale={[1, 1.22, 0.45]}>
           <sphereGeometry args={[0.34, 32, 24]} />
           <meshStandardMaterial color="#05070d" roughness={0.5} metalness={0.1} />

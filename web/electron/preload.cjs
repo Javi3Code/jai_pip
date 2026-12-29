@@ -11,19 +11,11 @@
  *     its UI, the preload reports it and main re-enables events so the pet
  *     receives hover, clicks and the drag-to-move gesture.
  *
- * The mascot hit test is a Slice A heuristic: the app camera is fixed and the
- * ball is centred, filling the middle of the viewport, so a generous central
- * rectangle approximates "over the mascot". Slice B should replace it with
- * real scene raycasting (R3F pointer events -> ipc).
+ * The renderer ray-tests the visible scene on window capture, before our
+ * document listeners. Only a boolean crosses the isolated DOM boundary.
  */
 const { ipcRenderer } = require('electron');
-
-// Fraction of the window the mascot occupies (tunable; see header note).
-const MASCOT_HIT = { left: 0.15, right: 0.85, top: 0.2, bottom: 0.98 };
-
-// DOM UI that must stay clickable outside the mascot rectangle: the gadget
-// pills, the prompt shell and its input/buttons.
-const UI_SELECTOR = 'button, input, .prompt-shell, .stt-pill, .tts-gadget, .copy-gadget';
+const UI_SELECTOR = 'button, input, textarea, .prompt-panel, .session-selector, .progression-details';
 
 // 1. Desktop-pet mode flag.
 // A sandboxed preload may run before <html> exists. The interactive state
@@ -37,27 +29,38 @@ else document.addEventListener('readystatechange', markDesktop, { once: true });
 // 2. Click-through toggle: report the cursor state only when it changes.
 let cursorInteractive = null;
 
-function overMascot(event) {
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  return (
-    event.clientX >= width * MASCOT_HIT.left &&
-    event.clientX <= width * MASCOT_HIT.right &&
-    event.clientY >= height * MASCOT_HIT.top &&
-    event.clientY <= height * MASCOT_HIT.bottom
-  );
+const hover = new URLSearchParams(location.search).get('pip-controls') !== 'visor';
+let revealTimer, hideTimer;
+function overMascot() {
+  return document.documentElement.hasAttribute('data-pet-hit');
 }
 
 function overUi(event) {
   return event.target instanceof Element && event.target.closest(UI_SELECTOR) !== null;
 }
 
-document.addEventListener('mousemove', (event) => {
-  const interactive = overUi(event) || overMascot(event);
-  if (interactive !== cursorInteractive) {
-    cursorInteractive = interactive;
-    ipcRenderer.send('pet:cursor', interactive);
+function track(interactive) {
+  if (interactive === cursorInteractive) return;
+  cursorInteractive = interactive;
+  ipcRenderer.send('pet:cursor', interactive);
+  if (!hover) return;
+  clearTimeout(revealTimer);
+  clearTimeout(hideTimer);
+  if (interactive) {
+    // Don't flash the rack when crossing the desktop.
+    revealTimer = setTimeout(() => document.documentElement.setAttribute('data-pet-near', ''), 180);
+  } else {
+    // Bridge the transparent gutter between the mascot and its controls.
+    hideTimer = setTimeout(() => document.documentElement.removeAttribute('data-pet-near'), 600);
   }
+}
+
+document.addEventListener('mousemove', (e) => track(dragging || overUi(e) || overMascot()));
+document.addEventListener('mouseleave', () => { if (!dragging) track(false); });
+window.addEventListener('blur', () => {
+  if (dragging) ipcRenderer.send('pet:drag', { type: 'end' });
+  dragging = false;
+  track(false);
 });
 
 // 3. Drag-to-move: a left press on the mascot drags the window (screen-space
@@ -66,7 +69,7 @@ document.addEventListener('mousemove', (event) => {
 let dragging = false;
 
 document.addEventListener('mousedown', (event) => {
-  if (event.button !== 0 || !overMascot(event) || overUi(event)) return;
+  if (event.button !== 0 || !overMascot() || overUi(event)) return;
   dragging = true;
   ipcRenderer.send('pet:drag', { type: 'start', x: event.screenX, y: event.screenY });
 });
@@ -76,8 +79,9 @@ document.addEventListener('mousemove', (event) => {
   ipcRenderer.send('pet:drag', { type: 'move', x: event.screenX, y: event.screenY });
 });
 
-document.addEventListener('mouseup', () => {
+document.addEventListener('mouseup', (e) => {
   if (!dragging) return;
   dragging = false;
   ipcRenderer.send('pet:drag', { type: 'end' });
+  track(overUi(e) || overMascot());
 });

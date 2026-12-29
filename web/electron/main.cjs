@@ -72,7 +72,10 @@ function createPetWindow() {
   if (devServerUrl) {
     void petWindow.loadURL(devServerUrl);
   } else {
-    void petWindow.loadURL(pathToFileURL(path.join(__dirname, '..', 'dist', 'index.html')).href);
+    const url = pathToFileURL(path.join(__dirname, '..', 'dist', 'index.html'));
+    // Keep the quieter alternative available without storing a preference.
+    if (process.argv.includes('--pip-controls=visor')) url.searchParams.set('pip-controls', 'visor');
+    void petWindow.loadURL(url.href);
   }
 
   petWindow.on('closed', () => {

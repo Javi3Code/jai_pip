@@ -24,6 +24,44 @@ physics: it breathes, blinks, sways and settles. This is a requirement, not a
 nice-to-have: the ball must look and move realistically — a true 3D glossy
 sphere with physics, never a flat illustration (see "3D and physics").
 
+## Desktop presence trial
+
+The installed-style Electron surface differs from the ordinary browser stage:
+only PIP is visible at rest. The two-row rack appears after **180 ms** on
+the actual 3D silhouette, not the transparent margins. There is a 600 ms
+grace period to cross the gap to a button; desktop click-through resumes
+without waiting for that fade. An active prompt, listening, speaking, capture,
+session selector or progression details keep tools available. The keyboard
+route is focus → Enter on the visor. The whole faceplate, not just the
+eye capsules, accepts a press; dragging still moves the pet.
+
+The head turns and tilts behind the gaze, with a different rhythm from the
+breath. Reduced motion suppresses the idle turn, tilt, breath and blink.
+The visor follows a subdivided spherical grid: bending a flat boundary alone
+left the middle of the face behind the body. The open mouth sits below the rim.
+
+### Reproduce locally (from web/)
+
+```sh
+npm run test:pet
+node_modules/.bin/electron electron/presence.test.cjs --shell-probe
+node_modules/.bin/electron electron/presence.test.cjs --shell-probe --pip-controls=visor
+```
+
+Use `--preview` instead of `--shell-probe` for an interactive, offline shell.
+Set `PIP_PROBE_DIR` to an existing empty directory to retain PNGs. The probe
+uses a temporary profile, blocks web requests, denies device permission and
+does not send a prompt. Voice states are visual previews, not live audio tests.
+
+Local 520 × 480 Electron trial: both variants kept the controls hidden on
+a quick pass and opened the prompt from the visor. Dwell exposed the rack
+with zero presses versus one in visor-only mode, with no overlapping controls
+in either empty-prompt layout. This is why dwell is the default. The probe
+also checks the alpha channel, motion between frames, pointer routing at an
+empty corner, keyboard activation, return to rest and voice states. Native
+shell checks inject Electron input; they do not prove OS-level event delivery
+to every application behind the pet, or general user preference.
+
 ## The surface
 
 PIP's surface is ONLY the mascot and its gadgets. There is no page, no window

@@ -613,6 +613,8 @@ an arbitrary directory against a fixture repo with an empty PATH and only
 
 From `web/`, use `npm run build:pet` for a file-relative bundle, `npm run electron:build` to build and launch it, or `npm run test:pet` for the offline Electron pixel probe. The latter runs against an isolated profile, blocks requests to services and does not request microphone access. `npm run build` remains the web build.
 
+In desktop mode the mascot rests alone on transparent pixels. Pause on its body for 180 ms to reveal the controls, click the visor to write, or focus it with Tab and press Enter. To use the visor-only pointer variant instead, run `npm run electron:build -- --pip-controls=visor` from `web/`. This affects the local file-based shell, not the normal browser stage. See [the interaction trial](design/pip-mascot.md#desktop-presence-trial) for both tests.
+
 The desktop pet has its own packaging, separate from the CLI artifact above:
 
 ```sh
