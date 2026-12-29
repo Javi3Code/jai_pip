@@ -12,7 +12,9 @@
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "electron:dev": "node electron/dev.mjs",
-    "electron:build": "npm run build && electron .",
+    "build:pet": "npm run build -- --base=./",
+    "test:pet": "npm run build:pet && electron electron/presence.test.cjs",
+    "electron:build": "npm run build:pet && electron .",
     "electron:package": "sh ../scripts/package-pet.sh"
   },
   "dependencies": {

@@ -26,7 +26,13 @@ const MASCOT_HIT = { left: 0.15, right: 0.85, top: 0.2, bottom: 0.98 };
 const UI_SELECTOR = 'button, input, .prompt-shell, .stt-pill, .tts-gadget, .copy-gadget';
 
 // 1. Desktop-pet mode flag.
-document.documentElement.setAttribute('data-desktop-pet', 'true');
+// A sandboxed preload may run before <html> exists. The interactive state
+// precedes deferred module evaluation, unlike DOMContentLoaded.
+function markDesktop() {
+  document.documentElement.setAttribute('data-desktop-pet', 'true');
+}
+if (document.documentElement) markDesktop();
+else document.addEventListener('readystatechange', markDesktop, { once: true });
 
 // 2. Click-through toggle: report the cursor state only when it changes.
 let cursorInteractive = null;

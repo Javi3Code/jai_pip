@@ -26,6 +26,13 @@ html[data-desktop-pet] body {
   inset: 0;
 }
 
+.pet-rack { display: contents; }
+
+/* Keep keyboard navigation and active capture controls available. */
+html[data-desktop-pet] .stage[data-tools="rest"]:not(:has(:focus-visible)) .pet-rack {
+  visibility: hidden;
+}
+
 .stage canvas {
   display: block;
   touch-action: none;

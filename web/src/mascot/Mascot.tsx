@@ -64,52 +64,21 @@ function onSphere(
   ];
 }
 
-/** Rounded-rectangle shape centred at (0, cy), corner radius r. */
-function roundedRectShape(w: number, h: number, r: number, cy: number): THREE.Shape {
-  const s = new THREE.Shape();
-  const x = -w / 2;
-  const y = cy - h / 2;
-  s.moveTo(x + r, y);
-  s.lineTo(x + w - r, y);
-  s.quadraticCurveTo(x + w, y, x + w, y + r);
-  s.lineTo(x + w, y + h - r);
-  s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  s.lineTo(x + r, y + h);
-  s.quadraticCurveTo(x, y + h, x, y + h - r);
-  s.lineTo(x, y + r);
-  s.quadraticCurveTo(x, y, x + r, y);
-  return s;
-}
-
-/**
- * Extruded rounded rectangle bent onto a spherical shell of `shellRadius`,
- * so the visor plate hugs the body instead of floating in front of it.
- */
+// Sample the entire face, not just its rounded boundary. Bending only the
+// perimeter leaves long, flat triangle chords buried inside the body.
 function curvedPlateGeometry(
-  w: number,
-  h: number,
-  r: number,
-  cy: number,
-  depth: number,
-  shellRadius: number,
-): THREE.ExtrudeGeometry {
-  const geo = new THREE.ExtrudeGeometry(roundedRectShape(w, h, r, cy), {
-    depth,
-    bevelEnabled: false,
-    curveSegments: 24,
-  });
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
-  const v = new THREE.Vector3();
-  const dir = new THREE.Vector3();
+  w: number, h: number, r: number, cy: number, radius: number,
+): THREE.PlaneGeometry {
+  const geo = new THREE.PlaneGeometry(1, 1, 48, 32);
+  const pos = geo.getAttribute('position');
   for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const rho2 = v.x * v.x + v.y * v.y;
-    const zBase = Math.sqrt(Math.max(shellRadius * shellRadius - rho2, 0.01));
-    dir.set(v.x, v.y, zBase).normalize();
-    const rad = shellRadius + (v.z - depth / 2);
-    pos.setXYZ(i, dir.x * rad, dir.y * rad, dir.z * rad);
+    const dy = pos.getY(i) * h;
+    const inset = Math.max(0, Math.abs(dy) - (h / 2 - r));
+    const half = w / 2 - r + Math.sqrt(Math.max(0, r * r - inset * inset));
+    const x = pos.getX(i) * 2 * half;
+    const y = cy + dy;
+    pos.setXYZ(i, x, y, Math.sqrt(radius * radius - x * x - y * y));
   }
-  pos.needsUpdate = true;
   geo.computeVertexNormals();
   return geo;
 }
@@ -294,7 +263,7 @@ export function Mascot({
   // warning amber in `error` (the mouth, ring and particles share it too).
   const accentColor = warn ? PALETTE.warningAmber : (skin?.palette.accent ?? PALETTE.cyanGlow);
   const visorGeo = useMemo(
-    () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 0.09, 1.015),
+    () => curvedPlateGeometry(VISOR_W, VISOR_H, VISOR_R, VISOR_CY, 1.05),
     [],
   );
   const visorRimGeo = useMemo(
@@ -304,8 +273,7 @@ export function Mascot({
         VISOR_H + 0.08,
         VISOR_R + 0.03,
         VISOR_CY,
-        0.1,
-        1.008,
+        1.035,
       ),
     [],
   );
@@ -852,7 +820,9 @@ export function Mascot({
 
       {/* visor — dark glossy faceplate with a thin cyan rim light along its edge */}
       <mesh geometry={visorRimGeo} material={accentMaterial} />
-      <mesh geometry={visorGeo} castShadow>
+      <mesh geometry={visorGeo} castShadow onPointerDown={(e) => {
+        eyePressRef.current = { x: e.clientX, y: e.clientY };
+      }}>
         <meshPhysicalMaterial
           color={skin?.palette.visor ?? PALETTE.visorDark}
           roughness={0.12}

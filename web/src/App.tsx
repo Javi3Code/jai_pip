@@ -800,6 +800,9 @@ export default function App() {
     <div
       className="stage"
       data-mascot-state={mascotState}
+      data-tools={state.open || selector.open || progressOpen || listeningPill || speakingPulse ||
+        capture.status === 'capturing' || capture.status === 'delivering' || capture.status === 'error'
+        ? 'open' : 'rest'}
       data-pip-preview={previewActive ? '1' : undefined}
     >
       {/* Accessible state announcement: screen readers get in words what
@@ -863,6 +866,7 @@ export default function App() {
           panel, no legend, no chrome. STT keeps its upper-right callout, TTS
           its upper-left pill; the copy gadget joins the same row at the
           upper middle. */}
+      <div className="pet-rack">
       {gadgets.map((gadget) => {
         if (gadget.id === 'stt') {
           return (
@@ -1245,6 +1249,8 @@ export default function App() {
           </button>
         );
       })}
+
+      </div>
 
       {/* The session selector (B4/B5): a simplified glassy panel listing the
           durable sessions with their current state. Opened by the sessions

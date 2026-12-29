@@ -611,6 +611,8 @@ an arbitrary directory against a fixture repo with an empty PATH and only
 
 ## Desktop-pet packaging (installable artifact)
 
+From `web/`, use `npm run build:pet` for a file-relative bundle, `npm run electron:build` to build and launch it, or `npm run test:pet` for the offline Electron pixel probe. The latter runs against an isolated profile, blocks requests to services and does not request microphone access. `npm run build` remains the web build.
+
 The desktop pet has its own packaging, separate from the CLI artifact above:
 
 ```sh
