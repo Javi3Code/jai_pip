@@ -192,12 +192,59 @@ func (p *JaiInferenceProvider) Act(ctx context.Context, prompt string, step stri
 	return text, nil
 }
 
-// chat runs one `omlx-client chat --envelope <prompt>` invocation and
-// returns the reply text from the `{model, text, usage}` envelope. Every
-// failure names the transport: a missing binary, a non-zero exit (the
-// endpoint being unavailable), a cancelled or timed-out call, an over-bound
-// reply, or a malformed reply.
-func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string) (string, error) {
+// Chat implements the provider conversation call (T1a, S1): one
+// `omlx-client chat --system <system> --envelope <prompt>` invocation
+// carrying the whole conversation, returning the model's text reply from
+// the documented envelope. The system prompt rides through the CLI's
+// documented --system flag; the conversation rides in the prompt itself,
+// because omlx-client has no history or session flag (L4). This is an
+// additive method: the agent.Provider interface and Plan/Act are not
+// rewired in this unit (T1b owns that). An empty system omits the
+// --system flag entirely, keeping the documented `chat --envelope
+// <prompt>` shape. Every failure names the transport, exactly like chat.
+func (p *JaiInferenceProvider) Chat(ctx context.Context, system string, messages []Message) (string, error) {
+	if len(messages) == 0 {
+		return "", fmt.Errorf("jai_inference: chat: conversation carries no messages")
+	}
+	for i, m := range messages {
+		if m.Role == "" {
+			return "", fmt.Errorf("jai_inference: chat: message %d has an empty role", i)
+		}
+		if m.Text == "" {
+			return "", fmt.Errorf("jai_inference: chat: message %d (%s) has empty text", i, m.Role)
+		}
+	}
+	var extra []string
+	if system != "" {
+		extra = append(extra, "--system", system)
+	}
+	return p.chat(ctx, conversationPrompt(messages), extra...)
+}
+
+// conversationPrompt serializes the conversation into the envelope prompt:
+// one "role: text" line per turn, oldest first, under a fixed header. The
+// rendering is deterministic — the same conversation always renders
+// byte-identically — and it is prompt material for the model, never a
+// parse surface: PIP parses only the reply (agent.ParseProposal).
+func conversationPrompt(messages []Message) string {
+	var b strings.Builder
+	b.WriteString("Conversation so far (oldest first):\n")
+	for _, m := range messages {
+		b.WriteString(m.Role)
+		b.WriteString(": ")
+		b.WriteString(m.Text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// chat runs one `omlx-client chat --envelope <prompt>` invocation (plus
+// any extra documented CLI flags, e.g. --system) and returns the reply
+// text from the `{model, text, usage}` envelope. Every failure names the
+// transport: a missing binary, a non-zero exit (the endpoint being
+// unavailable), a cancelled or timed-out call, an over-bound reply, or a
+// malformed reply.
+func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string, extraArgs ...string) (string, error) {
 	bin, err := p.binary()
 	if err != nil {
 		return "", err
@@ -213,7 +260,7 @@ func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string) (string,
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, bin, "chat", "--envelope", prompt)
+	cmd := exec.CommandContext(ctx, bin, append(append([]string{"chat"}, extraArgs...), "--envelope", prompt)...)
 	var stdout limitedBuffer
 	stdout.limit = maxReplyBytes
 	var stderr bytes.Buffer

@@ -336,6 +336,135 @@ func TestProvidersWithoutModelConceptExposeNone(t *testing.T) {
 	}
 }
 
+// TestJaiInferenceProviderChat pins the T1a conversation call: Chat makes
+// one documented `omlx-client chat --system <system> --envelope <prompt>`
+// invocation carrying the conversation, and returns the envelope's text as
+// the model's answer.
+func TestJaiInferenceProviderChat(t *testing.T) {
+	bin := fakeOmlxClient(t, chatEnvelope, 0, "")
+	p := &JaiInferenceProvider{Bin: bin}
+	msgs := []Message{
+		{Role: "user", Text: "hola"},
+		{Role: "assistant", Text: "Hola. Soy PIP."},
+		{Role: "user", Text: "como andas"},
+	}
+	got, err := p.Chat(t.Context(), "You are PIP.", msgs)
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if got != "step one\nstep two" {
+		t.Errorf("Chat reply = %q, want the envelope text %q", got, "step one\nstep two")
+	}
+	// Pin the documented invocation: chat --system <system> --envelope
+	// <prompt>, with the conversation serialized into the prompt.
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read calls.log: %v", err)
+	}
+	log := string(data)
+	if !strings.HasPrefix(log, "chat --system You are PIP. --envelope ") {
+		t.Errorf("calls.log does not pin `chat --system <system> --envelope <prompt>`:\n%q", log)
+	}
+	for _, want := range []string{"user: hola", "assistant: Hola. Soy PIP.", "user: como andas"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the prompt does not carry the conversation turn %q:\n%q", want, log)
+		}
+	}
+	// The observed model identity is captured like every other call.
+	if got := p.Model(); got != "fake-model" {
+		t.Errorf("Model() = %q, want %q", got, "fake-model")
+	}
+}
+
+// TestJaiInferenceProviderChatWithoutSystem pins that an empty system
+// prompt omits the --system flag entirely: the invocation stays the
+// documented `chat --envelope <prompt>` shape.
+func TestJaiInferenceProviderChatWithoutSystem(t *testing.T) {
+	bin := fakeOmlxClient(t, chatEnvelope, 0, "")
+	p := &JaiInferenceProvider{Bin: bin}
+	if _, err := p.Chat(t.Context(), "", []Message{{Role: "user", Text: "hola"}}); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read calls.log: %v", err)
+	}
+	if strings.Contains(string(data), "--system") {
+		t.Errorf("Chat with an empty system passed a --system flag:\n%q", string(data))
+	}
+}
+
+// TestJaiInferenceProviderChatRejectsBadConversation pins the honesty
+// rule for the conversation contract: an empty conversation and a message
+// with an empty role or text fail with a named error — Chat never invents
+// a conversation.
+func TestJaiInferenceProviderChatRejectsBadConversation(t *testing.T) {
+	bin := fakeOmlxClient(t, chatEnvelope, 0, "")
+	p := &JaiInferenceProvider{Bin: bin}
+	cases := []struct {
+		name string
+		msgs []Message
+	}{
+		{"no messages", nil},
+		{"empty role", []Message{{Role: "", Text: "hola"}}},
+		{"empty text", []Message{{Role: "user", Text: ""}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := p.Chat(t.Context(), "sys", tc.msgs); err == nil {
+				t.Fatal("Chat: expected error, got nil")
+			} else if !strings.Contains(err.Error(), "jai_inference") {
+				t.Errorf("error does not name the provider:\n%s", err)
+			}
+		})
+	}
+}
+
+// TestJaiInferenceProviderChatMissingBinary pins the honesty rule for the
+// conversation call: a missing omlx-client fails naming the transport.
+func TestJaiInferenceProviderChatMissingBinary(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-omlx-client")
+	p := &JaiInferenceProvider{Bin: missing}
+	_, err := p.Chat(t.Context(), "sys", []Message{{Role: "user", Text: "hola"}})
+	if err == nil {
+		t.Fatal("Chat with a missing binary: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "omlx-client") {
+		t.Errorf("error does not name the transport:\n%s", err)
+	}
+}
+
+// TestJaiInferenceProviderPlanActStillNoSystemFlag is the PRESERVE check
+// for the shared chat transport: Plan and Act keep invoking the
+// documented `chat --envelope <prompt>` shape with no --system flag —
+// the conversation call is additive, the existing operations are
+// untouched.
+func TestJaiInferenceProviderPlanActStillNoSystemFlag(t *testing.T) {
+	bin := fakeOmlxClient(t, chatEnvelope, 0, "")
+	p := &JaiInferenceProvider{Bin: bin}
+	if _, err := p.Plan(t.Context(), "p", agent.Contract{}); err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if _, err := p.Act(t.Context(), "p", "step"); err != nil {
+		t.Fatalf("Act: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read calls.log: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "chat --envelope ") {
+			t.Errorf("Plan/Act invocation changed shape: %q", line)
+		}
+		if strings.Contains(line, "--system") {
+			t.Errorf("Plan/Act invocation carries a --system flag: %q", line)
+		}
+	}
+}
+
 // TestJaiInferenceProviderMalformedEnvelopePreviewIsRuneSafe pins the
 // diagnostic truncation: the malformed-envelope
 // error echoes a bounded preview of the reply, cut on a rune boundary so

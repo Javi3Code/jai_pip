@@ -33,6 +33,18 @@ import (
 // honestly (exit 2), never a silent fallback.
 const DefaultName = "jai_inference"
 
+// Message is one turn of the conversation a provider conversation call
+// carries (T1a, S1): the speaker's role — "user" or "assistant" in PIP's
+// loop — and the turn's text. The conversation lives in PIP, not in the
+// connector: omlx-client exposes no history or session flag (odd/tasks/
+// pip-agent-turn.md L4), so Chat serializes the turns into the prompt.
+type Message struct {
+	// Role is the turn's speaker ("user" or "assistant" in PIP's loop).
+	Role string
+	// Text is the turn's content.
+	Text string
+}
+
 // Connector is a declared provider connector: a name plus the transport
 // that speaks it. The loop never sees a Connector — only the agent.Provider
 // the adapter (Adapt) produces. Connectors are declared by name only: a

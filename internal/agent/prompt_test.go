@@ -60,10 +60,10 @@ func TestSystemPromptInvariants(t *testing.T) {
 // who PIP is (the mascot companion — glossy white sphere, dark visor, cyan
 // eyes, headphones — plus the agent inside and the meticulous builder's
 // mirror), how PIP speaks (the user's language, direct, warm, concise,
-// professional, no slang or regional expressions, never a generic chatbot,
-// concepts before code), and the hard limits restated as voice (no fake
-// success, no auto-grant, never invoking the guard gate itself, a plan step
-// is the bare command line).
+// professional, no slang or regional expressions, never a generic
+// chatbot, concepts before code), and the hard limits restated as voice
+// (no fake success, no auto-grant, never invoking the guard gate itself,
+// commands proposed only through the documented form).
 func TestSystemPromptPersonality(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -102,12 +102,12 @@ func TestSystemPromptPersonality(t *testing.T) {
 			contains: []string{"Concepts before code"},
 		},
 		{
-			name: "hard limits restated as voice: no fake success, no auto-grant, never invoking the gate, bare command line plan steps",
+			name: "hard limits restated as voice: no fake success, no auto-grant, never invoking the gate, commands only through the documented form",
 			contains: []string{
 				"fake success",
 				"auto-grant",
 				"Never invoke the guard gate",
-				"bare command line",
+				ProposalMarker,
 			},
 		},
 	}
@@ -119,6 +119,50 @@ func TestSystemPromptPersonality(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSystemPromptProposalForm pins the T1a rewrite (S1, S2): the prompt
+// tells the model to answer in plain text when no command is needed, to
+// propose a command only through the documented form, and that every
+// proposed command passes the guard gate and the sandbox. The plan-step
+// assumption is gone: no "plan step" phrasing and no "one per line"
+// command contract remain.
+func TestSystemPromptProposalForm(t *testing.T) {
+	cases := []struct {
+		name     string
+		contains []string
+	}{
+		{
+			name:     "the documented proposal form is the marker",
+			contains: []string{ProposalMarker},
+		},
+		{
+			name:     "plain text is the answer when no command is needed",
+			contains: []string{"plain text"},
+		},
+		{
+			name:     "every proposed command passes the guard gate and the sandbox",
+			contains: []string{"jai_faust guard --stage pre-tool", "sandbox"},
+		},
+		{
+			name:     "conversational text is never executed as a command",
+			contains: []string{"Never treat conversational text as a command"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, want := range tc.contains {
+				if !strings.Contains(SystemPrompt, want) {
+					t.Errorf("SystemPrompt does not contain %q", want)
+				}
+			}
+		})
+	}
+	for _, gone := range []string{"plan step", "one per line"} {
+		if strings.Contains(SystemPrompt, gone) {
+			t.Errorf("SystemPrompt still assumes plan steps (%q present)", gone)
+		}
 	}
 }
 
