@@ -248,6 +248,25 @@ pass. **PIP never fabricates or grants a manifest.** Exit codes: `0` ok,
 `1` usage error (including an unregistered declared adapter), `2` trust
 failure (the named adapter error).
 
+### Local model endpoints (Neutrino-2 synergy)
+
+PIP's `jai_inference` provider connector is not tied to omlx: it can point at
+another local endpoint behind the same jai-inference boundary, such as the
+resident Neutrino-2 endpoint on `127.0.0.1:8010` (`http://127.0.0.1:8010/v1`,
+model id `neutrino-2`, OpenAI-compatible). That model slot is **substitutable**
+behind the same OpenAI-compatible boundary (no code or agent-loop change), and
+nothing about the faust guard/sandbox boundaries or the single-OMLX rule
+changes: `sh.brew.omlx` on `:8000` and the forwarder `:8082` stay untouched.
+Observed host facts (2026-12-29): Neutrino-2 on the Fermion runtime via launchd
+agent `sh.jai.fermion-neutrino2` (launcher
+`jai_labs/local_llm/scripts/neutrino2/neutrino2-serve.sh`), `--ctx 32k` with
+speculative decoding on, tool calling verified, resident RSS ~5.12 GiB. These
+host model facts live only in the `jai_labs` registry
+(`jai_labs/local_llm/docs/models/registry.md`, row `FermionResearch/Neutrino-2`,
+~L87); the routing/coexistence rule is in
+`jai_labs/local_llm/.agents/skills/local-models/SKILL.md` — cited here, never
+re-invented in this repo.
+
 ## Implementation status
 
 The core is implemented on `main` (commits through the hardening units):
