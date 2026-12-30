@@ -1,5 +1,5 @@
 // Command pip is PIP's CLI entry point. It runs the provider-agnostic mini
-// loop on a repo and prints the report to stdout, and carries the faust
+// loop on a repo and prints the model's answer to stdout, and carries the faust
 // config expertise flow as the `config` subcommand.
 //
 // Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
@@ -280,7 +280,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "       pip fathom discover [-fathom-bin <path>] [-timeout <dur>]")
 		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
-		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the report to stdout.")
+		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the model's answer to")
+		fmt.Fprintln(stderr, "stdout: the prompt turn is a normal conversational agent turn — the model")
+		fmt.Fprintln(stderr, "answers in plain text when no command is needed, and proposes a command")
+		fmt.Fprintln(stderr, "only through the documented form (a line starting exactly with")
+		fmt.Fprintln(stderr, "`PROPOSE CMD:` followed by one bare command line). Only that form reaches")
+		fmt.Fprintln(stderr, "the executor: the proposed command passes the guard gate and runs in the")
+		fmt.Fprintln(stderr, "sandbox, its observation goes back to the model, and the loop is bounded —")
+		fmt.Fprintln(stderr, "conversational text is never executed as a command line.")
 		fmt.Fprintln(stderr, "The provider connector is declared (-provider, env PIP_PROVIDER, default")
 		fmt.Fprintln(stderr, "jai_inference); the loop speaks only the provider interface. The default")
 		fmt.Fprintln(stderr, "connector resolves to jai-inference's omlx-client transport; when")
@@ -610,9 +617,9 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "over the gitignored local default tmp/pip-sessions. Every prompt run writes its")
 		fmt.Fprintln(stderr, "record at step boundaries and the success response returns the run's session id")
 		fmt.Fprintln(stderr, "(additive \"session\" field) — the client's cancel/continue/discard handle.")
-		fmt.Fprintln(stderr, "Continuing a session whose record exists preserves the prior conversation:")
-		fmt.Fprintln(stderr, "the record's real prompt, plan and results are folded into the continued run as")
-		fmt.Fprintln(stderr, "a delimited context section — never a fake resume, never a silently dropped")
+		fmt.Fprintln(stderr, "Continuing a session whose record exists continues its prior conversation:")
+		fmt.Fprintln(stderr, "the record carries the conversation additively (\"messages\") and the follow-up")
+		fmt.Fprintln(stderr, "prompt continues it — never a fake resume, never a silently dropped")
 		fmt.Fprintln(stderr, "conversation. A client-supplied session id is validated at the boundary: an")
 		fmt.Fprintln(stderr, "invalid id is rejected with an honest 400 before the run registers.")
 		fmt.Fprintln(stderr, "")

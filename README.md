@@ -377,6 +377,21 @@ The core is implemented on `main` (commits through the hardening units):
   route budgets its real ~7176-token injected docs (300 → 8000) so no
   declared route truncates, and `max_writes_bytes` was raised 10 MiB →
   50 MiB; the real protections and `tooling` are unchanged.
+- **Conversational agent turn** (commits `3b4b016`, `08bb2a1`, `a535df8`,
+  `0275cd8`, `a30dc83`, branch `feat/agent-turn`): the prompt turn is a
+  normal conversational agent turn — the model answers in plain text or
+  proposes a command only through the documented form (a line starting
+  exactly with `PROPOSE CMD:` followed by one bare command line); only
+  that form reaches the executor, through the unchanged harness seam
+  (`jai_faust guard --stage pre-tool` + the sandbox executor), and the
+  observation goes back to the model until it answers without proposing.
+  Conversational text is never executed as a command line, and the loop
+  is bounded (`MaxProposalSteps` = 8). The response string is the model's
+  answer (the frozen `{ok, response, exitCode}` serve envelope is
+  unchanged), the session record carries the conversation additively
+  (`messages`) and continues it across turns, and the plan/act turn is
+  preserved byte-identical for the paths that use it
+  (`odd/tasks/pip-agent-turn.md`, S1–S4).
 
 The current state on `main`: the provider-agnostic mini loop and `pip`
 CLI, the declared provider connector, the faust harness and guard gate,
@@ -423,6 +438,18 @@ go build -o pip ./cmd/pip   # Go 1.27 module, stdlib only; emits ./pip in the cu
 ./pip -prompt "<text>" -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
     [-preset <path>]
 ```
+
+The prompt turn is a normal conversational agent turn: the model answers
+in plain text when no command is needed — the answer is the response the
+user reads — and proposes a command only through the documented form: a
+line starting exactly with `PROPOSE CMD:` followed by one bare command
+line. Only that form reaches the executor: the proposed command runs
+through the unchanged harness seam (`jai_faust guard --stage pre-tool` +
+the sandbox executor), its observation goes back to the model, and the
+loop is bounded (`MaxProposalSteps` = 8) so a model that keeps proposing
+cannot spin forever. Conversational text is never executed as a command
+line. The plan/act turn is preserved byte-identical for the paths that
+use it.
 
 Declared connectors: `jai_inference` (default — jai-inference's
 `omlx-client` transport), `stub`, `echo`, `commands`. The default connector
@@ -479,8 +506,11 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
 
 - `POST /api/prompt` — runs the mini loop once per prompt with the same
   wiring as `pip -prompt` (declared connector + resolver) and answers the
-  frozen JSON contract, the loop's honest error on failure; a
-  client-supplied session id is validated at the boundary.
+  frozen JSON contract `{ok, response, exitCode}` — the response string
+  is the model's answer — with the loop's honest error on failure; a
+  client-supplied session id is validated at the boundary. The prompt is
+  passed verbatim: the session's persisted conversation (its `messages`)
+  continues across turns.
 - `POST /api/stt` / `POST /api/tts` — bridge the STT and TTS gadgets to
   the host's omlx upstream (`-stt-url` / `-tts-url`, default
   `http://127.0.0.1:8082`); honest 400s and 502s, never fake text or
@@ -498,7 +528,9 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
 - Sessions — `GET /api/sessions` lists the durable session records,
   `POST /api/cancel` cancels a running task by session id and
   `POST /api/sessions/discard` deletes a session's record (cancel it
-  first); continuing a session preserves its prior conversation. Sessions
+  first); continuing a session continues its prior conversation — the
+  record carries the conversation additively (`messages`), so a follow-up
+  prompt continues it instead of folding a text report. Sessions
   persist by default (always-save): the state directory is `-session-dir`,
   over env `PIP_SESSION_DIR`, over the gitignored local default
   `tmp/pip-sessions`; every prompt run writes its record at step
@@ -633,6 +665,8 @@ an arbitrary directory against a fixture repo with an empty PATH and only
 From `web/`, use `npm run build:pet` for a file-relative bundle, `npm run electron:build` to build and launch it, or `npm run test:pet` for the offline Electron pixel probe. The latter runs against an isolated profile, blocks requests to services and does not request microphone access. `npm run build` remains the web build.
 
 In desktop mode the mascot rests alone on transparent pixels. Pause on its body for 180 ms to reveal the controls, click the visor to write, or focus it with Tab and press Enter. To use the visor-only pointer variant instead, run `npm run electron:build -- --pip-controls=visor` from `web/`. This affects the local file-based shell, not the normal browser stage. See [the interaction trial](design/pip-mascot.md#desktop-presence-trial) for both tests.
+
+The pet's prompt reaches `pip serve` through the Electron main process: the renderer cannot POST same-origin over `file://`, so the prompt is routed by the main process to the serve base URL — env `PIP_SERVE_URL` over the default `http://127.0.0.1:8798` (`pip serve`'s default listen address; an unusable value falls back to the default). When nothing listens there the pet states it honestly, naming the URL and that `pip serve` is not running — never a fake answer. The ball rests at half its browser on-screen size and carries a quit control on it (`pipPet.quit`), and the gadget rack stays off the prompt panel.
 
 The desktop pet has its own packaging, separate from the CLI artifact above:
 

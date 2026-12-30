@@ -602,6 +602,54 @@ snapshots; zero absolute machine paths remain in the tracked
 local-only/gitignored and nothing local is committed — the tracked
 artifacts now carry no machine-local paths.
 
+### Added / fixed — conversational agent turn behind the harness (2026-12-30) — `3b4b016`, `08bb2a1`, `a535df8`, `0275cd8`, `a30dc83`
+
+The agent-turn wave (`odd/tasks/pip-agent-turn.md`, S1–S4; branch
+`feat/agent-turn`, from `feat/pet-refine`): the prompt turn became a
+normal conversational agent turn behind the unchanged harness — the
+model's plain-text answer is the response the user reads, not a
+deterministic report.
+
+- **Provider conversation call + the proposal form** (`3b4b016`): an
+  additive `Chat` over `omlx-client chat --system <system> --envelope
+  <prompt>` (system omitted when empty; the `Plan`/`Act` argv stays
+  byte-identical, pinned), and the documented proposal form — a line
+  starting exactly with the case-sensitive marker `PROPOSE CMD:`
+  followed by one bare command line — parsed by a pure `ParseProposal`;
+  conversational text («Hola. Soy PIP.» and prose) stays an answer and is
+  never a command (the observed defect: prompt «hola» answered
+  conversationally failed `act` with `sh: Hola.: not found`, exit 2).
+- **Conversational turn** (`08bb2a1`): the loop carries the conversation
+  per step — a proposed command runs through the unchanged harness seam
+  (`jai_faust guard --stage pre-tool` + the sandbox executor) and its
+  observation (a named rule or the exit code on deny/failure) goes back
+  to the model; the response is the model's answer; the loop is bounded
+  by `MaxProposalSteps` = 8; the plan/act turn is preserved byte-identical
+  and the non-editable cmd tests pin it.
+- **Serve and CLI answer with the model reply** (`a535df8`): the response
+  string is the answer in `pip serve` and `pip -prompt`, the frozen
+  `{ok, response, exitCode}` envelope and the event/session shapes are
+  untouched; guard-deny and failing proposals exit 0 with the observation
+  fed back; the act-cancel path still emits the terminal event.
+- **Conversation persisted and continued across turns** (`a30dc83`, with
+  the record boundary frozen at the first failed proposal `0275cd8`):
+  the session record gains an additive `messages` field (legacy records
+  valid, JSON shape unchanged); the conversation is seeded from the
+  record and snapshotted at every persist site; serve passes the prompt
+  verbatim — the text-report fold (`internal/serve/continue.go`) is
+  removed, so a follow-up prompt continues the conversation.
+- **Desktop-pet refinements** (branch `feat/pet-refine`: `67fc84f`,
+  `c4aff73`, `e5e2c2f`): the ball rests at half its browser on-screen size
+  with a quit control on it (`pipPet.quit` → `app.quit`); the pet prompt
+  is routed through the Electron main process to the serve base URL (env
+  `PIP_SERVE_URL`, default `http://127.0.0.1:8798`) with an honest
+  offline message when nothing listens; the gadget rack stays off the
+  prompt panel.
+
+Docs, help text and the `docs/system-prompt.md` mirror refreshed for the
+conversational turn (task T3; the mirror is a local-only convenience —
+`/docs/*` is gitignored, so only the constant is enforceable).
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
