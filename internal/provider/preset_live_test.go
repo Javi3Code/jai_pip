@@ -1,11 +1,10 @@
 package provider
 
 // Opt-in live proof that the local machine preset's «User reflection»
-// data block reaches the real transport prompt (odd/tasks/pip-pending-
-// refinements.md, S5 / task T3). The offline prompt-composition contract is
-// already pinned deterministically by preset_prompt_test.go against the
-// fake omlx-client; this test closes the remaining gap: with a real
-// preset instanced through the real store, the exact prompt the provider
+// data block reaches the real transport prompt. The offline prompt-composition
+// contract is already pinned deterministically by preset_prompt_test.go
+// against the fake omlx-client; this test closes the remaining gap: with a
+// real preset instanced through the real store, the exact prompt the provider
 // hands to `omlx-client chat --envelope` — as observed at the transport
 // boundary — carries the delimited reflection block, and the reply comes
 // from the real local model, never a fake.

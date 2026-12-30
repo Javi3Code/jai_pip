@@ -1,5 +1,5 @@
 /**
- * Pure typed step ledger (wave 6, odd/tasks/pip-flow-cards.md S2).
+ * Pure typed step ledger (wave 6).
  *
  * GET /api/sessions entries gain an additive optional `steps` array:
  * `[{"index":1,"command":"...","state":"pending|running|verified|denied|failed"}]`.

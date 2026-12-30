@@ -1,7 +1,7 @@
 /**
  * Local Electron integration probe. Build first. No assistant, network or
- * microphone. Wave-2 composition (odd/tasks/pip-visual-fusion.md, S2/S3): the
- * probe imports the app's own surface layout module (web/src/surface/layout.ts)
+ * microphone. Wave-2 composition: the probe imports the app's own surface
+ * layout module (web/src/surface/layout.ts)
  * and asserts the rendered pet window against that solve — the mascot's clear
  * box, the 2×4 instrument band, the right-docked model panel and the
  * full-width ledger — instead of hardcoded wave-1 pixel positions.
@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { app, BrowserWindow, ipcMain, session } = require('electron');
 
-// Wave-2 surface geometry (odd/tasks/pip-visual-fusion.md, S2/S3): the probe
+// Wave-2 surface geometry: the probe
 // imports the real layout module the app renders from, so its expectations
 // cannot drift from the composition. The module is plain TypeScript (no DOM,
 // no three.js) and Electron's Node strips the types on require.
@@ -250,7 +250,7 @@ async function check(mode) {
     const rest = await capture('rest');
     const pixels = rest.length / 4;
     const restBox = opaqueBox(rest);
-    // The wave-2 composition (odd/tasks/pip-visual-fusion.md, S2): the pet
+    // The wave-2 composition: the pet
     // surface is solved by the app's own layout module
     // (web/src/surface/layout.ts) — the mascot docked top-left below the
     // instrument band, the radial model panel docked right, the ledger below

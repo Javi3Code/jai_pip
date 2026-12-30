@@ -1,6 +1,6 @@
-// Unit tests for the typed step ledger (wave 6, odd/tasks/pip-flow-cards.md
-// S2): states are honest (pending, running, verified, denied, failed) and an
-// unexecuted step is never shown as a pass.
+// Unit tests for the typed step ledger (wave 6): states are honest
+// (pending, running, verified, denied, failed) and an unexecuted step is
+// never shown as a pass.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

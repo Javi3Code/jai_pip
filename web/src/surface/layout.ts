@@ -1,6 +1,6 @@
 /**
- * The wave-2 instrument surface geometry (odd/tasks/pip-visual-fusion.md,
- * S1–S3): the owner's fusion of `02-cabina-instrumentos` (instrument band on
+ * The wave-2 instrument surface geometry: the owner's fusion of
+ * `02-cabina-instrumentos` (instrument band on
  * top + full-width ledger below) and `03-orbita-radial` (the orb as focal
  * point, the rack in an arc around it and the model panel opening as a radial
  * spoke from the orb).

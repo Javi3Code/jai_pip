@@ -1,4 +1,4 @@
-// Package main is Spike 1 (B1) of odd/tasks/pip-voice-channel.md: a local
+// Package main is Spike 1 (B1) of the voice-channel spike: a local
 // voice pipeline behind the faust guard, in the jai_pip repo.
 //
 // Pipeline: audio capture -> parakeet STT -> qwen4 brain -> Qwen3-TTS,

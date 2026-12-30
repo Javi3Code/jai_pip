@@ -1,6 +1,6 @@
-// Unit tests for the state-bound presence snapshot (wave 6,
-// odd/tasks/pip-flow-cards.md S3): the ledger head states the mascot state,
-// the active provider and model and the current step from real state —
+// Unit tests for the state-bound presence snapshot (wave 6): the ledger head
+// states the mascot state, the active provider and model and the current step
+// from real state —
 // never a decorative label.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -11,7 +11,7 @@
  * is not a well-formed body becomes an honest failure — never a fabricated
  * list, never a fake success.
  *
- * Wave 6 (odd/tasks/pip-flow-cards.md S2): each entry gains an additive
+ * Wave 6: each entry gains an additive
  * optional `steps` array of typed plan steps (pending, running, verified,
  * denied, failed). The field is parsed honestly and omitted when absent.
  */

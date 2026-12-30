@@ -39,8 +39,8 @@ const DefaultName = "jai_inference"
 // reply) and "observation" (the harness feedback after a proposed command:
 // the command's stdout/stderr and exit code, or the guard's denial rule —
 // T1b, S3). The conversation lives in PIP, not in the connector:
-// omlx-client exposes no history or session flag (odd/tasks/pip-agent-turn.md
-// L4), so Chat serializes the turns into the prompt.
+// omlx-client exposes no history or session flag, so Chat serializes the
+// turns into the prompt.
 type Message struct {
 	// Role is the turn's speaker ("user", "assistant" or "observation" in
 	// PIP's loop).

@@ -1,5 +1,5 @@
 /**
- * The typed step ledger (wave 6, odd/tasks/pip-flow-cards.md S2).
+ * The typed step ledger (wave 6).
  *
  * Renders the active session's additive `steps` array from GET /api/sessions
  * as a compact ledger with its REAL states (pending, running, verified,

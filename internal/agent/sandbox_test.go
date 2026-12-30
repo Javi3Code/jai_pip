@@ -1,6 +1,6 @@
 package agent
 
-// Tests for the sandbox exec path (odd/tasks/pip-synergy-refresh S3).
+// Tests for the sandbox exec path.
 //
 // Hermetic: the fake jai-sandbox CLI is a shell script written into a temp
 // dir that emits exactly the documented CLI contract — stdout carries ONLY

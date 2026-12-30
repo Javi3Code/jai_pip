@@ -1,5 +1,5 @@
 // Unit tests for the pure turn-card parser and presentation helpers
-// (wave 6, odd/tasks/pip-flow-cards.md S1/S2). A card is a structured record
+// (wave 6). A card is a structured record
 // of what was proposed and what really came out — never parsed from prose,
 // never a fabricated pass.
 import { test } from 'node:test';

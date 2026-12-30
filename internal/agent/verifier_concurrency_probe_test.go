@@ -1,9 +1,9 @@
 package agent
 
 // Durable concurrency regression probes for the shared-provider memory
-// context seam (the advisory recorded in odd/tasks/pip-preset-followups.md
-// L4, fixed by the per-call context injection: the loop carries each run's
-// retrieved memory context through the per-call context —
+// context seam (an advisory review finding, fixed by the per-call context
+// injection: the loop carries each run's retrieved memory context through the
+// per-call context —
 // WithMemoryContext/MemoryContext — and never mutates shared provider
 // state per run).
 //

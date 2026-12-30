@@ -1,7 +1,7 @@
 package serve
 
 // Opt-in live round-trip test of the `pip serve` voice bridge against the
-// real local omlx models (odd/tasks/pip-voice-live-models.md, S3 / task T2).
+// real local omlx models.
 //
 // The test is opt-in: it skips cleanly unless PIP_AUDIO_LIVE=1, so the
 // normal suite never touches the real models, the network or machine state.

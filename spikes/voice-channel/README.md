@@ -1,6 +1,6 @@
 # Spike 1 (B1) — local voice pipeline behind the faust guard
 
-`odd/tasks/pip-voice-channel.md` B1: capture → parakeet STT → qwen4 brain →
+The spike's B1 pipeline: capture → parakeet STT → qwen4 brain →
 Qwen3-TTS, wav-only, every induced command governed by
 `jai_faust guard --stage pre-tool` (faust is PDP, PiP is PEP). The voice
 channel is a declared adapter per the jai_pip pattern (S4): declared name per

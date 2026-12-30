@@ -1,5 +1,5 @@
 /**
- * Pure turn cards (wave 6, odd/tasks/pip-flow-cards.md S1/S2).
+ * Pure turn cards (wave 6).
  *
  * The server's additive optional `cards` array of POST /api/prompt and
  * GET /api/transcript carries, as structured records, what was proposed and
@@ -35,7 +35,7 @@ export interface TurnCard {
   /** The guard rule reason for a denial (empty otherwise). */
   reason: string;
   /**
-   * Additive optional field (wave 7, odd/tasks/pip-audit-ask.md S3): true
+   * Additive optional field (wave 7): true
    * when the guard could not judge the proposal and PIP asks the owner
    * instead of pretending it was a plain denial. Absent/false otherwise.
    */

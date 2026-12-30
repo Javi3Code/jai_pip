@@ -1,5 +1,5 @@
 /**
- * Pure presence snapshot (wave 6, odd/tasks/pip-flow-cards.md S3).
+ * Pure presence snapshot (wave 6).
  *
  * Presence is state-bound: the ledger head shows what PIP is doing right now
  * — the mascot state, the active provider and model and the current step —

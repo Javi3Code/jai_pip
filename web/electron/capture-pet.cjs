@@ -1,19 +1,19 @@
 /**
  * Headless visual-proof capture + geometric invariant probe for the wave-2
- * surface (T2, odd/tasks/pip-visual-fusion.md, and the parent visual review
- * follow-up: the mascot must read as a clean, fully visible focal point).
+ * surface (task T2 plus its visual review follow-up: the mascot must read as
+ * a clean, fully visible focal point).
  *
  * 1. The pet window: the real built pet page (`web/dist`, built with
  *    `--base=./` by `npm run build:pet`) in an offscreen, frameless,
  *    transparent 520×480 Electron window — the exact geometry of
  *    web/electron/main.cjs (PET_WIDTH / PET_HEIGHT) with the real preload
  *    bridge (`preload.cjs`). The pet bridge handlers are stubbed locally (no
- *    network, no pip serve). Output:
- *    design/pip-chat-surface/.screenshots/wave2-pet.png
+ *    network, no pip serve). Output: `wave2-pet.png` in the untracked local
+ *    design scratch, never committed.
  * 2. The browser stage: the same page served over loopback (http://127.0.0.1)
  *    to an offscreen 1280×800 window without the pet preload, with the API
- *    stubbed by the same local server. Output:
- *    design/pip-chat-surface/.screenshots/wave2-browser.png
+ *    stubbed by the same local server. Output: `wave2-browser.png` in that
+ *    same untracked design scratch.
  *
  * Explicit geometric invariant asserted on the real rendered DOM rects:
  * the orb's clear box (`--pip-orb-*` on the stage: the framing envelope plus
@@ -75,7 +75,7 @@ const MODELS = [
   { id: 'neutrino-2', type: 'chat' },
 ];
 
-// Wave 6 (odd/tasks/pip-flow-cards.md S1/S2): the additive structured turn
+// Wave 6: the additive structured turn
 // cards of POST /api/prompt and GET /api/transcript, plus the typed step
 // ledger of GET /api/sessions. Executed (verified), denied (guard reason, no
 // output) and proposed (visibly not executed) in one capture.

@@ -48,10 +48,9 @@ export interface PromptSuccess {
    */
   messages?: ChatMessage[];
   /**
-   * The structured turn cards this prompt produced (additive, wave 6 —
-   * odd/tasks/pip-flow-cards.md): the same shape as the `cards` entries of
-   * GET /api/transcript. `undefined` when the server returned no well-formed
-   * field — never fabricated.
+   * The structured turn cards this prompt produced (additive, wave 6): the
+   * same shape as the `cards` entries of GET /api/transcript. `undefined`
+   * when the server returned no well-formed field — never fabricated.
    */
   cards?: TurnCard[];
   /**

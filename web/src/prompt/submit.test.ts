@@ -298,7 +298,7 @@ test('the bridge path surfaces the additive messages field too', async () => {
   }
 });
 
-// Wave 6 (odd/tasks/pip-flow-cards.md S1): the additive optional `cards`
+// Wave 6: the additive optional `cards`
 // field of POST /api/prompt — surfaced only when the server really returned
 // an array, never fabricated.
 

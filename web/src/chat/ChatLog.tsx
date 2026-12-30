@@ -24,7 +24,7 @@ import {
 import { classifyObservation, observationLabel, type ChatRow } from './transcript.ts';
 
 /**
- * One structured turn card (wave 6, odd/tasks/pip-flow-cards.md S1/S2):
+ * One structured turn card (wave 6):
  * the command in monospace, the real phase, the exit code when known, the
  * guard reason for a denial and the bounded sandbox output. A pass is shown
  * ONLY when `card.verified` is literally true (the parser enforces the rule);

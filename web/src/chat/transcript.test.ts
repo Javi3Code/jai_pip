@@ -296,7 +296,7 @@ test('classifyObservation names tool proposals, guard verdicts and sandbox outpu
   assert.equal(observationLabel('observation'), 'observation');
 });
 
-// Wave 6 (odd/tasks/pip-flow-cards.md S1/S2): the additive turn cards and
+// Wave 6: the additive turn cards and
 // the typed step ledger. Cards are an ADDITIVE optional field — an older
 // record without it keeps its observation message rows working exactly.
 

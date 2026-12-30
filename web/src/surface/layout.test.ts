@@ -1,5 +1,5 @@
 // Unit tests for the wave-2 instrument-surface pure geometry
-// (web/src/surface/layout.ts, odd/tasks/pip-visual-fusion.md S1–S3): the
+// (web/src/surface/layout.ts): the
 // rack arc in the top band, the orbit ring around the orb and the model
 // panel opening as a radial spoke from the orb. NO DOM, NO three.js.
 import { test } from 'node:test';

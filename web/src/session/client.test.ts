@@ -100,7 +100,7 @@ test('statusLabel maps the server vocabulary and passes unknown statuses through
   assert.equal(statusLabel('weird-state'), 'weird-state');
   assert.equal(statusLabel(''), 'unknown');
 });
-// Wave 6 (odd/tasks/pip-flow-cards.md S2): the additive optional `steps`
+// Wave 6: the additive optional `steps`
 // array on GET /api/sessions entries — real typed states, never fabricated.
 
 test('parseSessionsResponse parses the additive steps array and omits it when absent', () => {

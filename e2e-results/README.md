@@ -1,10 +1,9 @@
 # e2e-results — PIP agentic-loop end-to-end result artifacts
 
 Committed result artifacts of PIP's real agentic loop running end-to-end
-over this repository (odd/tasks/pip-e2e-harness.md, S1/S3/S4/S5). The
-harness itself is local-only scaffolding: it lives in the gitignored
-`e2e/` directory and never enters the repo — only its results are
-committed here (S3: «necesitamos pruebas con PiP (gitignoradas, salvo
+over this repository. The harness itself is local-only scaffolding: it is
+kept out of version control and never enters the repo — only its results
+are committed here («necesitamos pruebas con PiP (gitignoradas, salvo
 resultados)»).
 
 ## What the artifacts are
@@ -21,8 +20,7 @@ command-line plan step by the real loop:
 - real faust guard gate: every command line passes
   `jai_faust guard --stage pre-tool` before execution (the harness runs
   the gate itself — plan steps are bare command lines, never a guard
-  invocation, per the hard-won lessons in odd/tasks/pip-loop-e2e.md
-  L5/L6);
+  invocation, per the hard-won lessons of the earlier manual runs);
 - execution with `PIP_EXEC_SANDBOX=0` (the documented opt-out of the
   jai_sandbox MCP boundary; the guard verdict still precedes every
   command).
@@ -54,9 +52,9 @@ recorded git outputs are replaced.
 machine-local absolute paths, so a clean remote checkout records no local
 machine detail:
 
-- `events_file` records the repo-relative path of the local harness event
-  log (`e2e/runs/<stamp>-<task>.jsonl`) — the harness's own local-only
-  scratch, clearly local-only. When a custom run directory places the log
+- `events_file` records a portable reference to the local harness event
+  log: the log's name inside the harness's own local-only run scratch,
+  which never enters the repo. When a custom run directory places the log
   outside the repo, only its filename is recorded.
 - `wiring.faust_bin` (and the summary's `faust_bin`) record a portable
   identifier of the jai_faust binary: its basename (e.g. `jai_faust`), or
@@ -98,10 +96,10 @@ its own record of this one verification.
 
 ## The validator
 
-`e2e/cmd/pip-e2e-validate` (gitignored harness) reads each artifact and
-checks: run status ok; a guard verdict precedes every executed command
-(same command line, allow outcome, sequence number before the
-execution); the expected commands executed (and nothing outside the
+The harness's `pip-e2e-validate` command (local-only, never tracked) reads
+each artifact and checks: run status ok; a guard verdict precedes every
+executed command (same command line, allow outcome, sequence number before
+the execution); the expected commands executed (and nothing outside the
 expected set); latency recorded; the model that served the run is
 recorded in every task artifact and checked present and non-empty
 (`wiring.model` — captured from the provider reply envelope, never guessed;
@@ -123,9 +121,9 @@ any FAIL. The committed `validation.txt` is its output over these
 artifacts: 7 checks passed (6 task artifacts + 1 summary schema check),
 0 failed.
 
-The validator logic is unit-tested in the harness (`e2e/validate_test.go`,
-`e2e/filter_test.go`) and the post-run git snapshot capture in
-`e2e/cmd/pip-e2e-run/main_test.go` (run `go test ./...` inside `e2e/`).
+The validator logic is unit-tested in the local harness (`validate_test.go`,
+`filter_test.go`) and the post-run git snapshot capture in the harness
+runner's `main_test.go` (run `go test ./...` inside the harness directory).
 
 ## How to regenerate
 
@@ -137,9 +135,9 @@ Prerequisites on the machine:
    honestly otherwise — the harness never stubs the transport).
 3. A `jai_faust` binary. Resolution is the same surface `cmd/pip` uses:
    `-faust-bin`, then env `PIP_FAUST_BIN`, then PATH. **Finding:** the
-   binary is not on PATH on this machine; prior manual e2e runs
-   (odd/tasks/pip-loop-e2e.md L2) resolved it by building the binary
-   from a jai_faust tag in an isolated location and exporting
+   binary is not on PATH on this machine; the earlier manual runs
+   resolved it by building the binary from a jai_faust tag in an isolated
+   location and exporting
    `PIP_FAUST_BIN`. The committed run used jai_faust v2.1.2 built that
    way:
    `git -C <jai_faust repo> archive v2.1.2 | tar -x -C <tmpdir>` then
@@ -147,12 +145,12 @@ Prerequisites on the machine:
    `export PIP_FAUST_BIN=<tmpdir>/jai_faust`. The harness never builds
    or downloads the binary itself.
 
-Regenerate (from the repo root):
+Regenerate from your local (untracked) harness checkout; the harness
+writes its artifacts into this directory:
 
 ```sh
-cd e2e
 PIP_FAUST_BIN=<path to jai_faust> go run ./cmd/pip-e2e-run   # runs the loop, writes the artifacts here
-go run ./cmd/pip-e2e-validate | tee ../e2e-results/validation.txt
+go run ./cmd/pip-e2e-validate | tee <repo>/e2e-results/validation.txt
 ```
 
 The harness owns `run-*.json` and `summary.json` in this directory:

@@ -1138,7 +1138,7 @@ export default function App() {
     .filter(Boolean)
     .join(' ');
 
-  // Wave 2 (odd/tasks/pip-visual-fusion.md, S1–S3): the 02 + 03 fusion
+  // Wave 2: the 02 + 03 fusion
   // geometry — the rack pills arc in the top instrument band around the orb
   // and the model panel opens as a radial spoke from the orb. The pure solve
   // lives in ./surface/layout.ts; the CSS reads `--rack-lift` and the inline

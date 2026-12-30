@@ -9,7 +9,7 @@ package sandboxmcp
 // exit 2 = usage {"isError":true,"denied":"usage: ..."} — so no test
 // requires the real jai-sandbox binary, msb, or the network.
 //
-// Coverage (odd/tasks/pip-synergy-refresh S3): the fail-closed mapping of
+// Coverage: the fail-closed mapping of
 // the CLI contract (success / guest-exit-is-data / denied verdict / usage
 // error / malformed stdout / empty stdout / abnormal exit / timeout), the
 // argv construction (exec [--timeout-ms N] [--image IMG] -- <argv...>,
