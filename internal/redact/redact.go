@@ -30,8 +30,11 @@ var (
 	// Assignments keep the key and redact the value. The key is an env-style
 	// name ending in KEY/PASSWORD/TOKEN/SECRET (with optional UPPER_ prefixes
 	// such as API_KEY or GITHUB_TOKEN) followed by "=". A Bearer value is
-	// consumed whole so its token cannot survive as a trailing word.
-	assignmentRe = regexp.MustCompile(`(?i)\b((?:[A-Za-z0-9]+_)*(?:API_KEY|KEY|PASSWORD|TOKEN|SECRET))(\s*=\s*)((?i:Bearer\s+)?(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+))`)
+	// consumed whole so its token cannot survive as a trailing word. The bare
+	// value class excludes quote characters so a quote that ends a quoted
+	// command string (echo "API_KEY=X") stays outside the redaction instead
+	// of being absorbed into the redacted value.
+	assignmentRe = regexp.MustCompile(`(?i)\b((?:[A-Za-z0-9]+_)*(?:API_KEY|KEY|PASSWORD|TOKEN|SECRET))(\s*=\s*)((?i:Bearer\s+)?(?:"[^"\n]*"|'[^'\n]*'|[^\s,;"']+))`)
 
 	bearerRe = regexp.MustCompile(`\bBearer\s+(\[REDACTED\]|[A-Za-z0-9._~+/=-]{4,})`)
 	skKeyRe  = regexp.MustCompile(`\bsk[-_][A-Za-z0-9_-]{4,}`)

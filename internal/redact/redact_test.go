@@ -145,6 +145,53 @@ func TestRedactCredentialShapes(t *testing.T) {
 	}
 }
 
+// TestRedactQuotedAssignmentsKeepTheirQuotes pins the quote-preservation
+// rule (wave 7, S2 follow-up): when an assignment's value ends at a quote,
+// the quote is never absorbed into the redacted value — it stays outside
+// the redaction so a quoted command line keeps its quotes and the honest
+// marker count is unchanged. Planted fake secrets only.
+func TestRedactQuotedAssignmentsKeepTheirQuotes(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		secret    string
+		wantOut   string
+		wantCount int
+	}{
+		{
+			name:      "double-quoted assignment in a command string",
+			in:        `echo "API_KEY=fake-quoted-key-123456" exited 0:`,
+			secret:    "fake-quoted-key-123456",
+			wantOut:   `echo "API_KEY=[REDACTED]" exited 0:`,
+			wantCount: 1,
+		},
+		{
+			name:      "single-quoted assignment in a command string",
+			in:        `echo 'PASSWORD=fake-quoted-password-123456' exited 0:`,
+			secret:    "fake-quoted-password-123456",
+			wantOut:   `echo 'PASSWORD=[REDACTED]' exited 0:`,
+			wantCount: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, n := Redact(tc.in)
+			if n != tc.wantCount {
+				t.Errorf("count = %d, want %d (out: %q)", n, tc.wantCount, out)
+			}
+			if strings.Contains(out, tc.secret) {
+				t.Errorf("redacted text still carries the fake secret %q: %q", tc.secret, out)
+			}
+			if !strings.HasPrefix(out, tc.wantOut) {
+				t.Errorf("redacted text = %q, want it to start with %q", out, tc.wantOut)
+			}
+			if !strings.HasSuffix(out, marker(tc.wantCount)) {
+				t.Errorf("redacted text = %q, want it to end with %q", out, marker(tc.wantCount))
+			}
+		})
+	}
+}
+
 // TestRedactHonestMarkerCount pins the count when several secrets appear in
 // one text: the marker names the real number of redacted secrets.
 func TestRedactHonestMarkerCount(t *testing.T) {

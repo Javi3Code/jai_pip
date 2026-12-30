@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -338,5 +340,108 @@ func TestContinuationReplaysStoredRedactedHistory(t *testing.T) {
 	}
 	if history[1].Role != "assistant" || !strings.Contains(history[1].Text, "API_KEY=[REDACTED]") || !strings.HasSuffix(history[1].Text, "… [1 secret(s) redacted]") {
 		t.Errorf("history[1] = %+v, want the stored redacted assistant copy with the visible marker", history[1])
+	}
+}
+
+// TestRedactedStringsMarkerCountMatchesRedactions pins the durable
+// honest-marker invariant (wave 7, S2 follow-up): for every string that
+// carries [REDACTED] placeholders, the N in a trailing
+// "… [N secret(s) redacted]" equals the number of [REDACTED] placeholders
+// in that same string, and a string with placeholders must carry the
+// marker. It walks the prompt response messages/cards, the transcript body
+// and the persisted record JSON (prompt, plan, results, messages, cards).
+// The fixture reuses the secret-bearing turn of
+// TestPromptResponseMessagesAndAnswerRedactedOnWire; planted fake secrets
+// only.
+func TestRedactedStringsMarkerCountMatchesRedactions(t *testing.T) {
+	stateDir := t.TempDir()
+	promptSecret := "fake-wire-prompt-token-111111"
+	cmdSecret := "fake-wire-command-key-222222"
+	answerSecret := "fake-wire-answer-password-333333"
+	h, err := New(Options{
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   &serveConversationProvider{replies: []string{"PROPOSE CMD: echo API_KEY=" + cmdSecret, "Final answer with PASSWORD=" + answerSecret}},
+		Resolver:   "stub",
+		SessionDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	const sessionID = "sess-wire-msg-redact"
+	rec := postPrompt(t, h, `{"prompt":"go with TOKEN=`+promptSecret+`","session":"`+sessionID+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	tr := get(t, h, http.MethodGet, "/api/transcript?session="+sessionID)
+	if tr.Code != http.StatusOK {
+		t.Fatalf("transcript status = %d, want 200 (body: %s)", tr.Code, tr.Body.String())
+	}
+	loaded, err := session.NewStore(stateDir).Load(sessionID)
+	if err != nil {
+		t.Fatalf("Load record: %v", err)
+	}
+	recordJSON, err := json.Marshal(loaded)
+	if err != nil {
+		t.Fatalf("Marshal record: %v", err)
+	}
+	surfaces := []struct {
+		name string
+		body []byte
+	}{
+		{"prompt response", rec.Body.Bytes()},
+		{"transcript", tr.Body.Bytes()},
+		{"record", recordJSON},
+	}
+	const placeholder = "[REDACTED]"
+	markerRe := regexp.MustCompile(`… \[(\d+) secret\(s\) redacted\]$`)
+	checked := 0
+	for _, surface := range surfaces {
+		var decoded any
+		if err := json.Unmarshal(surface.body, &decoded); err != nil {
+			t.Fatalf("%s is not valid JSON: %v", surface.name, err)
+		}
+		walkJSONStrings(decoded, func(s string) {
+			placeholders := strings.Count(s, placeholder)
+			if placeholders == 0 {
+				if strings.Contains(s, "secret(s) redacted]") {
+					t.Errorf("%s: string carries a redaction marker with no placeholder: %q", surface.name, s)
+				}
+				return
+			}
+			checked++
+			m := markerRe.FindStringSubmatch(s)
+			if m == nil {
+				t.Errorf("%s: string carries %d %s placeholder(s) without the trailing marker: %q", surface.name, placeholders, placeholder, s)
+				return
+			}
+			n, err := strconv.Atoi(m[1])
+			if err != nil {
+				t.Errorf("%s: marker count %q is not an integer: %q", surface.name, m[1], s)
+				return
+			}
+			if n != placeholders {
+				t.Errorf("%s: marker names %d secret(s) but the string carries %d %s placeholder(s): %q", surface.name, n, placeholders, placeholder, s)
+			}
+		})
+	}
+	if checked == 0 {
+		t.Fatal("no redacted string found on any surface: the fixture did not exercise the redaction")
+	}
+}
+
+// walkJSONStrings visits every string leaf of a decoded JSON value.
+func walkJSONStrings(v any, visit func(string)) {
+	switch x := v.(type) {
+	case string:
+		visit(x)
+	case []any:
+		for _, item := range x {
+			walkJSONStrings(item, visit)
+		}
+	case map[string]any:
+		for _, item := range x {
+			walkJSONStrings(item, visit)
+		}
 	}
 }
