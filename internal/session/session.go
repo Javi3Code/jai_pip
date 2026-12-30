@@ -1,6 +1,7 @@
 // Package session is PIP's durable session state store (S3/S4): one JSON
 // record per session — session id, repo, prompt, provider, plan steps,
-// per-step results, last completed index and status — written to a declared
+// per-step results, the conversation messages of a conversational session
+// (T2, S4), last completed index and status — written to a declared
 // state location so a cancelled or crashed run leaves a resumable record.
 //
 // The store is strictly opt-in, declared by env PIP_SESSION_DIR=<dir> (the
@@ -60,8 +61,9 @@ var (
 // Record is the durable session state record (S3): everything a resumed
 // run needs to continue a session without re-planning — the session id,
 // the repo and prompt the run was given, the provider name, the plan
-// steps, the per-step results, the last completed index (-1 when no step
-// has completed) and the run status.
+// steps, the per-step results, the conversation messages of a
+// conversational session (T2, S4), the last completed index (-1 when no
+// step has completed) and the run status.
 //
 // Invariant maintained by the loop: Results carries exactly the completed
 // steps — len(Results) == LastCompleted+1 (empty when LastCompleted < 0).
@@ -75,7 +77,32 @@ type Record struct {
 	Plan          []string `json:"plan"`
 	Results       []string `json:"results"`
 	LastCompleted int      `json:"last_completed"`
-	Status        string   `json:"status"`
+	// Messages carries the conversation of a conversational session (T2,
+	// S4): the user prompts, assistant replies and harness observations,
+	// oldest first — the history a follow-up prompt in the same session
+	// continues from, persisted so the conversation survives across turns
+	// instead of being folded into a text report. Additive: the field is
+	// omitempty, so a record written without a conversation (a plan/act
+	// record, or a record from before the field existed) keeps its exact
+	// JSON shape and stays a valid record — the existing fields and their
+	// shape are unchanged.
+	Messages []Message `json:"messages,omitempty"`
+	Status   string    `json:"status"`
+}
+
+// Message is one turn of the conversation persisted in a session record
+// (T2, S4): the speaker's role and the turn's text. The session package
+// owns this durable shape so the record is a self-contained artifact; the
+// agent package's conversational Message is the loop's live form of the
+// same turn, and the loop converts between the two at the record boundary.
+// The roles are the loop's: "user" (the owner's prompts), "assistant"
+// (the model's replies, verbatim) and "observation" (the harness feedback
+// after a proposed command).
+type Message struct {
+	// Role is the turn's speaker ("user", "assistant" or "observation").
+	Role string `json:"role"`
+	// Text is the turn's content.
+	Text string `json:"text"`
 }
 
 // Store writes and reads session state records in a declared directory.

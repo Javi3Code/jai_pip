@@ -448,7 +448,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	if st != nil && sessionID == "" {
 		sessionID = events.NewSessionID()
 	}
-	persistState(st, stateRecord(sessionID, rep, -1, nil, session.StatusRunning))
+	persistState(st, stateRecord(sessionID, rep, -1, nil, nil, session.StatusRunning))
 	declaredByCmd := declaredCommandsByCmd(contract)
 	actStart := time.Now()
 	for i, step := range plan {
@@ -463,7 +463,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 				"duration_ms": durationMS(loopStart),
 				"error":       ErrCancelled.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), session.StatusCancelled))
+			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), nil, session.StatusCancelled))
 			return rep, fmt.Errorf("act %q: %w", step, ErrCancelled)
 		}
 		em.Emit(events.ToolProposed, map[string]any{
@@ -504,7 +504,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			if errors.Is(err, ErrCancelled) {
 				status = session.StatusCancelled
 			}
-			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), status))
+			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), nil, status))
 			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
 			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
@@ -519,7 +519,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		// reply envelope is the most recent observation, and the report
 		// reflects the replies actually observed.
 		rep.Model = observedModel(p)
-		persistState(st, stateRecord(sessionID, rep, i, append([]string(nil), rep.Results...), session.StatusRunning))
+		persistState(st, stateRecord(sessionID, rep, i, append([]string(nil), rep.Results...), nil, session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{
 		"outcome":     "ok",
@@ -532,7 +532,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		"steps":       len(plan),
 		"duration_ms": durationMS(loopStart),
 	})
-	persistState(st, stateRecord(sessionID, rep, len(plan)-1, append([]string(nil), rep.Results...), session.StatusCompleted))
+	persistState(st, stateRecord(sessionID, rep, len(plan)-1, append([]string(nil), rep.Results...), nil, session.StatusCompleted))
 	return rep, nil
 }
 
@@ -566,8 +566,11 @@ func persistState(st *session.Store, rec session.Record) {
 
 // stateRecord builds the session state record for the loop's current state.
 // results must carry exactly the completed steps (len == lastCompleted+1,
-// nil when lastCompleted < 0).
-func stateRecord(sessionID string, rep Report, lastCompleted int, results []string, status string) session.Record {
+// nil when lastCompleted < 0). messages carries the conversation of a
+// conversational session (T2, S4) — nil for a plan/act run, whose record
+// has no conversation (the JSON field is omitempty, so the record shape of
+// a run without a conversation is unchanged).
+func stateRecord(sessionID string, rep Report, lastCompleted int, results []string, messages []session.Message, status string) session.Record {
 	return session.Record{
 		SessionID:     sessionID,
 		Repo:          rep.Repo,
@@ -576,6 +579,7 @@ func stateRecord(sessionID string, rep Report, lastCompleted int, results []stri
 		Plan:          rep.Plan,
 		Results:       results,
 		LastCompleted: lastCompleted,
+		Messages:      messages,
 		Status:        status,
 	}
 }

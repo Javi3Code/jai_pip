@@ -123,15 +123,18 @@
 // registry never silently loses a run's cancel handle.
 //
 // Continuing a session: a prompt whose session id already has a durable
-// record continues that session's conversation — the prior conversation
-// (the record's real prompt, plan and results, with the prior run status)
-// is folded into the run's prompt as a delimited context section, so the
-// prior context is preserved instead of silently overwritten (the new
+// record carrying a persisted conversation continues that session's
+// conversation — the record's conversation messages (the prior user
+// prompts, assistant replies and observations) ride into the run as the
+// conversation history before the new user turn, so the model continues
+// the conversation instead of receiving a folded text report (the new
 // prompt drives the new run; the report never claims a resume that did
-// not happen). An unknown session is a fresh run — no context is
-// invented. A record that cannot be read or parsed is a broken-sink
-// condition: S3 neutrality holds — the run proceeds fresh under the same
-// id (persistence never fails a run).
+// not happen). A record without a persisted conversation (a fresh
+// session, a plan/act record, or a record from before the conversation
+// field) continues nothing: the run is fresh — no context is invented.
+// A record that cannot be read or parsed is a broken-sink condition: S3
+// neutrality holds — the run proceeds fresh under the same id
+// (persistence never fails a run).
 //
 // The session management surface adds two more routes (additive — the
 // frozen response shapes above stay exact):
@@ -873,24 +876,15 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// response shapes stay exact.
 	st := s.store()
 
-	// Continuing a session (E1-d): a prompt whose session id already has a
-	// durable record continues that session's conversation — the prior
-	// conversation (the record's real prompt, plan and results, with the
-	// prior run status) is folded into the run's prompt as a delimited
-	// context section, so the prior context is preserved instead of being
-	// silently overwritten. An unknown session is a fresh run — no context
-	// is invented. A record that cannot be read or parsed is a broken-sink
-	// condition: S3 neutrality holds here exactly as for writes — counted
-	// and ignored, the run proceeds fresh under the same id (persistence
-	// never fails a run; the prior conversation was already unreadable).
-	prompt := req.Prompt
-	if req.Session != "" && st.Enabled() {
-		if rec, err := st.Load(req.Session); err == nil {
-			prompt = continuationPrompt(rec, req.Prompt)
-		}
-	}
-
-	rep, err := s.runLoop(runCtx, prompt, sessionID, st)
+	// Continuing a session (T2, S4): the conversation continuation lives
+	// in the session record's persisted messages — the conversational turn
+	// loads them under the run's session id and carries them as history
+	// before the new user turn, so a follow-up prompt continues the
+	// conversation instead of folding a text report. The handler passes
+	// the prompt verbatim: an unknown session, a record without a
+	// conversation, or an unreadable record is a fresh run — no context
+	// is invented, and persistence never fails a run (S3 neutrality).
+	rep, err := s.runLoop(runCtx, req.Prompt, sessionID, st)
 	if err != nil {
 		// Loop failure: serve the mini loop's honest error — it names the
 		// failing component (faust, the guard, the transport, the repo) —

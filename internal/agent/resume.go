@@ -49,6 +49,11 @@ import (
 // failure stops the resume before the first re-run step (the record is
 // left untouched for a later resume); an unresolved trust role or no
 // declared manifest is an honest skip.
+//
+// The record's persisted conversation (T2, S4) is preserved across the
+// resume's step-boundary writes: the resumed run does not call the model,
+// so the conversation neither grows nor is dropped — a later follow-up
+// prompt still continues the conversation the interrupted turn built.
 func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	loopStart := time.Now()
 	em.Emit(events.SessionStarted, map[string]any{
@@ -162,7 +167,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 				"duration_ms": durationMS(loopStart),
 				"error":       ErrCancelled.Error(),
 			})
-			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), session.StatusCancelled))
+			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), rec.Messages, session.StatusCancelled))
 			return rep, fmt.Errorf("act %q: %w", step, ErrCancelled)
 		}
 		em.Emit(events.ToolProposed, map[string]any{
@@ -200,7 +205,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 			if errors.Is(err, ErrCancelled) {
 				status = session.StatusCancelled
 			}
-			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), status))
+			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), rec.Messages, status))
 			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
 			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
@@ -219,7 +224,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 		// provider without a model concept (or the gated wiring's nil
 		// provider) exposes none and the report carries no model.
 		rep.Model = observedModel(p)
-		persistState(st, stateRecord(rec.SessionID, rep, i, append([]string(nil), results...), session.StatusRunning))
+		persistState(st, stateRecord(rec.SessionID, rep, i, append([]string(nil), results...), rec.Messages, session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{
 		"outcome":     "ok",
@@ -232,7 +237,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 		"steps":       len(plan),
 		"duration_ms": durationMS(loopStart),
 	})
-	persistState(st, stateRecord(rec.SessionID, rep, len(plan)-1, append([]string(nil), results...), session.StatusCompleted))
+	persistState(st, stateRecord(rec.SessionID, rep, len(plan)-1, append([]string(nil), results...), rec.Messages, session.StatusCompleted))
 	return rep, nil
 }
 
@@ -243,14 +248,16 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 // prompt. st carries the state store the record was written to (nil keeps
 // the resumed run unpersisted); the resumed run persists at step boundaries
 // under the same session id, so a second interruption leaves a resumable
-// record. mem carries the resolved memory adapter (S3): the resumed run
-// retrieves the memory context bundle for the record's prompt before the
-// first model call (best-effort — a failed retrieval is reported honestly
-// and never fails the run); a nil adapter reports the honest skipped
-// outcome. tv carries the trust verification declaration (S4): the trust
-// gate runs exactly like the fresh run's (fail-closed before the first
-// re-run step; honest skip when the trust role is unresolved or no
-// manifest is declared).
+// record. The record's persisted conversation is preserved across those
+// writes (T2, S4) — the resumed run does not call the model, so the
+// conversation neither grows nor is dropped. mem carries the resolved
+// memory adapter (S3): the resumed run retrieves the memory context
+// bundle for the record's prompt before the first model call (best-effort
+// — a failed retrieval is reported honestly and never fails the run); a
+// nil adapter reports the honest skipped outcome. tv carries the trust
+// verification declaration (S4): the trust gate runs exactly like the
+// fresh run's (fail-closed before the first re-run step; honest skip when
+// the trust role is unresolved or no manifest is declared).
 func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResolver, em *events.Emitter, st *session.Store, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	return resumeLoop(ctx, rec, p, r, func(ctx context.Context, step string, _ DeclaredCommand) (string, error) {
 		return p.Act(ctx, rec.Prompt, step)
@@ -262,6 +269,9 @@ func Resume(ctx context.Context, rec session.Record, p Provider, r ContractResol
 // run never caches or skips a guard verdict. The provider is not consulted:
 // the plan is rehydrated from the record and the executor runs the command
 // lines. st carries the state store (nil keeps the resumed run unpersisted).
+// The record's persisted conversation is preserved across the resumed run's
+// step-boundary writes (T2, S4) — the resumed run does not call the model,
+// so the conversation neither grows nor is dropped.
 // mem carries the resolved memory adapter (S3): the memory retrieval runs
 // exactly like the fresh run's (best-effort, reported honestly); the
 // retrieved context has no prompt to feed here — the gated executor runs the

@@ -22,6 +22,7 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
+	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
 // serveConversationProvider is the deterministic ConversationProvider
@@ -29,12 +30,14 @@ import (
 // (the last reply repeats once they are exhausted), records every
 // conversation it received, and is not a plan provider — the
 // conversational turn never reaches Plan/Act. A reply may carry the
-// {{prompt}} placeholder, substituted with the conversation's first user
-// turn (the run's prompt), so an answer can carry the prompt like the
-// owner reads it. The optional entered/release channels pin the blocking
-// and concurrency probes (every Converse signals its first user turn and
-// blocks until release closes or ctx is done); observed records the
-// memory context each Converse saw, keyed by the run's prompt.
+// {{prompt}} placeholder, substituted with the conversation's most
+// recent user turn (the run's prompt — the only user turn of a fresh
+// run, the follow-up prompt of a continued session), so an answer can
+// carry the prompt like the owner reads it. The optional entered/release
+// channels pin the blocking and concurrency probes (every Converse
+// signals its first user turn and blocks until release closes or ctx is
+// done); observed records the memory context each Converse saw, keyed by
+// the run's prompt.
 type serveConversationProvider struct {
 	mu            sync.Mutex
 	replies       []string
@@ -65,11 +68,13 @@ func (p *serveConversationProvider) Act(ctx context.Context, prompt string, step
 // this call ({{prompt}} substituted with the first user turn), with the
 // conversation recorded for the assertions.
 func (p *serveConversationProvider) Converse(ctx context.Context, system string, messages []agent.Message) (string, error) {
+	// The run's prompt is the conversation's most recent user turn: in a
+	// fresh run that is the only user turn, and in a continued session it
+	// is the follow-up prompt that follows the persisted history.
 	prompt := ""
 	for _, m := range messages {
 		if m.Role == "user" {
 			prompt = m.Text
-			break
 		}
 	}
 	if p.entered != nil {
@@ -213,5 +218,91 @@ func TestServePromptProposalExecutesThroughTheHarnessAndAnswers(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the guard gate never ran for the proposal; faust calls:\n%s", strings.Join(f.Calls(t), "\n"))
+	}
+}
+
+// TestServePromptSecondTurnContinuesTheConversation pins S4 at the HTTP
+// level: the conversation persists in the session store across the turns
+// of one session, and a follow-up prompt continues the conversation —
+// the second run's model invocation carries the first turn's exchange
+// (the user prompt and the assistant reply) as history before the new
+// user message, instead of a folded text report. The record carries the
+// whole conversation across both turns, and the frozen envelope
+// {ok, response, exitCode} keeps its shape on both turns.
+func TestServePromptSecondTurnContinuesTheConversation(t *testing.T) {
+	stateDir := t.TempDir()
+	st := session.NewStore(stateDir)
+	p := &serveConversationProvider{replies: []string{"Hola. Soy PIP.", "Seguimos conversando."}}
+	h, err := New(Options{
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   p,
+		Resolver:   "stub",
+		SessionDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// Turn 1: «hola» — the model answers «Hola. Soy PIP.»; nothing executes.
+	rec1 := postPrompt(t, h, `{"prompt":"hola","session":"sess-two-turns"}`)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("turn 1: status = %d, want 200 (body: %s)", rec1.Code, rec1.Body.String())
+	}
+	if pr := decodePrompt(t, rec1); !pr.OK || pr.Response != "Hola. Soy PIP." {
+		t.Fatalf("turn 1: ok = %v, response = %q, want true/«Hola. Soy PIP.» (error: %q)", pr.OK, pr.Response, pr.Error)
+	}
+	// The record carries the first turn's conversation.
+	got1, err := st.Load("sess-two-turns")
+	if err != nil {
+		t.Fatalf("turn 1: Load: %v", err)
+	}
+	if len(got1.Messages) != 2 ||
+		got1.Messages[0] != (session.Message{Role: "user", Text: "hola"}) ||
+		got1.Messages[1] != (session.Message{Role: "assistant", Text: "Hola. Soy PIP."}) {
+		t.Errorf("turn 1 record Messages = %+v, want [user hola, assistant Hola. Soy PIP.]", got1.Messages)
+	}
+	// Turn 2: a follow-up prompt in the same session.
+	rec2 := postPrompt(t, h, `{"prompt":"y ahora?","session":"sess-two-turns"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("turn 2: status = %d, want 200 (body: %s)", rec2.Code, rec2.Body.String())
+	}
+	if pr := decodePrompt(t, rec2); !pr.OK || pr.Response != "Seguimos conversando." {
+		t.Fatalf("turn 2: ok = %v, response = %q, want true/«Seguimos conversando.» (error: %q)", pr.OK, pr.Response, pr.Error)
+	}
+	// The second run's model invocation carried the first turn's exchange
+	// as history before the new user message — a real continuation.
+	if len(p.conversations) != 2 {
+		t.Fatalf("Converse called across both turns %d times, want 2 (one answer per turn)", len(p.conversations))
+	}
+	second := p.conversations[1]
+	if len(second) != 3 {
+		t.Fatalf("turn 2 conversation = %+v, want the prior exchange + the new user message", second)
+	}
+	if second[0] != (agent.Message{Role: "user", Text: "hola"}) ||
+		second[1] != (agent.Message{Role: "assistant", Text: "Hola. Soy PIP."}) {
+		t.Errorf("turn 2 history = %+v, want the first turn's exchange before the new user message", second[:2])
+	}
+	// The new user turn is the prompt verbatim: no text report folded into it.
+	if second[2] != (agent.Message{Role: "user", Text: "y ahora?"}) {
+		t.Errorf("turn 2 user message = %+v, want the follow-up prompt verbatim (no folded text report)", second[2])
+	}
+	// The record carries the whole conversation across both turns, and the
+	// record invariant holds.
+	got2, err := st.Load("sess-two-turns")
+	if err != nil {
+		t.Fatalf("turn 2: Load: %v", err)
+	}
+	if len(got2.Messages) != 4 ||
+		got2.Messages[0] != (session.Message{Role: "user", Text: "hola"}) ||
+		got2.Messages[1] != (session.Message{Role: "assistant", Text: "Hola. Soy PIP."}) ||
+		got2.Messages[2] != (session.Message{Role: "user", Text: "y ahora?"}) ||
+		got2.Messages[3] != (session.Message{Role: "assistant", Text: "Seguimos conversando."}) {
+		t.Errorf("record Messages = %+v, want the whole conversation across both turns", got2.Messages)
+	}
+	if got2.Prompt != "y ahora?" {
+		t.Errorf("record Prompt = %q, want the continued run's own prompt", got2.Prompt)
+	}
+	if len(got2.Results) != got2.LastCompleted+1 {
+		t.Errorf("record invariant violated: len(Results) = %d, LastCompleted = %d", len(got2.Results), got2.LastCompleted)
 	}
 }

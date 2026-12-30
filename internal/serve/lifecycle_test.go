@@ -237,50 +237,53 @@ func TestServeSessionDirOptionPersistsByDefault(t *testing.T) {
 // option declared (the CLI's resolved session state directory). The
 // conversation stand-in proposes two commands and then answers the prompt
 // echoed back, so the continued run's record carries its own executed
-// proposals and the response carries the new prompt.
-func newSessionDirHandler(t *testing.T, stateDir string) http.Handler {
+// proposals and the response carries the new prompt. The stand-in is
+// returned too, so a test can pin the conversation the model received.
+func newSessionDirHandler(t *testing.T, stateDir string) (http.Handler, *serveConversationProvider) {
 	t.Helper()
+	p := &serveConversationProvider{replies: []string{
+		"PROPOSE CMD: step one",
+		"PROPOSE CMD: step two",
+		"stub: {{prompt}}",
+	}}
 	h, err := New(Options{
-		Dist: t.TempDir(),
-		Repo: fixtureRepo,
-		Provider: &serveConversationProvider{replies: []string{
-			"PROPOSE CMD: step one",
-			"PROPOSE CMD: step two",
-			"stub: {{prompt}}",
-		}},
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   p,
 		Resolver:   "stub",
 		SessionDir: stateDir,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	return h
+	return h, p
 }
 
 // TestPromptContinuesCompletedSessionPreservingContext pins the continue
-// semantics (E1-d): a prompt for a session id with a completed record
-// continues that session — the new run runs under the same id and its
-// prompt carries the prior conversation (the record's real prompt, plan
-// and results, and the prior run status) as a delimited context section.
-// Nothing is invented: the context is the persisted record, and the new
-// prompt drives the new run.
+// semantics (E1-d, T2/S4): a prompt for a session id with a completed
+// record whose conversation persisted continues that session — the prior
+// conversation messages ride into the continued run as history before the
+// new user turn, so the model continues the conversation instead of
+// receiving a folded text report. Nothing is invented: the history is the
+// persisted record's conversation, and the new prompt drives the new run.
 func TestPromptContinuesCompletedSessionPreservingContext(t *testing.T) {
 	stateDir := t.TempDir()
 	st := session.NewStore(stateDir)
 	prior := session.Record{
-		SessionID:     "sess-cont",
-		Repo:          fixtureRepo,
-		Prompt:        "original request",
-		Provider:      "stub",
-		Plan:          []string{"step a", "step b", "step c"},
-		Results:       []string{"step a => ok: step a", "step b => ok: step b", "step c => ok: step c"},
-		LastCompleted: 2,
-		Status:        session.StatusCompleted,
+		SessionID: "sess-cont",
+		Repo:      fixtureRepo,
+		Prompt:    "original request",
+		Provider:  "stub",
+		Status:    session.StatusCompleted,
+		Messages: []session.Message{
+			{Role: "user", Text: "original request"},
+			{Role: "assistant", Text: "Hola. Soy PIP."},
+		},
 	}
 	if err := st.Save(prior); err != nil {
 		t.Fatalf("Save prior record: %v", err)
 	}
-	h := newSessionDirHandler(t, stateDir)
+	h, p := newSessionDirHandler(t, stateDir)
 
 	rec := postPrompt(t, h, `{"prompt":"now do more","session":"sess-cont"}`)
 	if rec.Code != http.StatusOK {
@@ -291,28 +294,40 @@ func TestPromptContinuesCompletedSessionPreservingContext(t *testing.T) {
 		t.Fatalf("ok = %v, session = %q, want true/sess-cont (error: %q)", pr.OK, pr.Session, pr.Error)
 	}
 	if !strings.Contains(pr.Response, "now do more") {
-		t.Errorf("the response does not carry the new prompt's report:\n%s", pr.Response)
+		t.Errorf("the response does not carry the new run's answer for the new prompt:\n%s", pr.Response)
+	}
+
+	// The continued run's first model invocation carried the prior
+	// conversation as history before the new user message — the exchange,
+	// not a folded text report.
+	if len(p.conversations) == 0 {
+		t.Fatal("the continued run never reached a model call")
+	}
+	conv := p.conversations[0]
+	if len(conv) < 3 {
+		t.Fatalf("continued conversation = %+v, want the prior history before the new user message", conv)
+	}
+	if conv[0] != (agent.Message{Role: "user", Text: "original request"}) ||
+		conv[1] != (agent.Message{Role: "assistant", Text: "Hola. Soy PIP."}) ||
+		conv[2] != (agent.Message{Role: "user", Text: "now do more"}) {
+		t.Errorf("continued conversation head = %+v, want the prior exchange + the new user turn verbatim", conv[:3])
 	}
 
 	got, err := st.Load("sess-cont")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	// The continued run's prompt: the new prompt verbatim, then the real
-	// prior conversation as a delimited context section.
-	if !strings.HasPrefix(got.Prompt, "now do more") {
-		t.Errorf("record prompt does not start with the new prompt: %q", got.Prompt)
+	// The continued run's prompt is the new prompt verbatim — no folded
+	// context section — and the record carries the whole conversation
+	// across both turns.
+	if got.Prompt != "now do more" {
+		t.Errorf("record prompt = %q, want the new prompt verbatim (no folded text report)", got.Prompt)
 	}
-	for _, want := range []string{
-		priorContextMarker,
-		"original request",
-		"step a => ok: step a",
-		"step c => ok: step c",
-		session.StatusCompleted,
-	} {
-		if !strings.Contains(got.Prompt, want) {
-			t.Errorf("record prompt lacks the prior context %q:\n%s", want, got.Prompt)
-		}
+	if len(got.Messages) < 3 ||
+		got.Messages[0] != (session.Message{Role: "user", Text: "original request"}) ||
+		got.Messages[1] != (session.Message{Role: "assistant", Text: "Hola. Soy PIP."}) ||
+		got.Messages[2] != (session.Message{Role: "user", Text: "now do more"}) {
+		t.Errorf("record Messages = %+v, want the prior conversation continued before the new run's turns", got.Messages)
 	}
 	// The record is the new run's own: completed, with the new run's own
 	// executed proposals as its plan.
@@ -322,54 +337,75 @@ func TestPromptContinuesCompletedSessionPreservingContext(t *testing.T) {
 	if len(got.Plan) != 2 || got.Plan[0] != "step one" || got.Plan[1] != "step two" {
 		t.Errorf("record plan = %q, want the new run's own 2 proposals", got.Plan)
 	}
+	if len(got.Results) != got.LastCompleted+1 {
+		t.Errorf("record invariant violated: len(Results) = %d, LastCompleted = %d", len(got.Results), got.LastCompleted)
+	}
 	if got.SessionID != "sess-cont" {
 		t.Errorf("record session id = %q, want the continued session id", got.SessionID)
 	}
 }
 
 // TestPromptContinuesIncompleteSessionWithPartialContext pins the
-// continuation of an interrupted (failed/cancelled) run: the context
-// section carries the partial progress — the completed steps' results,
-// the steps that never completed marked as such, and the prior run
-// status — so the continued run knows what was done and what was not.
+// continuation of an interrupted (failed/cancelled) conversational turn:
+// the partial conversation the interrupted run persisted — the user turn,
+// the assistant replies and the observations that ran — rides into the
+// continued run as history, so the conversation continues where it
+// stopped instead of starting over or folding a text report. Nothing is
+// invented and the new prompt drives the new run.
 func TestPromptContinuesIncompleteSessionWithPartialContext(t *testing.T) {
 	stateDir := t.TempDir()
 	st := session.NewStore(stateDir)
 	prior := session.Record{
-		SessionID:     "sess-partial",
-		Repo:          fixtureRepo,
-		Prompt:        "the request",
-		Provider:      "stub",
-		Plan:          []string{"step a", "step b", "step c"},
-		Results:       []string{"step a => ok: step a", "step b => ok: step b"},
-		LastCompleted: 1,
-		Status:        session.StatusFailed,
+		SessionID: "sess-partial",
+		Repo:      fixtureRepo,
+		Prompt:    "the request",
+		Provider:  "stub",
+		Status:    session.StatusCancelled,
+		Messages: []session.Message{
+			{Role: "user", Text: "the request"},
+			{Role: "assistant", Text: "PROPOSE CMD: step one"},
+			{Role: "observation", Text: "command \"step one\" exited 0:\nok: step one"},
+		},
 	}
 	if err := st.Save(prior); err != nil {
 		t.Fatalf("Save prior record: %v", err)
 	}
-	h := newSessionDirHandler(t, stateDir)
+	h, p := newSessionDirHandler(t, stateDir)
 
 	rec := postPrompt(t, h, `{"prompt":"carry on","session":"sess-partial"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
+	// The continued run received the partial conversation as history
+	// before the new user turn.
+	if len(p.conversations) == 0 {
+		t.Fatal("the continued run never reached a model call")
+	}
+	conv := p.conversations[0]
+	if len(conv) < 4 {
+		t.Fatalf("continued conversation = %+v, want the partial conversation before the new user message", conv)
+	}
+	if conv[0] != (agent.Message{Role: "user", Text: "the request"}) ||
+		conv[1] != (agent.Message{Role: "assistant", Text: "PROPOSE CMD: step one"}) ||
+		conv[2] != (agent.Message{Role: "observation", Text: "command \"step one\" exited 0:\nok: step one"}) ||
+		conv[3] != (agent.Message{Role: "user", Text: "carry on"}) {
+		t.Errorf("continued conversation head = %+v, want the partial conversation + the new user turn verbatim", conv[:4])
+	}
 	got, err := st.Load("sess-partial")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	for _, want := range []string{
-		session.StatusFailed,
-		"step a => ok: step a",
-		"step b => ok: step b",
-		"(not completed)",
-	} {
-		if !strings.Contains(got.Prompt, want) {
-			t.Errorf("record prompt lacks the partial-progress context %q:\n%s", want, got.Prompt)
-		}
-	}
 	if got.Status != session.StatusCompleted {
 		t.Errorf("record status = %q, want the new run completed", got.Status)
+	}
+	if got.Prompt != "carry on" {
+		t.Errorf("record prompt = %q, want the new prompt verbatim (no folded text report)", got.Prompt)
+	}
+	if len(got.Messages) < 4 || got.Messages[0] != (session.Message{Role: "user", Text: "the request"}) {
+		t.Errorf("record Messages = %+v, want the partial conversation continued before the new run's turns", got.Messages)
+	}
+	if len(got.Results) != got.LastCompleted+1 {
+		t.Errorf("record invariant violated: len(Results) = %d, LastCompleted = %d", len(got.Results), got.LastCompleted)
 	}
 }
 
@@ -378,7 +414,7 @@ func TestPromptContinuesIncompleteSessionWithPartialContext(t *testing.T) {
 // run — no context section is invented (never fabricated context).
 func TestPromptUnknownSessionRunsFreshWithoutContext(t *testing.T) {
 	stateDir := t.TempDir()
-	h := newSessionDirHandler(t, stateDir)
+	h, _ := newSessionDirHandler(t, stateDir)
 
 	rec := postPrompt(t, h, `{"prompt":"brand new","session":"sess-fresh"}`)
 	if rec.Code != http.StatusOK {
@@ -388,11 +424,13 @@ func TestPromptUnknownSessionRunsFreshWithoutContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if strings.Contains(got.Prompt, priorContextMarker) {
-		t.Errorf("a fresh session's record carries a prior-context section:\n%s", got.Prompt)
+	if got.Prompt != "brand new" {
+		t.Errorf("record prompt = %q, want the new prompt verbatim (no context section is invented)", got.Prompt)
 	}
-	if !strings.HasPrefix(got.Prompt, "brand new") {
-		t.Errorf("record prompt = %q, want the new prompt verbatim", got.Prompt)
+	// The fresh session's conversation starts at the prompt — no prior
+	// conversation is invented.
+	if len(got.Messages) == 0 || got.Messages[0] != (session.Message{Role: "user", Text: "brand new"}) {
+		t.Errorf("record Messages = %+v, want the conversation to start at the new prompt (no invented history)", got.Messages)
 	}
 }
 
@@ -408,7 +446,7 @@ func TestPromptCorruptPriorRecordIsNeutral(t *testing.T) {
 	if err := os.WriteFile(corrupt, []byte("{not json"), 0o644); err != nil {
 		t.Fatalf("write corrupt record: %v", err)
 	}
-	h := newSessionDirHandler(t, stateDir)
+	h, _ := newSessionDirHandler(t, stateDir)
 
 	rec := postPrompt(t, h, `{"prompt":"p","session":"sess-bad"}`)
 	if rec.Code != http.StatusOK {
@@ -418,13 +456,10 @@ func TestPromptCorruptPriorRecordIsNeutral(t *testing.T) {
 	if !pr.OK || pr.Session != "sess-bad" {
 		t.Fatalf("ok = %v, session = %q, want true/sess-bad (error: %q)", pr.OK, pr.Session, pr.Error)
 	}
-	// The new run repaired the record fresh: no invented context section.
+	// The new run repaired the record fresh: no invented history.
 	got, err := session.NewStore(stateDir).Load("sess-bad")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
-	}
-	if strings.Contains(got.Prompt, priorContextMarker) {
-		t.Errorf("the repaired record carries a fabricated context section:\n%s", got.Prompt)
 	}
 	if got.Prompt != "p" {
 		t.Errorf("record prompt = %q, want the new prompt verbatim", got.Prompt)
@@ -432,28 +467,7 @@ func TestPromptCorruptPriorRecordIsNeutral(t *testing.T) {
 	if got.Status != session.StatusCompleted {
 		t.Errorf("record status = %q, want the new run completed", got.Status)
 	}
-}
-
-// TestContinuationPromptStripsNestedPriorContext pins the bounded
-// nesting: a record whose prompt already carries a prior-context section
-// (a previous continuation) contributes only the user's original prompt
-// to the next continuation — the sections do not stack.
-func TestContinuationPromptStripsNestedPriorContext(t *testing.T) {
-	rec := session.Record{
-		SessionID: "sess-nest",
-		Prompt: "user prompt\n\n" + priorContextMarker +
-			" (session sess-old, prior run completed) ---\nprior prompt: ancient request\n" +
-			"prior plan and results:\n  1. old step => old result\n",
-		Plan:          []string{"old step"},
-		Results:       []string{"old step => old result"},
-		LastCompleted: 0,
-		Status:        session.StatusCompleted,
-	}
-	got := continuationPrompt(rec, "new prompt")
-	if !strings.Contains(got, "prior prompt: user prompt\n") {
-		t.Errorf("the nested record's original prompt was not recovered:\n%s", got)
-	}
-	if strings.Contains(got, "ancient request") {
-		t.Errorf("the nested prior-prior context stacked into the continuation:\n%s", got)
+	if len(got.Messages) == 0 || got.Messages[0] != (session.Message{Role: "user", Text: "p"}) {
+		t.Errorf("record Messages = %+v, want the conversation to start at the new prompt (no history is fabricated from the unreadable record)", got.Messages)
 	}
 }

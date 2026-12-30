@@ -115,7 +115,11 @@ const (
 // sandbox (S3 — the harness boundary is unchanged). em, st, sessionID, mem
 // and the trust declaration behave exactly like the plan/act turn:
 // emission and persistence are behavior-neutral, a broken sink is counted
-// and ignored, and the record is written at step boundaries.
+// and ignored, and the record is written at step boundaries. The record
+// carries the conversation (T2, S4): a session id whose record already
+// persists a conversation continues it — the persisted messages ride in
+// as history before the new user turn — and every record write snapshots
+// the conversation so far.
 func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, contract Contract, callCtx context.Context, act stepAct, em *events.Emitter, st *session.Store, sessionID string, loopStart time.Time, memoryContext string) (Report, error) {
 	cp, ok := p.(ConversationProvider)
 	if !ok {
@@ -146,11 +150,29 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 	if st != nil && sessionID == "" {
 		sessionID = events.NewSessionID()
 	}
-	persistState(st, stateRecord(sessionID, rep, -1, nil, session.StatusRunning))
 	// The conversation: the system prompt carries the system stance, the
 	// contract and the memory block; the user message is the prompt.
 	system := conversationSystemPrompt(contract, memoryContext)
 	messages := []Message{{Role: "user", Text: prompt}}
+	// Continuing a session (T2, S4): when the session id already has a
+	// durable record carrying a persisted conversation, the prior
+	// conversation messages ride in as history before the new user turn —
+	// a follow-up prompt in the same session continues the conversation
+	// instead of folding a text report. The load happens before this run's
+	// first record write, so the prior conversation is read before it is
+	// ever overwritten. A record without a conversation (a fresh session,
+	// a plan/act record, or a record from before the conversation field
+	// existed) continues nothing: the conversation starts at the new
+	// prompt — never an invented history. An unreadable record degrades
+	// honestly the way the serve continuation always did: the run proceeds
+	// fresh under the same id (persistence never fails a run; this run's
+	// writes repair the record).
+	if st != nil && sessionID != "" {
+		if rec, err := st.Load(sessionID); err == nil {
+			messages = append(fromSessionMessages(rec.Messages), Message{Role: "user", Text: prompt})
+		}
+	}
+	persistState(st, stateRecord(sessionID, rep, -1, nil, toSessionMessages(messages), session.StatusRunning))
 	declaredByCmd := declaredCommandsByCmd(contract)
 	// firstFailed is the index of the first failed proposal in rep.Plan (-1
 	// when none has failed); recordLastCompleted is the record's last
@@ -175,7 +197,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"duration_ms": durationMS(loopStart),
 				"error":       ErrCancelled.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), session.StatusCancelled))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusCancelled))
 			return rep, fmt.Errorf("chat: %w", ErrCancelled)
 		}
 		reply, err := cp.Converse(callCtx, system, messages)
@@ -193,7 +215,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			if errors.Is(err, ErrCancelled) {
 				status = session.StatusCancelled
 			}
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), status))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), status))
 			return rep, fmt.Errorf("chat: %w", err)
 		}
 		// The model's reply rides into the conversation verbatim (proposal
@@ -218,7 +240,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"steps":       len(rep.Plan),
 				"duration_ms": durationMS(loopStart),
 			})
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), session.StatusCompleted))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusCompleted))
 			return rep, nil
 		}
 		// S3: the loop is bounded — when the bound is reached and the model
@@ -232,7 +254,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"duration_ms": durationMS(loopStart),
 				"error":       err.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), session.StatusFailed))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusFailed))
 			return rep, err
 		}
 		// S3: the proposed command executes through the existing act seam,
@@ -273,7 +295,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				firstFailed = index
 				recordLastCompleted = index - 1
 			}
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), status))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), status))
 			if errors.Is(err, ErrCancelled) {
 				// A cancelled turn kills the current command through ctx:
 				// the run fails with the named error, like the plan/act
@@ -304,7 +326,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 		// to the model, and the model is called again.
 		messages = append(messages, Message{Role: "observation", Text: observationText(prop.Command, out, nil)})
 		rep.Model = observedModel(p)
-		persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), session.StatusRunning))
+		persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusRunning))
 	}
 }
 
@@ -351,6 +373,40 @@ func observationText(cmd, out string, err error) string {
 	return fmt.Sprintf("command %q exited 0:\n%s", cmd, out)
 }
 
+// toSessionMessages converts the loop's live conversation turns to the
+// session record's persisted message shape (T2, S4): the record carries
+// the conversation so a follow-up prompt in the same session continues it
+// instead of folding a text report. The conversion allocates a fresh slice
+// — the record never aliases the loop's live conversation — and an empty
+// conversation converts to nil, keeping the record's messages field
+// honestly empty (the JSON field is omitempty, so a record without a
+// conversation keeps its existing shape).
+func toSessionMessages(msgs []Message) []session.Message {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]session.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = session.Message{Role: m.Role, Text: m.Text}
+	}
+	return out
+}
+
+// fromSessionMessages converts a record's persisted messages back to the
+// loop's live conversation turns (T2, S4): the history a continued turn
+// carries before its new user turn. A record without a conversation
+// converts to no history — never an invented turn.
+func fromSessionMessages(msgs []session.Message) []Message {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = Message{Role: m.Role, Text: m.Text}
+	}
+	return out
+}
+
 // RunConversational executes the normal-agent turn: resolve the contract,
 // build the conversation, call the model through the ConversationProvider
 // seam per step, execute proposed commands through the provider's Act
@@ -381,7 +437,11 @@ func RunConversationalEvents(ctx context.Context, prompt, repo string, p Provide
 // record is written under (empty with an enabled store declares a fresh
 // one). The record is written at turn boundaries so a cancelled or crashed
 // turn leaves a resumable record; persistence is behavior-neutral — a
-// broken sink is counted and ignored, never fails a turn.
+// broken sink is counted and ignored, never fails a turn. The record
+// carries the conversation (T2, S4): a sessionID whose record already
+// persists a conversation continues it — the record's messages ride in as
+// history before the new user turn, so a follow-up prompt continues the
+// conversation instead of folding a text report.
 //
 // mem carries the resolved memory adapter (S3): when declared, the turn
 // retrieves the memory context bundle for the prompt before the first model
@@ -425,7 +485,11 @@ func RunGatedConversationalEvents(ctx context.Context, prompt, repo string, p Pr
 // keeps persistence off — behavior byte-identical) and sessionID the id
 // the record is written under (empty with an enabled store declares a
 // fresh one). The record is written at turn boundaries; persistence is
-// behavior-neutral. mem and tv behave exactly like the plan/act family's
+// behavior-neutral. The record carries the conversation (T2, S4): a
+// sessionID whose record already persists a conversation continues it —
+// the record's messages ride in as history before the new user turn, so a
+// follow-up prompt continues the conversation instead of folding a text
+// report. mem and tv behave exactly like the plan/act family's
 // persisted wiring (S3/S4).
 func RunGatedConversationalEventsPersisted(ctx context.Context, prompt, repo string, p Provider, r ContractResolver, ex Executor, em *events.Emitter, st *session.Store, sessionID string, mem memory.Adapter, tv TrustVerify) (Report, error) {
 	return runLoop(ctx, prompt, repo, p, r, func(ctx context.Context, step string, attrs DeclaredCommand) (string, error) {

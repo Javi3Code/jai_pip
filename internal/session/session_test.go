@@ -464,3 +464,82 @@ func TestRecordJSONShape(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordMessagesRoundTrip pins the conversation persistence of the
+// record (T2, S4): a record carrying the session's conversation messages
+// round-trips through the declared state location field for field — the
+// roles and texts of the user prompts, assistant replies and harness
+// observations, oldest first, preserved exactly alongside every existing
+// field.
+func TestRecordMessagesRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	rec := testRecord()
+	rec.Messages = []Message{
+		{Role: "user", Text: "hola"},
+		{Role: "assistant", Text: "Hola. Soy PIP."},
+		{Role: "observation", Text: "command \"echo hi\" exited 0:\nhi\n"},
+	}
+	if err := st.Save(rec); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := st.Load("pip-test")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(got.Messages, rec.Messages) {
+		t.Errorf("messages round-trip mismatch:\n got = %+v\nwant = %+v", got.Messages, rec.Messages)
+	}
+	if !reflect.DeepEqual(got, rec) {
+		t.Errorf("record round-trip mismatch:\n got = %+v\nwant = %+v", got, rec)
+	}
+}
+
+// TestRecordWithoutMessagesKeepsShape pins the additive compatibility of
+// the conversation field (T2, S4): a record saved without a conversation
+// marshals without the "messages" key — the existing record JSON shape is
+// unchanged — and a legacy record JSON written without the field loads as
+// a valid record with no conversation: every existing field intact, the
+// new field honestly empty. A record without the new field stays valid.
+func TestRecordWithoutMessagesKeepsShape(t *testing.T) {
+	dir := t.TempDir()
+	st := NewStore(dir)
+	if err := st.Save(testRecord()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "pip-test.json"))
+	if err != nil {
+		t.Fatalf("read record: %v", err)
+	}
+	if strings.Contains(string(data), `"messages"`) {
+		t.Errorf("a record without a conversation carries the messages key:\n%s", data)
+	}
+	// A legacy record (the shape before the conversation field existed)
+	// loads as a valid record: no conversation, every existing field
+	// intact — the additive field never breaks an existing record.
+	legacy := []byte(`{
+  "session_id": "pip-legacy",
+  "repo": "/repo",
+  "prompt": "old prompt",
+  "provider": "stub",
+  "plan": ["step"],
+  "results": ["step => done"],
+  "last_completed": 0,
+  "status": "completed"
+}
+`)
+	if err := os.WriteFile(filepath.Join(dir, "pip-legacy.json"), legacy, 0o644); err != nil {
+		t.Fatalf("write legacy record: %v", err)
+	}
+	got, err := st.Load("pip-legacy")
+	if err != nil {
+		t.Fatalf("Load legacy record: %v", err)
+	}
+	if got.Messages != nil {
+		t.Errorf("legacy record Messages = %+v, want nil (no conversation)", got.Messages)
+	}
+	if got.SessionID != "pip-legacy" || got.Prompt != "old prompt" || got.Status != StatusCompleted ||
+		len(got.Plan) != 1 || len(got.Results) != 1 || got.LastCompleted != 0 || got.Provider != "stub" || got.Repo != "/repo" {
+		t.Errorf("legacy record fields = %+v, want the existing fields intact", got)
+	}
+}

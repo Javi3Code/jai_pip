@@ -18,6 +18,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -678,5 +681,218 @@ func TestConversationalRecordKeepsControlShapeAligned(t *testing.T) {
 	}
 	if len(inner2.cmds) != 1 || inner2.cmds[0] != "fail-cmd" {
 		t.Errorf("resume commands = %q, want [fail-cmd] (only the failed proposal re-run; the completed prefix preserved, never re-run)", inner2.cmds)
+	}
+}
+
+// TestConversationalFollowUpContinuesThePersistedConversation pins S4 at
+// the loop level: the conversation messages (user prompt, assistant
+// replies, observations) persist in the session record across the turns
+// of one session, and a follow-up prompt in the same session continues
+// the conversation — the second turn's model invocation carries the
+// first turn's exchange as history before the new user message, instead
+// of a folded text report. The conversation state lives in the record,
+// never in the provider: the second turn runs with a fresh provider
+// instance. The record alignment invariant (results carry exactly the
+// completed steps) holds at every turn.
+func TestConversationalFollowUpContinuesThePersistedConversation(t *testing.T) {
+	dir := t.TempDir()
+	st := session.NewStore(dir)
+	ex := GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: &scriptedExecutor{}}
+	// Turn 1: «hola» — the model answers «Hola. Soy PIP.»; nothing executes.
+	p1 := &scriptedProvider{replies: []string{"Hola. Soy PIP."}}
+	rep1, err := RunGatedConversationalEventsPersisted(context.Background(), "hola", fixtureRepo, p1, StubResolver{}, ex, nil, st, "conv-turns", nil, TrustVerify{})
+	if err != nil {
+		t.Fatalf("turn 1: RunGatedConversationalEventsPersisted: %v", err)
+	}
+	if rep1.Answer != "Hola. Soy PIP." {
+		t.Errorf("turn 1 Answer = %q, want %q", rep1.Answer, "Hola. Soy PIP.")
+	}
+	rec1, err := st.Load("conv-turns")
+	if err != nil {
+		t.Fatalf("turn 1: Load: %v", err)
+	}
+	if len(rec1.Messages) != 2 ||
+		rec1.Messages[0] != (session.Message{Role: "user", Text: "hola"}) ||
+		rec1.Messages[1] != (session.Message{Role: "assistant", Text: "Hola. Soy PIP."}) {
+		t.Errorf("turn 1 record Messages = %+v, want [user hola, assistant Hola. Soy PIP.]", rec1.Messages)
+	}
+	if len(rec1.Results) != rec1.LastCompleted+1 {
+		t.Errorf("turn 1 record invariant violated: len(Results) = %d, LastCompleted = %d", len(rec1.Results), rec1.LastCompleted)
+	}
+	// Turn 2: a follow-up prompt in the same session — a fresh provider
+	// instance: the conversation the model receives comes from the record.
+	p2 := &scriptedProvider{replies: []string{"Seguimos conversando."}}
+	rep2, err := RunGatedConversationalEventsPersisted(context.Background(), "y ahora?", fixtureRepo, p2, StubResolver{}, ex, nil, st, "conv-turns", nil, TrustVerify{})
+	if err != nil {
+		t.Fatalf("turn 2: RunGatedConversationalEventsPersisted: %v", err)
+	}
+	if rep2.Answer != "Seguimos conversando." {
+		t.Errorf("turn 2 Answer = %q, want %q", rep2.Answer, "Seguimos conversando.")
+	}
+	if len(p2.conversations) != 1 {
+		t.Fatalf("turn 2: Converse called %d times, want 1 (the turn ends on the answer)", len(p2.conversations))
+	}
+	conv := p2.conversations[0]
+	if len(conv) != 3 {
+		t.Fatalf("turn 2 conversation = %+v, want the first turn's exchange + the new user message", conv)
+	}
+	if conv[0] != (Message{Role: "user", Text: "hola"}) {
+		t.Errorf("turn 2 conversation turn 0 = %+v, want the prior user turn", conv[0])
+	}
+	if conv[1] != (Message{Role: "assistant", Text: "Hola. Soy PIP."}) {
+		t.Errorf("turn 2 conversation turn 1 = %+v, want the prior assistant reply", conv[1])
+	}
+	if conv[2] != (Message{Role: "user", Text: "y ahora?"}) {
+		t.Errorf("turn 2 conversation turn 2 = %+v, want the follow-up prompt verbatim (no folded text report)", conv[2])
+	}
+	rec2, err := st.Load("conv-turns")
+	if err != nil {
+		t.Fatalf("turn 2: Load: %v", err)
+	}
+	if len(rec2.Messages) != 4 ||
+		rec2.Messages[0] != (session.Message{Role: "user", Text: "hola"}) ||
+		rec2.Messages[1] != (session.Message{Role: "assistant", Text: "Hola. Soy PIP."}) ||
+		rec2.Messages[2] != (session.Message{Role: "user", Text: "y ahora?"}) ||
+		rec2.Messages[3] != (session.Message{Role: "assistant", Text: "Seguimos conversando."}) {
+		t.Errorf("record Messages = %+v, want the whole conversation across both turns", rec2.Messages)
+	}
+	if rec2.Prompt != "y ahora?" {
+		t.Errorf("record Prompt = %q, want the continued run's own prompt", rec2.Prompt)
+	}
+	if len(rec2.Results) != rec2.LastCompleted+1 {
+		t.Errorf("turn 2 record invariant violated: len(Results) = %d, LastCompleted = %d", len(rec2.Results), rec2.LastCompleted)
+	}
+}
+
+// TestConversationalLegacyRecordContinuesFreshWithoutInventedHistory pins
+// the additive compatibility of the conversation field (T2, S4): a record
+// without the conversation field (a plan/act record, or a record from
+// before the field existed) stays valid, and the turn continues as a
+// fresh conversation — the new prompt drives the run and no history is
+// invented (the prior turn's plan and results are never folded into the
+// conversation as a text report, and never smuggled in as fake turns).
+func TestConversationalLegacyRecordContinuesFreshWithoutInventedHistory(t *testing.T) {
+	dir := t.TempDir()
+	st := session.NewStore(dir)
+	legacy := session.Record{
+		SessionID:     "conv-legacy",
+		Repo:          fixtureRepo,
+		Prompt:        "old prompt",
+		Provider:      "stub",
+		Plan:          []string{"old step"},
+		Results:       []string{"old step => done"},
+		LastCompleted: 0,
+		Status:        session.StatusCompleted,
+	}
+	if err := st.Save(legacy); err != nil {
+		t.Fatalf("Save legacy record: %v", err)
+	}
+	p := &scriptedProvider{replies: []string{"done"}}
+	ex := GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: &scriptedExecutor{}}
+	rep, err := RunGatedConversationalEventsPersisted(context.Background(), "new prompt", fixtureRepo, p, StubResolver{}, ex, nil, st, "conv-legacy", nil, TrustVerify{})
+	if err != nil {
+		t.Fatalf("a legacy record stays valid — the turn must not fail on it: %v", err)
+	}
+	if rep.Answer != "done" {
+		t.Errorf("Answer = %q, want the model's answer", rep.Answer)
+	}
+	if len(p.conversations) != 1 {
+		t.Fatalf("Converse called %d times, want 1", len(p.conversations))
+	}
+	conv := p.conversations[0]
+	if len(conv) != 1 || conv[0] != (Message{Role: "user", Text: "new prompt"}) {
+		t.Errorf("conversation = %+v, want exactly the new user turn — a record without a conversation continues nothing (no invented history)", conv)
+	}
+	rec, err := st.Load("conv-legacy")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if rec.Prompt != "new prompt" {
+		t.Errorf("record Prompt = %q, want the new run's prompt verbatim", rec.Prompt)
+	}
+	if len(rec.Messages) != 2 ||
+		rec.Messages[0] != (session.Message{Role: "user", Text: "new prompt"}) ||
+		rec.Messages[1] != (session.Message{Role: "assistant", Text: "done"}) {
+		t.Errorf("record Messages = %+v, want the fresh conversation [user new prompt, assistant done]", rec.Messages)
+	}
+}
+
+// TestConversationalCorruptRecordContinuesFreshHonestly pins the honest
+// degradation of an unreadable record (T2, S4): a corrupt record under the
+// session id degrades honestly — the run proceeds fresh under the same id
+// (persistence never fails a run, the same broken-sink neutrality the
+// write side pins), no history is fabricated from the unreadable record,
+// and the run's writes repair the record.
+func TestConversationalCorruptRecordContinuesFreshHonestly(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "conv-bad.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("write corrupt record: %v", err)
+	}
+	st := session.NewStore(dir)
+	p := &scriptedProvider{replies: []string{"Hola. Soy PIP."}}
+	ex := GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: &scriptedExecutor{}}
+	rep, err := RunGatedConversationalEventsPersisted(context.Background(), "p", fixtureRepo, p, StubResolver{}, ex, nil, st, "conv-bad", nil, TrustVerify{})
+	if err != nil {
+		t.Fatalf("an unreadable record degrades honestly — the run proceeds fresh (S3 neutrality): %v", err)
+	}
+	if rep.Answer != "Hola. Soy PIP." {
+		t.Errorf("Answer = %q, want the model's answer", rep.Answer)
+	}
+	if len(p.conversations) != 1 || len(p.conversations[0]) != 1 || p.conversations[0][0] != (Message{Role: "user", Text: "p"}) {
+		t.Errorf("conversation = %+v, want exactly the new user turn — no history is fabricated from the unreadable record", p.conversations)
+	}
+	rec, err := st.Load("conv-bad")
+	if err != nil {
+		t.Fatalf("the run repaired the record: Load: %v", err)
+	}
+	if rec.Prompt != "p" || rec.Status != session.StatusCompleted {
+		t.Errorf("repaired record = %+v, want the new run's prompt and completed status", rec)
+	}
+}
+
+// TestConversationalResumePreservesThePersistedConversation pins the
+// resume honesty of the conversation field (T2, S4): a resumed run
+// preserves the record's persisted conversation — the resumed run does
+// not call the model, so the conversation does not grow, and it is never
+// dropped by the resume's step-boundary writes (a later follow-up prompt
+// still continues the conversation the interrupted turn built).
+func TestConversationalResumePreservesThePersistedConversation(t *testing.T) {
+	dir := t.TempDir()
+	st := session.NewStore(dir)
+	messages := []session.Message{
+		{Role: "user", Text: "the request"},
+		{Role: "assistant", Text: "PROPOSE CMD: echo x"},
+		{Role: "observation", Text: "command \"echo x\" exited 0:\nx\n"},
+	}
+	rec := session.Record{
+		SessionID:     "conv-resume-msgs",
+		Repo:          fixtureRepo,
+		Prompt:        "the request",
+		Provider:      "scripted",
+		Plan:          []string{"echo x"},
+		LastCompleted: -1,
+		Status:        session.StatusCancelled,
+		Messages:      messages,
+	}
+	if err := st.Save(rec); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	inner := &scriptedExecutor{out: "x\n"}
+	ex := GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: inner}
+	if _, err := ResumeGated(context.Background(), rec, StubResolver{}, ex, nil, st, nil, TrustVerify{}); err != nil {
+		t.Fatalf("ResumeGated: %v", err)
+	}
+	final, err := st.Load("conv-resume-msgs")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(final.Messages, messages) {
+		t.Errorf("the resumed run dropped or altered the persisted conversation:\n got = %+v\nwant = %+v", final.Messages, messages)
+	}
+	if final.Status != session.StatusCompleted || final.LastCompleted != 0 || len(final.Results) != 1 {
+		t.Errorf("record after resume = %+v, want completed/0/1 result (the re-run proposal)", final)
+	}
+	if len(final.Results) != final.LastCompleted+1 {
+		t.Errorf("record invariant violated after resume: len(Results) = %d, LastCompleted = %d", len(final.Results), final.LastCompleted)
 	}
 }
