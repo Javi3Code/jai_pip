@@ -940,7 +940,8 @@ was proposed and what came out.
 S1/S2/S3 «podemos absorber las ideas de de ellos y funcionalidades y tenerlo
 en PIP»: the two remaining research ideas (a local audit trail with
 credential filtering, and handling uncertain calls) are absorbed. Code in
-commits `256ec53` (T1) and `69d8ebe` (T2).
+commits `256ec53` (T1), `69d8ebe` (T2) and the record-wide and wire
+redaction fixes `a084446` and `ba9fce3`.
 
 - **Redaction pass (T1, `256ec53`):** `internal/redact` (pure, deterministic,
   no network, disk or process state): `Redact` rewrites the pinned
@@ -951,15 +952,28 @@ commits `256ec53` (T1) and `69d8ebe` (T2).
   Non-secret text is byte-identical with no marker; when something was
   redacted the result ends with the visible marker
   `… [N secret(s) redacted]`, never silent.
-- **Redaction scope (T1, `256ec53`):** applied to every persisted/emitted
-  string — the event-log lines of `PIP_EVENT_LOG` (file created `0600`; the
-  session id and every data string recursively, in `internal/events`), card
-  `output` before it is stored (`internal/agent/observation.go`,
-  `buildTurnCard`) and the observation text stored in the session record
-  (`toSessionMessages` in `internal/agent/conversation.go`). The live
-  session messages used as model history keep their text — the model needs
-  the real observation — while the persisted card/observation copies are
-  redacted, and user/assistant turns are not rewritten.
+- **Redaction scope (T1 `256ec53`; record-wide `a084446`; wire `ba9fce3`):**
+  applied to every persisted/emitted string and every wire surface — the
+  event-log lines of `PIP_EVENT_LOG` (file created `0600`; the session id
+  and every data string recursively, in `internal/events`); the card strings
+  `command`, `output`, `reason` and `question` when the card is built
+  (`internal/agent/observation.go`, `buildTurnCard`); and the whole
+  persisted session record (`Save` → `redactRecord` in
+  `internal/session/session.go`, commit `a084446`): `repo`, `prompt`,
+  `provider`, `status`, every `plan` and `results` entry, every stored
+  `messages` copy of every role (`toSessionMessages` in
+  `internal/agent/conversation.go` redacts user, assistant and observation
+  turns alike) and every card string (`command`, `phase`, `output`,
+  `reason`, `question`), with `SessionID` left verbatim because it names the
+  record file. On the wire (commit `ba9fce3`): the `POST /api/prompt`
+  `response` answer, its additive `messages` entries and its cards are
+  redacted (`handlePrompt`, `turnCardsFromAgent`); `GET /api/transcript`
+  serves the stored redacted messages and re-redacts cards
+  (`turnCardsFromRecord`); `GET /api/sessions` serves stored redacted
+  entries and redacted step commands (`sessionStepsFromCards`). What stays
+  live is the in-memory conversation and the model calls: they keep their
+  real text (the model needs the real observation) and are never rewritten;
+  on resume/continuation the stored redacted, marked copy is what replays.
 - **Ask, don't guess (T1, `256ec53`):** `cards` entries gain the additive
   optional fields `uncertain` (bool) and `question` (string, only when
   uncertain), pointer-omitempty on the wire (`internal/serve/cards.go`,
