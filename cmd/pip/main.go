@@ -194,8 +194,8 @@
 //	0  ok — the loop completed and the report was printed
 //	1  usage error — missing or invalid flags, a declared connector
 //	   or adapter that is not registered, or a resume reference failure
-//	   (the state store disabled, an unknown session, or a session that
-//	   already completed — nothing to resume)
+//	   (the state store disabled, an unknown session, a session that
+//	   already completed, or a record with no plan — nothing to resume)
 //	2  loop failure — contract resolution, the guard gate (a deny blocks
 //	   execution), an unavailable transport (e.g. omlx-client missing for
 //	   the default jai_inference connector), a trust verification failure
@@ -588,8 +588,13 @@ func writeAnswer(w io.Writer, answer string) {
 // GET /api/models (the live chat-capable model catalogue), POST /api/model
 // (a live-validated, persisted model switch) and GET /api/transcript (the
 // session's persisted conversation).
-// Exit 0 while the server runs, 1 on usage error (including an unregistered
-// declared connector), 2 when the server cannot start or dies.
+// SIGINT/SIGTERM request a graceful shutdown (bounded timeout): the server
+// stops accepting requests, waits for in-flight requests, closes its shared
+// emitter and runs the F10 sink-failure report on stderr, then exits 0 — a
+// requested shutdown is never a default signal kill. Exit 0 while the server
+// runs and on a requested shutdown, 1 on usage error (including an
+// unregistered declared connector and an invalid PIP_EXEC_SANDBOX), 2 when
+// the server cannot start or dies.
 func runServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pip serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -626,8 +631,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "the guard allows runs through the jai_sandbox CLI boundary (the")
 		fmt.Fprintln(stderr, "`jai-sandbox exec` CLI). Opt out")
 		fmt.Fprintln(stderr, "explicitly with PIP_EXEC_SANDBOX=0 (or 'off'); an invalid PIP_EXEC_SANDBOX")
-		fmt.Fprintln(stderr, "value fails every prompt run with the named configuration error — never a")
-		fmt.Fprintln(stderr, "silent fallback.")
+		fmt.Fprintln(stderr, "value is rejected at startup with the named configuration error (usage error,")
+		fmt.Fprintln(stderr, "exit 1) — never a per-request 502 and never a silent fallback.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "With the trust adapter resolved and env PIP_TRUST_MANIFEST naming a manifest,")
 		fmt.Fprintln(stderr, "each prompt run verifies the working repo against it before executing any")
@@ -713,10 +718,17 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unreadable after start fails the affected request with the store's")
 		fmt.Fprintln(stderr, "named error — never a fake success.")
 		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "SIGINT/SIGTERM request a graceful shutdown bounded by a 5s timeout: the")
+		fmt.Fprintln(stderr, "server stops accepting requests, waits for in-flight requests, closes its")
+		fmt.Fprintln(stderr, "shared event sink and reports broken-sink failures on stderr — a requested")
+		fmt.Fprintln(stderr, "shutdown exits 0, never a default signal kill.")
+		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
-		fmt.Fprintln(stderr, "  0  ok — the server is listening")
+		fmt.Fprintln(stderr, "  0  ok — the server ran and shut down cleanly (including a requested")
+		fmt.Fprintln(stderr, "     SIGINT/SIGTERM shutdown)")
 		fmt.Fprintln(stderr, "  1  usage error (including an unknown or empty declared connector or adapter,")
-		fmt.Fprintln(stderr, "     or a non-positive/unparseable -stt-timeout / -tts-timeout)")
+		fmt.Fprintln(stderr, "     an invalid PIP_EXEC_SANDBOX value, or a non-positive/unparseable")
+		fmt.Fprintln(stderr, "     -stt-timeout / -tts-timeout)")
 		fmt.Fprintln(stderr, "  2  server failure (the listener could not start or died)")
 		fs.PrintDefaults()
 	}
@@ -821,12 +833,37 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, session-dir: %s, resolver: %s, provider: %s, stt-url: %s, tts-url: %s, stt-timeout: %s, tts-timeout: %s)\n",
 		*addr, *dist, *repo, opts.SessionDir, *resolver, set.Inference, opts.STTURL, opts.TTSURL, opts.STTTimeout, opts.TTSTimeout)
 	srv := &http.Server{Addr: *addr, Handler: handler}
-	if err := srv.ListenAndServe(); err != nil {
-		fmt.Fprintf(stderr, "pip serve: %v\n", err)
-		return 2
+	// The serve subcommand carries the process signal handling: SIGINT/SIGTERM
+	// request a graceful shutdown (bounded by serveShutdownTimeout) instead of
+	// default-killing the process — so the deferred closer.Close runs, the F10
+	// sink-failure report is reachable in the real binary, and a requested
+	// shutdown exits 0.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.ListenAndServe() }()
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "pip serve: %v\n", err)
+			return 2
+		}
+		return 0
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), serveShutdownTimeout)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			fmt.Fprintf(stderr, "pip serve: shutdown: %v\n", err)
+			_ = srv.Close()
+		}
+		return 0
 	}
-	return 0
 }
+
+// serveShutdownTimeout bounds the graceful shutdown of the serve listener on
+// a requested SIGINT/SIGTERM stop: in-flight requests get this long to
+// finish, then the listener is closed abruptly.
+const serveShutdownTimeout = 5 * time.Second
 
 // runResume runs the `pip resume` subcommand (S4): rehydrate a persisted
 // session record and continue it — steps at or below the last completed
@@ -841,9 +878,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 //
 //	0  ok — the resumed run completed
 //	1  usage error, or an honest reference failure: the session state store
-//	   is disabled (PIP_SESSION_DIR unset), the session is unknown, or the
-//	   session already completed (nothing to resume — a named error, never
-//	   a silent success that pretends work was done)
+//	   is disabled (PIP_SESSION_DIR unset), the session is unknown, the
+//	   session already completed, or the record has no plan (nothing to
+//	   resume — a named error, never a silent success that pretends work was
+//	   done)
 //	2  loop failure — the resumed run failed (contract resolution, the
 //	   guard gate, a step, cancellation, or a corrupt/unsupported/
 //	   unreadable declared preset)
@@ -877,11 +915,15 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "persisted <session-dir>/model-selection.json > server default); a corrupt or")
 		fmt.Fprintln(stderr, "unreadable selection file warns on stderr and falls back to the default.")
 		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Resuming a record with no plan (a conversational session record) is an honest")
+		fmt.Fprintln(stderr, "named error (exit 1): there are no plan steps to re-run, so the refusal never")
+		fmt.Fprintln(stderr, "claims success and never mutates the record.")
+		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the resumed run completed")
 		fmt.Fprintln(stderr, "  1  usage error, or an honest reference failure: the session state store is")
-		fmt.Fprintln(stderr, "     disabled (PIP_SESSION_DIR unset), the session is unknown, or the session")
-		fmt.Fprintln(stderr, "     already completed (nothing to resume)")
+		fmt.Fprintln(stderr, "     disabled (PIP_SESSION_DIR unset), the session is unknown, the session")
+		fmt.Fprintln(stderr, "     already completed, or the record has no plan (nothing to resume)")
 		fmt.Fprintln(stderr, "  2  loop failure — the resumed run failed (contract resolution, the guard")
 		fmt.Fprintln(stderr, "     gate, a step, cancellation, or a corrupt/unsupported/unreadable")
 		fmt.Fprintln(stderr, "     declared preset)")
@@ -972,6 +1014,16 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		// silent success would pretend work was done.
 		fmt.Fprintf(stderr, "pip resume: %v %q: nothing to resume (%d of %d step(s) completed)\n",
 			session.ErrSessionCompleted, sessionID, rec.LastCompleted+1, len(rec.Plan))
+		return 1
+	}
+	if len(rec.Plan) == 0 {
+		// A2: a conversational record carries no plan steps to re-run.
+		// Resuming it would answer "0 of 0 step(s)" and mark the record
+		// completed while doing nothing — a misleading success. Fail
+		// honestly with the named no-plan error before any call or
+		// mutation: no transport call, no record write, exit 1.
+		fmt.Fprintf(stderr, "pip resume: %v %q: nothing to resume (the record has no plan — a conversational session is not resumable)\n",
+			session.ErrSessionNoPlan, sessionID)
 		return 1
 	}
 

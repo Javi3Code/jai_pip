@@ -55,6 +55,14 @@ import (
 // so the conversation neither grows nor is dropped — a later follow-up
 // prompt still continues the conversation the interrupted turn built.
 func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractResolver, act stepAct, em *events.Emitter, st *session.Store, mem memory.Adapter, tv TrustVerify) (Report, error) {
+	// A record with no plan is not resumable (A2): a conversational record
+	// has no plan steps to re-run, so resume would report "0 of 0 step(s)"
+	// and mark the record completed while doing nothing — a misleading
+	// success. Fail honestly with the named error before any call or
+	// mutation, the same rule `pip resume` enforces at the CLI boundary.
+	if len(rec.Plan) == 0 {
+		return failureProvenance(p, rec.Provider), fmt.Errorf("resume session %q: %w", rec.SessionID, session.ErrSessionNoPlan)
+	}
 	loopStart := time.Now()
 	em.Emit(events.SessionStarted, map[string]any{
 		"repo":     rec.Repo,

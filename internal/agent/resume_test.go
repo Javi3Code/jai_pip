@@ -9,7 +9,9 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -162,6 +164,48 @@ func TestResumeCompletedRecordObservesNoModel(t *testing.T) {
 	}
 	if strings.Contains(rep.Render(), "model:") {
 		t.Errorf("zero-rerun resumed report must not carry a model line:\n%s", rep.Render())
+	}
+}
+
+// TestResumeRecordWithoutPlanFailsHonest pins A2 at the loop seam: resuming
+// a record with no plan (a conversational record) is the named no-plan
+// failure — no provider call, no record mutation, never a misleading
+// "0 of 0 step(s)" success.
+func TestResumeRecordWithoutPlanFailsHonest(t *testing.T) {
+	rec := session.Record{
+		SessionID:     "pip-resume-no-plan",
+		Repo:          fixtureRepo,
+		Prompt:        "hola",
+		Provider:      "observing-model",
+		LastCompleted: -1,
+		Status:        session.StatusFailed,
+		Messages: []session.Message{
+			{Role: "user", Text: "hola"},
+			{Role: "assistant", Text: "Hola."},
+		},
+	}
+	dir := t.TempDir()
+	st := session.NewStore(dir)
+	if err := st.Save(rec); err != nil {
+		t.Fatalf("Save record: %v", err)
+	}
+	p := &observingModelProvider{}
+	_, err := Resume(context.Background(), rec, p, StubResolver{}, nil, st, nil, TrustVerify{})
+	if err == nil {
+		t.Fatal("Resume of a record with no plan must fail honestly, got nil error")
+	}
+	if !errors.Is(err, session.ErrSessionNoPlan) {
+		t.Errorf("error = %v, want the named session.ErrSessionNoPlan", err)
+	}
+	if p.acts != 0 {
+		t.Errorf("provider Act called %d times, want 0", p.acts)
+	}
+	after, err := st.Load(rec.SessionID)
+	if err != nil {
+		t.Fatalf("Load after refused resume: %v", err)
+	}
+	if !reflect.DeepEqual(after, rec) {
+		t.Errorf("the refused resume mutated the record:\n got = %+v\nwant = %+v", after, rec)
 	}
 }
 

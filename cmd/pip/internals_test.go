@@ -231,6 +231,31 @@ func TestRunAbsentModelSelectionIsSilent(t *testing.T) {
 	}
 }
 
+// TestRunNonDirectorySessionDirModelSelectionStaysSilent pins A1 at the CLI:
+// a PIP_SESSION_DIR whose ancestor is a file makes the selection file
+// nonexistent — the run stays silent about model-selection.json instead of
+// warning "not a directory" on every run.
+func TestRunNonDirectorySessionDirModelSelectionStaysSilent(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	t.Setenv("PIP_SESSION_DIR", filepath.Join(blocker, "sub"))
+	t.Setenv("PIP_EVENT_LOG", "")
+	t.Setenv("PIP_EVENTS", "")
+	t.Setenv("PIP_PROVIDER", "")
+	fakeOmlxClientOnPath(t, `{"model":"default","text":"Hola.","usage":{}}`, 0, "")
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-prompt", "hola", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), "model-selection") {
+		t.Errorf("a nonexistent selection file warned on stderr:\n%s", errBuf.String())
+	}
+}
+
 // TestRunServeCorruptModelSelectionWarnsAndFallsBack pins F5 at the serve
 // path (serve.New): a corrupt model-selection file emits a named warning to
 // stderr and serve proceeds with the default model. The listener address is

@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +52,52 @@ func TestModelSelectionPersistenceAndListIsolation(t *testing.T) {
 	}
 	if IsValid("model-selection") {
 		t.Error("IsValid(\"model-selection\") = true, want the reserved selection filename rejected as a session id")
+	}
+}
+
+// TestLoadModelSelectionSilentWhenFileDoesNotExist pins A1: whenever the
+// selection file does not exist the load is the silent none state — including
+// when the session dir cannot even be traversed because an ancestor is a
+// file (PIP_SESSION_DIR=<file>/sub), which must not warn on every run.
+func TestLoadModelSelectionSilentWhenFileDoesNotExist(t *testing.T) {
+	absentDir := filepath.Join(t.TempDir(), "missing")
+	if got, err := LoadModelSelection(absentDir); err != nil || got != "" {
+		t.Errorf("LoadModelSelection(absent dir) = (%q, %v), want (\"\", nil)", got, err)
+	}
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	dirUnderFile := filepath.Join(blocker, "sub")
+	if got, err := LoadModelSelection(dirUnderFile); err != nil || got != "" {
+		t.Errorf("LoadModelSelection(<file>/sub) = (%q, %v), want (\"\", nil) — the file does not exist", got, err)
+	}
+}
+
+// TestLoadModelSelectionNamedErrorWhenFileExistsButUnreadableOrCorrupt pins
+// the other half of A1: a selection file that exists but cannot be parsed or
+// read stays a named error naming the selection file.
+func TestLoadModelSelectionNamedErrorWhenFileExistsButUnreadableOrCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ModelSelectionFileName), []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("write corrupt selection: %v", err)
+	}
+	if got, err := LoadModelSelection(dir); err == nil || got != "" || !strings.Contains(err.Error(), ModelSelectionFileName) {
+		t.Errorf("LoadModelSelection(corrupt) = (%q, %v), want the named parse error naming %s", got, err, ModelSelectionFileName)
+	}
+
+	unreadableDir := t.TempDir()
+	unreadablePath := filepath.Join(unreadableDir, ModelSelectionFileName)
+	if err := os.WriteFile(unreadablePath, []byte(`{"model":"qwen4"}`), 0o644); err != nil {
+		t.Fatalf("write unreadable selection: %v", err)
+	}
+	if err := os.Chmod(unreadablePath, 0o000); err != nil {
+		t.Fatalf("chmod unreadable selection: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadablePath, 0o644) })
+	if os.Geteuid() != 0 {
+		if got, err := LoadModelSelection(unreadableDir); err == nil || got != "" || !strings.Contains(err.Error(), ModelSelectionFileName) {
+			t.Errorf("LoadModelSelection(unreadable) = (%q, %v), want the named read error naming %s", got, err, ModelSelectionFileName)
+		}
 	}
 }

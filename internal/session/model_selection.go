@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // ModelSelectionFileName is the reserved file name of the persisted model
@@ -34,16 +35,27 @@ func LoadModelSelection(dir string) (string, error) {
 	if dir == "" {
 		return "", nil
 	}
-	data, err := os.ReadFile(filepath.Join(dir, ModelSelectionFileName))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+	path := filepath.Join(dir, ModelSelectionFileName)
+	// Stay silent whenever the selection file does not exist: check the
+	// file itself instead of classifying the read error. A path whose
+	// ancestor is a file (PIP_SESSION_DIR=<file>/sub) cannot name an
+	// existing file (ENOTDIR), so it is the honest none state — never a
+	// "not a directory" warning on every run. A real stat failure (e.g. a
+	// permission error) is surfaced, so an existing-but-unreadable file is
+	// never silently dropped.
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return "", nil
 		}
-		return "", fmt.Errorf("load model selection: read %s: %w", filepath.Join(dir, ModelSelectionFileName), err)
+		return "", fmt.Errorf("load model selection: stat %s: %w", path, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("load model selection: read %s: %w", path, err)
 	}
 	var sel modelSelection
 	if err := json.Unmarshal(data, &sel); err != nil {
-		return "", fmt.Errorf("load model selection: parse %s: %w", filepath.Join(dir, ModelSelectionFileName), err)
+		return "", fmt.Errorf("load model selection: parse %s: %w", path, err)
 	}
 	return strings.TrimSpace(sel.Model), nil
 }

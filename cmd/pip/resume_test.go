@@ -227,6 +227,61 @@ func TestResumeSkipsCompletedStepsAndRegatesReExecuted(t *testing.T) {
 	}
 }
 
+// TestResumeConversationalRecordWithoutPlanFailsHonest pins A2: resuming a
+// persisted conversational record (no plan) is an honest named failure —
+// exit 1, no success claim on stdout, no transport call, and the record is
+// left untouched.
+func TestResumeConversationalRecordWithoutPlanFailsHonest(t *testing.T) {
+	stateDir := t.TempDir()
+	rec := session.Record{
+		SessionID:     "sess-conversational-failed",
+		Repo:          fixtureRepo,
+		Prompt:        "hola",
+		Provider:      "jai_inference",
+		LastCompleted: -1,
+		Status:        session.StatusFailed,
+		Messages: []session.Message{
+			{Role: "user", Text: "hola"},
+			{Role: "assistant", Text: "Hola."},
+		},
+	}
+	if err := session.NewStore(stateDir).Save(rec); err != nil {
+		t.Fatalf("Save conversational record: %v", err)
+	}
+	recPath := filepath.Join(stateDir, rec.SessionID+".json")
+	before, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatalf("read record before resume: %v", err)
+	}
+	t.Setenv("PIP_SESSION_DIR", stateDir)
+	t.Setenv("PIP_EVENT_LOG", "")
+	t.Setenv("PIP_EVENTS", "")
+	t.Setenv("PIP_PROVIDER", "")
+	fakeOmlxSeqOnPath(t, "should not be called")
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"resume", "-resolver", "stub", rec.SessionID}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("resume exit code = %d, want 1 (invalid state: the record has no plan; stderr: %s)", code, errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout not empty on a refused resume (never a fake success): %q", out.String())
+	}
+	if !strings.Contains(errBuf.String(), "no plan") || !strings.Contains(errBuf.String(), rec.SessionID) {
+		t.Errorf("stderr does not carry the named no-plan error and the session id:\n%s", errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log")); err == nil {
+		t.Error("the refused resume made a transport call (calls.log exists)")
+	}
+	after, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatalf("read record after resume: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("the refused resume mutated the record:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 // TestResumeUnknownSessionFailsHonest pins the honest reference failure: a
 // session id with no record fails with the named unknown-session error —
 // exit 1, never a fake success.

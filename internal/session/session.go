@@ -48,6 +48,11 @@ var (
 	// ErrSessionCompleted names the resume of a session whose record is
 	// already completed: there is nothing left to resume.
 	ErrSessionCompleted = errors.New("session already completed")
+	// ErrSessionNoPlan names the resume of a record with no plan (a
+	// conversational session record): there are no plan steps to re-run, so
+	// resume is an honest named failure instead of a misleading "0 of 0"
+	// success that mutates the record.
+	ErrSessionNoPlan = errors.New("session has no plan")
 	// ErrStoreDisabled names the use of a store while the declaration is
 	// off: PIP_SESSION_DIR is not set, so no state location is declared.
 	ErrStoreDisabled = errors.New("session state store disabled: set PIP_SESSION_DIR=<dir> to enable")
