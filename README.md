@@ -342,7 +342,11 @@ failure (the named adapter error).
 PIP's `jai_inference` provider connector is not tied to omlx: it can point at
 another local endpoint behind the same jai-inference boundary, such as the
 resident Neutrino-2 endpoint on `127.0.0.1:8010` (`http://127.0.0.1:8010/v1`,
-model id `neutrino-2`, OpenAI-compatible). That model slot is **substitutable**
+model id `neutrino-2`, OpenAI-compatible). That slot now also has its own
+declared connector — `-provider openai_compat` with `-openai-url
+http://127.0.0.1:8010/v1` (see [OpenAI-compatible local connector
+(`openai_compat`)](#openai-compatible-local-connector-openai_compat)). That
+model slot is **substitutable**
 behind the same OpenAI-compatible boundary (no code or agent-loop change), and
 nothing about the faust guard/sandbox boundaries or the single-OMLX rule
 changes: `sh.brew.omlx` on `:8000` and the forwarder `:8082` stay untouched.
@@ -355,6 +359,69 @@ host model facts live only in the `jai_labs` registry
 ~L87); the routing/coexistence rule is in
 `jai_labs/local_llm/.agents/skills/local-models/SKILL.md` — cited here, never
 re-invented in this repo.
+
+### OpenAI-compatible local connector (`openai_compat`)
+
+The declared connector `openai_compat` speaks a local OpenAI-compatible HTTP
+endpoint directly (`odd/tasks/pip-openai-compat.md`, S1–S2): no cloud, no
+credentials, no auth header — Go standard library only.
+It is the local endpoint in the model selector.
+
+Flags (accepted by `pip`, `pip serve` and `pip resume`, and documented in
+each command's help text):
+
+- `-openai-url <url>` (env `PIP_OPENAI_URL`) — base URL of the local endpoint.
+  Required for the connector: resolving `openai_compat` without a URL fails
+  closed as a usage error (exit 1) naming the connector and
+  `-openai-url` / `PIP_OPENAI_URL`.
+- `-openai-timeout <dur>` — bounds one call (default `5m0s`, a generous bound
+  covering cold local model loads); must be positive, a non-positive value is
+  a usage error (exit 1).
+
+Behavior:
+
+- **URL normalization.** The base is accepted with or without a trailing
+  `/v1`. The catalogue is `GET <base>/models` when the base ends in `/v1`,
+  else `GET <base>/v1/models`; chat is always `POST
+  <base>/v1/chat/completions`.
+- **Catalogue.** The OpenAI-style `{"data":[{"id":…}]}` document is
+  projected to `{id, type, maxModelLen, ownedBy}` and filtered with the same
+  chat-capable rule the `jai_inference` catalogue uses — the explicitly
+  non-chat `model_type` values `embedding`, `reranker`, `audio_tts` and
+  `audio_stt` are dropped. Fail-closed: an unreachable/non-2xx endpoint,
+  empty output or a malformed document is a named error, never a silent
+  default list.
+- **Chat.** One non-streaming request with body `{"model": <selected or
+  default>, "messages": […]}`; the reply text is `choices[0].message.content`.
+  An empty content (for example a reasoning-only truncation) is an honest
+  failure naming that the endpoint returned no content
+  (`openai_compat: chat: endpoint returned no content: model reply was
+  empty`), never a silent empty success.
+- **Serve.** With `openai_compat` as the active connector, `GET /api/models`
+  lists this connector's chat-capable catalogue and `POST /api/model`
+  validates a switch against it and persists it; the selected id is sent as
+  `model` in the chat body. The connector reports its reply model per call
+  (`ObservesModelPerCall`, the wave-3 no-leak seam).
+- **Exit codes.** `0` ok, `1` usage error (missing URL, non-positive timeout),
+  `2` loop failure (unreachable endpoint, non-2xx status, malformed response,
+  empty content).
+
+Concrete local example with the resident Neutrino-2 endpoint:
+
+```sh
+./pip -prompt "<text>" -repo <path> -provider openai_compat \
+    -openai-url http://127.0.0.1:8010/v1 -model neutrino-2 \
+    -resolver faust
+# or declare the URL through env: PIP_OPENAI_URL=http://127.0.0.1:8010/v1
+
+./pip serve -repo <path> -provider openai_compat \
+    -openai-url http://127.0.0.1:8010/v1 -openai-timeout 5m0s
+```
+
+With `openai_compat` active, the model selector reads the catalogue from
+`GET http://127.0.0.1:8010/v1/models` (which lists `neutrino-2`) and selecting
+it sends it as `model` in the body of `POST
+http://127.0.0.1:8010/v1/chat/completions`.
 
 ## Implementation status
 
@@ -542,9 +609,11 @@ Nothing is published or installed; delivery remains the user's decision.
 
 ```sh
 go build -o pip ./cmd/pip   # Go 1.27 module, stdlib only; emits ./pip in the current directory
-./pip -prompt "<text>" -repo <path> [-provider <connector>] [-model <id>] [-resolver faust|stub] [-faust-bin <path>]
-    [-preset <path>]
-./pip resume [-model <id>] [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+./pip -prompt "<text>" -repo <path> [-provider <connector>] [-model <id>]
+    [-openai-url <url>] [-openai-timeout <dur>]
+    [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
+./pip resume [-model <id>] [-provider <connector>] [-openai-url <url>]
+    [-openai-timeout <dur>] [-resolver faust|stub] [-faust-bin <path>]
     [-preset <path>] <session-id>
 ```
 
@@ -570,7 +639,8 @@ when a continued run replays the conversation, so a record written before the
 fix does not poison later prompts (`odd/tasks/pip-internals.md` F1).
 
 **Model selection.** `-model <id>` declares the model passed to the
-`omlx-client` transport as `--model <ID>`. Precedence on `pip`, `pip serve`
+`omlx-client` transport as `--model <ID>` (on `openai_compat` it is the chat
+body's `model`). Precedence on `pip`, `pip serve`
 and `pip resume`: the `-model` flag > the persisted
 `<session-dir>/model-selection.json` > the server default (empty — nothing
 is passed, the endpoint decides). A missing selection file stays silent and
@@ -582,10 +652,15 @@ resume` accepts the run path's `-resolver`, `-provider`, `-model`, `-faust-bin`
 and `-preset` flags (flags precede the session id).
 
 Declared connectors: `jai_inference` (default — jai-inference's
-`omlx-client` transport), `stub`, `echo`, `commands`. The default connector
+`omlx-client` transport), `openai_compat` (local OpenAI-compatible endpoint:
+`-openai-url` / env `PIP_OPENAI_URL`, `-openai-timeout`), `stub`, `echo`,
+`commands`. The default connector
 requires `omlx-client` on PATH (jai-inference's public CLI); without it the
 run fails honestly with exit 2 naming the missing transport — never a silent
-fallback. For a transport-free smoke run, declare `-provider stub` (or
+fallback. `openai_compat` without a URL is a usage error (exit 1); see
+[OpenAI-compatible local connector
+(`openai_compat`)](#openai-compatible-local-connector-openai_compat). For a
+transport-free smoke run, declare `-provider stub` (or
 `echo`) with `-resolver stub`. The full declared adapter set (inference,
 memory, trust) is documented under [Declared adapter
 set](#declared-adapter-set); the memory and trust roles are declared by env
@@ -626,6 +701,7 @@ bridges the browser prompt shell to the loop.
 pip serve -repo <path> [-addr <host:port>] [-dist <dir>]
     [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>]
     [-stt-timeout <dur>] [-tts-timeout <dur>] [-model <id>]
+    [-openai-url <url>] [-openai-timeout <dur>]
     [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
     [-preset <path>]
 ```
@@ -648,7 +724,9 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   and answered 502, so the session stays usable; persisted history skips
   unusable turns when a continued conversation is replayed.
 - `GET /api/models` — the live chat-capable model catalogue, read through
-  `omlx-client models --json` and projected to `{id, type, maxModelLen,
+  `omlx-client models --json` for `jai_inference` or `GET <base>/models`
+  (base normalized to end in `/v1`) when `openai_compat` is the active
+  connector, and projected to `{id, type, maxModelLen,
   ownedBy}`: the explicitly non-chat `model_type` values `embedding`,
   `reranker`, `audio_tts` and `audio_stt` are dropped. 200
   `{"ok":true,"active":"<id>","models":[…]}` — `active` is the effective
@@ -665,7 +743,8 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   wired to the transport; 200 `{"ok":true,"active":"<id>"}`. The effective
   model resolves by precedence: `-model` flag > persisted file > server
   default (empty), and is passed to the transport as
-  `omlx-client … chat --model <ID>`. A corrupt or unreadable
+  `omlx-client … chat --model <ID>` (or, with `openai_compat` active, as the
+  chat body's `model`). A corrupt or unreadable
   `model-selection.json` warns by name on stderr at serve startup and falls
   back to the default.
 - `GET /api/transcript?session=<id>` — renders the session's persisted
@@ -812,15 +891,18 @@ existing artifact unless `--force` is given.
 Run it from any directory, against any repo:
 
 ```sh
-/path/to/pip -prompt "<text>" -repo <path> [-provider <connector>] [-model <id>] [-resolver faust|stub] [-faust-bin <path>]
+/path/to/pip -prompt "<text>" -repo <path> [-provider <connector>] [-model <id>] [-openai-url <url>] [-openai-timeout <dur>] [-resolver faust|stub] [-faust-bin <path>]
 /path/to/pip config -repo <path> [-faust-bin <path>]
 ```
 
 Flags and environment (the complete configuration surface): `-prompt`,
 `-repo`, `-resolver faust|stub`, `-provider` (env `PIP_PROVIDER`),
 `-model` (the model id passed to the `omlx-client` transport as
-`--model <ID>`; precedence: this flag > the persisted
+`--model <ID>` — the chat body's `model` on `openai_compat`; precedence: this flag > the persisted
 `<session-dir>/model-selection.json` > the server default),
+`-openai-url` (env `PIP_OPENAI_URL`; the local OpenAI-compatible endpoint for
+`openai_compat`, required for it) and `-openai-timeout` (default `5m0s`,
+positive; bounds one `openai_compat` call),
 `-faust-bin` (env `PIP_FAUST_BIN`, then PATH), the machine preset
 declaration `-preset` (env `PIP_PRESET_FILE`; see [Machine preset
 (PIP-13)](#machine-preset-pip-13)), the declared adapter
@@ -845,8 +927,8 @@ an invalid `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard
 deny, an unavailable transport, a trust verification failure, or an
 unresolvable jai-sandbox CLI binary with the sandbox on).
 
-`pip resume` takes the same `-resolver`, `-provider`, `-model`, `-faust-bin`
-and `-preset` flags (flags precede the session id); its help text documents
+`pip resume` takes the same `-resolver`, `-provider`, `-model`, `-openai-url`,
+`-openai-timeout`, `-faust-bin` and `-preset` flags (flags precede the session id); its help text documents
 the run path's model precedence and the stderr warning for a corrupt or
 unreadable `model-selection.json`.
 
@@ -854,7 +936,8 @@ unreadable `model-selection.json`.
 keeps no hidden host state. The only configuration surface is `-provider` /
 `PIP_PROVIDER`, `-model` (precedence: this flag > the persisted
 `<session-dir>/model-selection.json` in the session state directory > the
-server default), `-faust-bin` / `PIP_FAUST_BIN`, the machine preset
+server default), the `openai_compat` endpoint declaration `-openai-url` /
+`PIP_OPENAI_URL` and `-openai-timeout`, `-faust-bin` / `PIP_FAUST_BIN`, the machine preset
 declaration `-preset` / `PIP_PRESET_FILE` (the default location is the
 gitignored `tmp/pip-preset.json`), the declared adapter set's
 role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, the trust

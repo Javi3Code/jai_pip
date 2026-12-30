@@ -861,6 +861,35 @@ poco … se la come el front» (S1–S3): the code landed in commits `f761bc7`
   restored bounds, plus the reduced-motion path (zero resize calls, the
   notice).
 
+### Added — local OpenAI-compatible connector (`openai_compat`), wave 5 (2026-12-30) — `odd/tasks/pip-openai-compat.md`
+
+«Tampoco ví selector de model» (S1) and «Trabaja con instalación local» (S2):
+the model selector's single-endpoint gap is closed by a declared local
+endpoint connector — no cloud, no credentials.
+
+- **Connector (T1):** `openai_compat` registered in the provider registry
+  (`internal/provider/openai_compat.go`): local OpenAI-compatible HTTP
+  endpoint (stdlib only, no auth header), URL normalization (base with or
+  without a trailing `/v1`; catalogue `GET <base>/models` when the base ends
+  in `/v1`, else `GET <base>/v1/models`; chat `POST <base>/v1/chat/completions`),
+  the OpenAI-style catalogue parsed fail-closed and filtered with the shared
+  chat-capable rule, non-streaming chat body `{"model", "messages"}` with the
+  reply text from `choices[0].message.content`, an empty content (e.g. a
+  reasoning-only truncation) as an honest `agent.ErrEmptyModelReply` failure
+  naming that the endpoint returned no content, and the wave-3 per-call model
+  observation seam (`ObservesModelPerCall`).
+- **Wiring (T2):** `-openai-url` (env `PIP_OPENAI_URL`) and `-openai-timeout`
+  (default `5m0s`, must be positive) on `pip`, `pip serve` and `pip resume`;
+  a missing URL fails closed as a usage error (exit 1), endpoint failures map
+  to exit 2. Help text documents every flag and the connector name; with the
+  connector active, `GET /api/models` lists its catalogue and `POST /api/model`
+  validates and persists a switch that is sent as the chat body's `model`.
+- **Docs (T3):** README section for the connector with the concrete local
+  Neutrino-2 example (`http://127.0.0.1:8010/v1`, model `neutrino-2`), flag
+  lists updated, the "Local model endpoints (Neutrino-2 synergy)" note now
+  references the connector, and the local architecture note records the seams
+  and normalization rules.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
