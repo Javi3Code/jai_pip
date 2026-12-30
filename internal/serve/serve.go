@@ -1183,15 +1183,21 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// turn ends on the reply without a proposal, and that answer is what the
 	// user reads — never the deterministic report. The frozen envelope shape
 	// and its status codes stay exactly as they are.
+	// Audit redaction (wave 7, S2): the wire response's answer and additive
+	// "messages" entries are redacted with the visible marker so this wire
+	// surface matches the persisted/transcript view — every wire surface
+	// carries no credentials, and non-secret text stays byte-identical. The
+	// live in-memory conversation and the model call keep their text as
+	// today.
 	// Additive optional "messages": the turns this turn added (user,
 	// assistant, observation) in the transcript entry shape.
 	messages := make([]transcriptMessage, 0, len(rep.Messages))
 	for _, m := range rep.Messages {
-		messages = append(messages, transcriptMessage{Role: m.Role, Text: m.Text})
+		messages = append(messages, transcriptMessage{Role: m.Role, Text: redactedString(m.Text)})
 	}
 	writeJSON(w, http.StatusOK, promptResponse{
 		OK:       true,
-		Response: rep.Answer,
+		Response: redactedString(rep.Answer),
 		Session:  sessionID,
 		Messages: &messages,
 		Cards:    turnCardsFromAgent(rep.Cards),

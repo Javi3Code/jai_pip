@@ -213,3 +213,130 @@ func TestPromptCardCommandRedactedOnTheWire(t *testing.T) {
 		t.Errorf("transcript card command = %q, want redacted with the visible marker", trCmd)
 	}
 }
+
+// TestPromptResponseMessagesAndAnswerRedactedOnWire pins the last wire
+// surface of the audit redaction (wave 7, S2 follow-up): the POST
+// /api/prompt response's additive messages field and its response (answer)
+// field are redacted with the honest visible marker just like the persisted
+// record and transcript. Planted fake secrets only.
+func TestPromptResponseMessagesAndAnswerRedactedOnWire(t *testing.T) {
+	stateDir := t.TempDir()
+	promptSecret := "fake-wire-prompt-token-111111"
+	cmdSecret := "fake-wire-command-key-222222"
+	answerSecret := "fake-wire-answer-password-333333"
+	h, err := New(Options{
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   &serveConversationProvider{replies: []string{"PROPOSE CMD: echo API_KEY=" + cmdSecret, "Final answer with PASSWORD=" + answerSecret}},
+		Resolver:   "stub",
+		SessionDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := postPrompt(t, h, `{"prompt":"go with TOKEN=`+promptSecret+`","session":"sess-wire-msg-redact"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	for _, secret := range []string{promptSecret, cmdSecret, answerSecret} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Errorf("prompt response still carries the fake secret %q: %s", secret, rec.Body.String())
+		}
+	}
+	var body struct {
+		Response string `json:"response"`
+		Messages []struct {
+			Role string `json:"role"`
+			Text string `json:"text"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode prompt response: %v", err)
+	}
+	if !strings.Contains(body.Response, "PASSWORD=[REDACTED]") {
+		t.Errorf("response = %q, want the assignment key kept and value redacted", body.Response)
+	}
+	if !strings.HasSuffix(body.Response, "… [1 secret(s) redacted]") {
+		t.Errorf("response = %q, want the visible marker suffix", body.Response)
+	}
+	if len(body.Messages) == 0 {
+		t.Fatal("response carries no messages")
+	}
+	for i, m := range body.Messages {
+		for _, secret := range []string{promptSecret, cmdSecret, answerSecret} {
+			if strings.Contains(m.Text, secret) {
+				t.Errorf("messages[%d] (%s) still carries the fake secret %q: %q", i, m.Role, secret, m.Text)
+			}
+		}
+		if m.Role == "user" || m.Role == "assistant" || m.Role == "observation" {
+			if !strings.HasSuffix(m.Text, "secret(s) redacted]") {
+				t.Errorf("messages[%d] (%s) = %q, want the visible marker suffix", i, m.Role, m.Text)
+			}
+		}
+	}
+	// The user prompt copy carries the redacted assignment with the marker.
+	if !strings.Contains(body.Messages[0].Text, "TOKEN=[REDACTED]") || !strings.HasSuffix(body.Messages[0].Text, "… [1 secret(s) redacted]") {
+		t.Errorf("messages[0] = %q, want the redacted prompt with the visible marker", body.Messages[0].Text)
+	}
+}
+
+// TestContinuationReplaysStoredRedactedHistory pins the accepted resume
+// behaviour (wave 7, S2 follow-up): the live conversation of a turn keeps
+// its text for the model, the stored record is redacted (all roles), and a
+// continuation run carries that stored REDACTED, marked copy as history in
+// its conversation-provider call. Planted fake secrets only.
+func TestContinuationReplaysStoredRedactedHistory(t *testing.T) {
+	stateDir := t.TempDir()
+	promptSecret := "fake-history-prompt-token-111111"
+	cmdSecret := "fake-history-command-key-222222"
+	h1, err := New(Options{
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   &serveConversationProvider{replies: []string{"PROPOSE CMD: echo API_KEY=" + cmdSecret, "Done."}},
+		Resolver:   "stub",
+		SessionDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("New turn 1: %v", err)
+	}
+	rec1 := postPrompt(t, h1, `{"prompt":"use TOKEN=`+promptSecret+`","session":"sess-cont-redact"}`)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("turn 1 status = %d, want 200 (body: %s)", rec1.Code, rec1.Body.String())
+	}
+
+	p2 := &serveConversationProvider{replies: []string{"Continuing."}}
+	h2, err := New(Options{
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   p2,
+		Resolver:   "stub",
+		SessionDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("New turn 2: %v", err)
+	}
+	rec2 := postPrompt(t, h2, `{"prompt":"continue","session":"sess-cont-redact"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("turn 2 status = %d, want 200 (body: %s)", rec2.Code, rec2.Body.String())
+	}
+	if len(p2.conversations) == 0 {
+		t.Fatal("continuation never reached a model call")
+	}
+	history := p2.conversations[0]
+	if len(history) < 4 {
+		t.Fatalf("continuation history = %+v, want the stored prior turn before the new prompt", history)
+	}
+	for i, m := range history {
+		for _, secret := range []string{promptSecret, cmdSecret} {
+			if strings.Contains(m.Text, secret) {
+				t.Errorf("history[%d] (%s) still carries the fake secret %q: %q", i, m.Role, secret, m.Text)
+			}
+		}
+	}
+	if history[0].Role != "user" || !strings.Contains(history[0].Text, "TOKEN=[REDACTED]") || !strings.HasSuffix(history[0].Text, "… [1 secret(s) redacted]") {
+		t.Errorf("history[0] = %+v, want the stored redacted user copy with the visible marker", history[0])
+	}
+	if history[1].Role != "assistant" || !strings.Contains(history[1].Text, "API_KEY=[REDACTED]") || !strings.HasSuffix(history[1].Text, "… [1 secret(s) redacted]") {
+		t.Errorf("history[1] = %+v, want the stored redacted assistant copy with the visible marker", history[1])
+	}
+}
