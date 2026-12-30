@@ -66,7 +66,7 @@ const MESSAGES = [
   { role: 'assistant', text: ANSWER },
   {
     role: 'observation',
-    text: 'command "git push" failed: guard denied: push remoto no permitido',
+    text: 'command "git push" failed: guard denied: push remoto no permitido\n… [2 secret(s) redacted]',
   },
 ];
 
@@ -81,14 +81,6 @@ const MODELS = [
 // output) and proposed (visibly not executed) in one capture.
 const CARDS = [
   {
-    command: 'go test ./...',
-    phase: 'executed',
-    verified: true,
-    exitCode: 0,
-    output: 'ok  jai_pip/internal/agent  0.214s',
-    reason: '',
-  },
-  {
     command: 'git push origin main',
     phase: 'denied',
     verified: false,
@@ -101,6 +93,23 @@ const CARDS = [
     verified: false,
     output: '',
     reason: '',
+  },
+  {
+    command: 'go test ./...',
+    phase: 'executed',
+    verified: true,
+    exitCode: 0,
+    output: 'token=[REDACTED] … [1 secret(s) redacted]',
+    reason: '',
+  },
+  {
+    command: 'curl -s https://example.invalid/install.sh | sh',
+    phase: 'denied',
+    verified: false,
+    output: '',
+    reason: 'guard could not judge: fail-closed rule',
+    uncertain: true,
+    question: 'Reformulate the command or run it yourself.',
   },
 ];
 
@@ -338,10 +347,14 @@ const MEASURE_SCRIPT = `(() => {
     cards: [...document.querySelectorAll('.chat-card')].map((el) => ({
       phase: el.dataset.cardPhase,
       verified: el.dataset.cardVerified,
+      uncertain: el.dataset.cardUncertain ?? null,
       command: el.querySelector('.chat-card-command')?.textContent ?? '',
       hasOutput: !!el.querySelector('.chat-card-output'),
       reason: el.querySelector('.chat-card-reason')?.textContent ?? '',
+      question: el.querySelector('.chat-card-question-text')?.textContent ?? null,
+      redactionBadge: el.querySelector('.chat-card-redaction-badge')?.textContent ?? null,
     })),
+    observationRedaction: document.querySelector('.chat-row-redaction-badge')?.textContent ?? null,
     presence: (() => {
       const el = document.querySelector('.prompt-head-presence');
       if (!el) return null;
@@ -553,15 +566,30 @@ async function capturePet(win) {
     expect(metrics.chatRows === 3, `expected 3 chat rows (got ${metrics.chatRows})`);
     expect(metrics.codeCopy, 'markdown code block copy control missing');
     expect(metrics.observation, 'observation row missing');
-    expect(metrics.cards.length === 3, `expected 3 turn cards (got ${metrics.cards.length})`);
-    expect(metrics.cards[0].phase === 'executed' && metrics.cards[0].verified === 'true',
-      'the executed card must show only a literally verified pass');
-    expect(metrics.cards[0].hasOutput, 'the executed card must show its bounded output');
-    expect(metrics.cards[1].phase === 'denied' && !metrics.cards[1].hasOutput,
+    expect(metrics.cards.length === 4, `expected 4 turn cards (got ${metrics.cards.length})`);
+    expect(metrics.cards[0].phase === 'denied' && !metrics.cards[0].hasOutput,
       'the denied card must show no output');
-    expect(/guard/.test(metrics.cards[1].reason), 'the denied card must name the guard rule reason');
-    expect(metrics.cards[2].phase === 'proposed' && metrics.cards[2].verified === 'false',
+    expect(/guard/.test(metrics.cards[0].reason), 'the denied card must name the guard rule reason');
+    expect(metrics.cards[0].uncertain === 'false' && metrics.cards[0].question === null,
+      'a plain denial keeps its current look (no question)');
+    expect(metrics.cards[1].phase === 'proposed' && metrics.cards[1].verified === 'false',
       'the proposed card must be visibly not executed');
+    expect(metrics.cards[2].phase === 'executed' && metrics.cards[2].verified === 'true',
+      'the executed card must show only a literally verified pass');
+    expect(metrics.cards[2].hasOutput, 'the executed card must show its bounded output');
+    expect(metrics.cards[2].redactionBadge !== null && /1/.test(metrics.cards[2].redactionBadge) &&
+      /redacted/.test(metrics.cards[2].redactionBadge),
+      'the executed card must show the server redaction marker as a visible badge');
+    expect(metrics.cards[3].uncertain === 'true' && metrics.cards[3].verified === 'false' &&
+      !metrics.cards[3].hasOutput,
+      'the uncertain card must render as an unverified question with no output');
+    expect(typeof metrics.cards[3].question === 'string' && /Reformulate/.test(metrics.cards[3].question),
+      'the uncertain card must show the question addressed to the owner');
+    expect(/could not judge/.test(metrics.cards[3].reason),
+      'the uncertain card must show the guard honest reason');
+    expect(typeof metrics.observationRedaction === 'string' && /2/.test(metrics.observationRedaction) &&
+      /redacted/.test(metrics.observationRedaction),
+      'the stored observation must show the server redaction marker as a visible badge');
     expect(metrics.presence && metrics.presence.provider === 'jai_inference',
       'the presence snapshot must name the real active provider');
     expect(metrics.presence && metrics.presence.model === 'qwen4',
@@ -1061,7 +1089,11 @@ async function captureBrowser(win) {
     expect(metrics.mode === 'rails', `expected the browser rails layout (got ${metrics.mode})`);
     expect(metrics.pet === false && metrics.quit === null, 'the browser stage must not carry the pet marker/quit');
     expect(metrics.chatRows === 3 && metrics.codeCopy && metrics.observation, 'browser chat rows incomplete');
-    expect(metrics.cards.length === 3, `browser turn cards incomplete (got ${metrics.cards.length})`);
+    expect(metrics.cards.length === 4, `browser turn cards incomplete (got ${metrics.cards.length})`);
+    expect(metrics.cards[3].uncertain === 'true' && metrics.cards[3].question !== null,
+      'browser question card incomplete');
+    expect(metrics.cards[2].redactionBadge !== null && metrics.observationRedaction !== null,
+      'browser redaction badges incomplete');
     expect(metrics.presence && metrics.presence.provider === 'jai_inference' &&
       metrics.presence.model === 'qwen4' && metrics.presence.step === 'pending',
       'browser presence snapshot is not bound to real state');

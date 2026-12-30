@@ -34,6 +34,17 @@ export interface TurnCard {
   output: string;
   /** The guard rule reason for a denial (empty otherwise). */
   reason: string;
+  /**
+   * Additive optional field (wave 7, odd/tasks/pip-audit-ask.md S3): true
+   * when the guard could not judge the proposal and PIP asks the owner
+   * instead of pretending it was a plain denial. Absent/false otherwise.
+   */
+  uncertain?: boolean;
+  /**
+   * Additive optional field: the question addressed to the owner, present
+   * only when `uncertain` is true. Never invented for a plain denial.
+   */
+  question?: string;
 }
 
 /** Visible-bound default for rendered card output (characters kept). */
@@ -51,10 +62,14 @@ function parseCard(value: unknown): TurnCard | null {
     typeof entry.exitCode === 'number' && Number.isFinite(entry.exitCode)
       ? entry.exitCode
       : undefined;
+  // An uncertain proposal is a question to the owner: only a literal boolean
+  // `true` counts, and it can never become a verified pass.
+  const uncertain = entry.uncertain === true;
   // The honesty rule: a pass is claimed ONLY when the command really ran and
-  // exited 0. A proposed, denied or failed card never verifies, even if the
-  // record says verified: true.
-  const verified = entry.verified === true && phase === 'executed' && exitCode === 0;
+  // exited 0. A proposed, denied, failed or uncertain card never verifies,
+  // even if the record says verified: true.
+  const verified =
+    !uncertain && entry.verified === true && phase === 'executed' && exitCode === 0;
   const card: TurnCard = {
     command: entry.command,
     phase,
@@ -63,6 +78,12 @@ function parseCard(value: unknown): TurnCard | null {
     reason: typeof entry.reason === 'string' ? entry.reason : '',
   };
   if (exitCode !== undefined) card.exitCode = exitCode;
+  if (typeof entry.uncertain === 'boolean') card.uncertain = entry.uncertain;
+  if (uncertain) {
+    // The question exists only on an uncertain card; a missing/non-string
+    // question becomes an empty string the UI fills with an honest fallback.
+    card.question = typeof entry.question === 'string' ? entry.question : '';
+  }
   return card;
 }
 
@@ -97,6 +118,7 @@ export function boundCardOutput(output: string, limit: number = CARD_OUTPUT_LIMI
  * visibly not executed and a denial names the guard verdict.
  */
 export function cardLabel(card: TurnCard): string {
+  if (isUncertainCard(card)) return 'question for owner · not executed';
   switch (card.phase) {
     case 'proposed':
       return 'proposed · not executed';
@@ -109,17 +131,41 @@ export function cardLabel(card: TurnCard): string {
   }
 }
 
+/** Whether the card is an uncertain proposal addressed to the owner (S3). */
+export function isUncertainCard(card: TurnCard): boolean {
+  return card.uncertain === true;
+}
+
 /** The exit-code badge text, or null when the phase carries no exit code. */
 export function cardExitLabel(card: TurnCard): string | null {
+  if (isUncertainCard(card)) return null;
   if (card.phase !== 'executed' && card.phase !== 'failed') return null;
   return card.exitCode !== undefined ? `exit ${card.exitCode}` : 'exit unknown';
 }
 
 /**
  * Whether the card may render an output block: executed and failed outcomes
- * only — a denied card never shows output (its reason names the guard rule)
- * and a proposal has not run at all.
+ * only — a denied card never shows output (its reason names the guard rule),
+ * an uncertain proposal has not run and a proposal has not run at all.
  */
 export function cardShowsOutput(card: TurnCard): boolean {
+  if (isUncertainCard(card)) return false;
   return card.phase === 'executed' || card.phase === 'failed';
+}
+
+/**
+ * Recognise the server's honest redaction marker at the end of stored text:
+ * `… [N secret(s) redacted]`. Returns N (never negative) or null. The text
+ * itself is never rewritten or re-redacted client-side.
+ */
+export function parseRedactionMarker(text: string): number | null {
+  const match = /…\s*\[(\d+)\s+secret\(s\)\s+redacted\]\s*$/.exec(text);
+  if (!match) return null;
+  const count = Number(match[1]);
+  return Number.isFinite(count) ? count : null;
+}
+
+/** The visible badge text for a server-redacted text (never "hidden"). */
+export function redactionBadgeText(count: number): string {
+  return `${count} secret(s) redacted`;
 }
