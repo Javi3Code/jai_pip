@@ -22,7 +22,7 @@
  * page, no new dependency, no CORS surface added to the Go server.
  */
 const { contextBridge, ipcRenderer } = require('electron');
-const UI_SELECTOR = 'button, input, textarea, .prompt-panel, .session-selector, .progression-details';
+const UI_SELECTOR = 'button, input, textarea, .prompt-panel, .chat-log, .session-selector, .model-panel, .progression-details';
 
 // 1. Desktop-pet mode flag.
 // A sandboxed preload may run before <html> exists. The interactive state
@@ -101,7 +101,15 @@ document.addEventListener('mouseup', (e) => {
 // URL (env PIP_SERVE_URL, default http://127.0.0.1:8798) from the main
 // process; the answer crosses back as plain data. The browser stage never
 // renders the pet UI, so the bridge is never needed there.
+// 6. Transcript and model bridges (S1/S2): the pet window's chat populates
+// from GET /api/transcript and the model gadget reads GET /api/models and
+// POSTs /api/model — all through the main process for the same file:// / no-
+// CORS reason. Every answer crosses back as the plain `{reached, status,
+// body}` shape the renderer normalises honestly.
 contextBridge.exposeInMainWorld('pipPet', {
   quit: () => ipcRenderer.send('pet:quit'),
   prompt: (payload) => ipcRenderer.invoke('pet:prompt', payload),
+  transcript: (payload) => ipcRenderer.invoke('pet:transcript', payload),
+  models: () => ipcRenderer.invoke('pet:models'),
+  selectModel: (payload) => ipcRenderer.invoke('pet:model', payload),
 });

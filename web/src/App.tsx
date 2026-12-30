@@ -11,8 +11,26 @@ import { announcementForState, deriveMascotState } from './mascot/state.ts';
 import { SKINS, skinById } from './mascot/skins.ts';
 import { listGadgetConnectors, mountConnectors } from './gadgets/connectors.ts';
 import { createCopyGadget } from './gadgets/copy.ts';
+import { MODELS_GADGET_ID, createModelsGadget, modelPillLabel } from './gadgets/models.ts';
 import { createNewSessionGadget, createSessionsGadget } from './gadgets/sessions.ts';
 import { createSkinsGadget, SKINS_GADGET_ID } from './gadgets/skins.ts';
+import { ChatLog } from './chat/ChatLog.tsx';
+import { fetchTranscript, fetchTranscriptViaBridge, type PetTranscriptBridge } from './chat/client.ts';
+import {
+  appendInlineError,
+  chatReducer,
+  chatRows,
+  initialChatState,
+} from './chat/transcript.ts';
+import {
+  listModels,
+  listModelsViaBridge,
+  selectModel as selectModelRequest,
+  selectModelViaBridge,
+  type PetModelsBridge,
+  type PetSelectModelBridge,
+} from './models/client.ts';
+import { initialModelsState, modelsReducer } from './models/state.ts';
 import { canSubmit, initialShellState, shellReducer } from './prompt/shell.ts';
 import { submitPrompt, submitPromptViaBridge, type PetPromptBridge } from './prompt/submit.ts';
 import { genericPillDescriptor } from './rack/index.ts';
@@ -128,6 +146,23 @@ function requestPetQuit(): void {
   bridge?.quit?.();
 }
 
+/**
+ * The preload bridge surface (`window.pipPet`, electron/preload.cjs): the
+ * prompt, transcript and model requests the pet page routes through the
+ * Electron main process because the file:// page cannot reach pip serve
+ * same-origin. Optional members: the browser stage has no bridge at all and
+ * keeps its same-origin fetches.
+ */
+type PetBridgeWindow = {
+  pipPet?: {
+    quit?: () => void;
+    prompt?: PetPromptBridge['prompt'];
+    transcript?: PetTranscriptBridge;
+    models?: PetModelsBridge;
+    selectModel?: PetSelectModelBridge;
+  };
+};
+
 export default function App() {
   // Deterministic visual-validation overrides from the URL query
   // (`?pip-state=<state>&pip-reduced-motion=1`): parsed once on boot; with no
@@ -174,8 +209,33 @@ export default function App() {
    */
   const petPromptBridge = useMemo<PetPromptBridge | undefined>(() => {
     if (!desktopPet) return undefined;
-    const bridge = (window as unknown as { pipPet?: { prompt?: PetPromptBridge['prompt'] } }).pipPet;
+    const bridge = (window as unknown as PetBridgeWindow).pipPet;
     return typeof bridge?.prompt === 'function' ? { prompt: bridge.prompt } : undefined;
+  }, [desktopPet]);
+  /**
+   * Desktop-pet transcript bridge (S1): GET /api/transcript through the
+   * Electron main process (preload `pipPet.transcript` → main.cjs
+   * 'pet:transcript'). Absent in the browser stage.
+   */
+  const petTranscriptBridge = useMemo<PetTranscriptBridge | undefined>(() => {
+    if (!desktopPet) return undefined;
+    const bridge = (window as unknown as PetBridgeWindow).pipPet;
+    return typeof bridge?.transcript === 'function' ? bridge.transcript : undefined;
+  }, [desktopPet]);
+  /**
+   * Desktop-pet model bridges (S2): GET /api/models and POST /api/model
+   * through the Electron main process (preload `pipPet.models` /
+   * `pipPet.selectModel`). Absent in the browser stage.
+   */
+  const petModelsBridge = useMemo<PetModelsBridge | undefined>(() => {
+    if (!desktopPet) return undefined;
+    const bridge = (window as unknown as PetBridgeWindow).pipPet;
+    return typeof bridge?.models === 'function' ? bridge.models : undefined;
+  }, [desktopPet]);
+  const petSelectModelBridge = useMemo<PetSelectModelBridge | undefined>(() => {
+    if (!desktopPet) return undefined;
+    const bridge = (window as unknown as PetBridgeWindow).pipPet;
+    return typeof bridge?.selectModel === 'function' ? bridge.selectModel : undefined;
   }, [desktopPet]);
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
   // Eat-the-prompt trigger: incremented on every send so the mascot can run
@@ -207,6 +267,20 @@ export default function App() {
   const [selector, dispatchSelector] = useReducer(selectorReducer, initialSelectorState);
   const selectorRef = useRef(selector);
   selectorRef.current = selector;
+  // The conversation log (T3, S1): the whole chat rendering for the prompt
+  // panel — populated from GET /api/transcript for the held session and
+  // appended from POST /api/prompt's additive `messages` field. The ref
+  // remembers which session the log is synced to, so a server-adopted id
+  // skips the transcript reload (the just-appended turn already belongs to
+  // it) and StrictMode's double effect never double-fetches.
+  const [chat, dispatchChat] = useReducer(chatReducer, initialChatState);
+  const chatSessionRef = useRef<string | null>(null);
+  const chatLogRef = useRef<HTMLDivElement | null>(null);
+  // The model selector panel (T4, S2): the live catalogue, the active model
+  // and its honest errors; the rack pill shows the effective active id.
+  const [models, dispatchModels] = useReducer(modelsReducer, initialModelsState);
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
   // Progression (Slice C): the persistent XP/level/mood/bond state, loaded
   // honestly from the local save, driven by completed work and care.
   const progression = useProgression();
@@ -372,6 +446,60 @@ export default function App() {
   }, [refreshSessions]);
 
   /**
+   * Refresh the model catalogue from GET /api/models (T4, S2). The honest
+   * result is recorded in the model panel state: the chat-capable list and
+   * the effective active id on success, the named catalogue error on failure
+   * (rendered in the panel instead of an empty list — never a fake list).
+   */
+  const refreshModels = useCallback(async () => {
+    const result =
+      petModelsBridge !== undefined ? await listModelsViaBridge(petModelsBridge) : await listModels();
+    if (result.ok) {
+      dispatchModels({ type: 'listLoaded', models: result.models, active: result.active });
+    } else {
+      dispatchModels({ type: 'listFailed', error: result.error });
+    }
+  }, [petModelsBridge]);
+
+  /**
+   * The model gadget press: toggle the panel. Opening starts a fresh
+   * catalogue fetch; closing returns to rest (the pill keeps the last
+   * honest active id).
+   */
+  const handleOpenModelPanel = useCallback(() => {
+    if (modelsRef.current.open) {
+      dispatchModels({ type: 'close' });
+      return;
+    }
+    dispatchModels({ type: 'open' });
+    void refreshModels();
+  }, [refreshModels]);
+
+  /**
+   * Select a model from the panel (T4, S2): POST /api/model. The success
+   * marks the returned active id; any refusal (400 unknown/not chat-capable,
+   * 502 catalogue unreadable, transport) is recorded honestly in the panel
+   * and never changes the active mark.
+   */
+  const handleSelectModel = useCallback(
+    (id: string) => {
+      dispatchModels({ type: 'selectStarted', id });
+      const send =
+        petSelectModelBridge !== undefined
+          ? selectModelViaBridge(id, petSelectModelBridge)
+          : selectModelRequest(id);
+      void send.then((result) => {
+        if (result.ok) {
+          dispatchModels({ type: 'selectSucceeded', id, active: result.active });
+        } else {
+          dispatchModels({ type: 'selectFailed', id, error: result.error });
+        }
+      });
+    },
+    [petSelectModelBridge],
+  );
+
+  /**
    * A body tap on the mascot is a pet (the care interaction, C2/C6): the
    * mood lifts to love, the bond grows, and the care juice burst lands.
    * The meta layer (D2) records the care award with the core's honest
@@ -433,6 +561,18 @@ export default function App() {
                 { type: 'serverUnavailable', error: result.error }
               : { type: 'submitFailure', error: result.error, exitCode: result.exitCode },
         );
+        // T3/S1: append the turn to the chat log — from the additive
+        // `messages` field when the server returned it, falling back to the
+        // existing `response` string (the reducer owns that choice).
+        if (result.ok) {
+          dispatchChat({
+            type: 'promptSucceeded',
+            prompt: text,
+            response: result.response,
+            messages: result.messages,
+            session: result.session,
+          });
+        }
         // E1-b: adopt the run's session id when the UI held none and the
         // server returned one (the additive "session" field — the
         // client-supplied id echoed back, or the server-minted id). The sent
@@ -443,6 +583,9 @@ export default function App() {
           result.session !== undefined &&
           sessionStoreRef.current.currentId !== result.session
         ) {
+          // The appended turn already belongs to the adopted id: sync the
+          // chat to it without a transcript reload.
+          chatSessionRef.current = result.session;
           dispatchSessionStore({ type: 'adoptServerSession', id: result.session, draft: text });
         }
         // The run just registered/updated a session record: refresh the list
@@ -727,17 +870,59 @@ export default function App() {
           reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
         }),
       ),
+      registerGadget(
+        createModelsGadget({
+          openPanel: handleOpenModelPanel,
+          reportFailure: (error) => dispatch({ type: 'gadgetFailed', error }),
+        }),
+      ),
     ];
     return () => {
       for (const unregister of unregisters) unregister();
     };
-  }, [handleSttPress, handleTtsToggle, adoptNewSession, handleOpenSelector]);
+  }, [handleSttPress, handleTtsToggle, adoptNewSession, handleOpenSelector, handleOpenModelPanel]);
 
   // First mount: fetch the session list once so the sessions count badge is
   // honest from the start (an honest empty list when the store is disabled).
   useEffect(() => {
     void refreshSessions();
   }, [refreshSessions]);
+
+  // First mount: fetch the model catalogue once so the rack pill names the
+  // effective active model from the start (catalogue failure stays honest
+  // inside the panel; the pill falls back to "default", never a fake id).
+  useEffect(() => {
+    void refreshModels();
+  }, [refreshModels]);
+
+  // T3/S1: populate the conversation log from GET /api/transcript whenever
+  // the held session changes. A session the chat is already synced to (a
+  // server-adopted id whose turn just appended) is skipped; a result for a
+  // session that is no longer current is dropped by the reducer.
+  useEffect(() => {
+    const sessionId = sessionStore.currentId;
+    if (chatSessionRef.current === sessionId) return;
+    chatSessionRef.current = sessionId;
+    dispatchChat({ type: 'syncSession', sessionId });
+    if (sessionId === null) return;
+    const load =
+      petTranscriptBridge !== undefined
+        ? fetchTranscriptViaBridge(sessionId, petTranscriptBridge)
+        : fetchTranscript(sessionId);
+    void load.then((result) => {
+      if (result.ok) {
+        dispatchChat({ type: 'transcriptLoaded', sessionId, messages: result.messages });
+      } else {
+        dispatchChat({ type: 'transcriptFailed', sessionId, error: result.error });
+      }
+    });
+  }, [sessionStore.currentId, petTranscriptBridge]);
+
+  // T3/S1: the chat log scrolls on its own and follows the newest message.
+  useEffect(() => {
+    const el = chatLogRef.current;
+    if (el !== null) el.scrollTop = el.scrollHeight;
+  }, [chat, state.status, state.open]);
 
   // Faust-declared gadget connectors (S2/T4): fetch GET /api/gadgets on boot
   // and mount the returned connectors through the public rack SDK — namespaced
@@ -850,11 +1035,21 @@ export default function App() {
     .filter(Boolean)
     .join(' ');
 
+  // T3/S1: the rows the chat renders — the conversation (with its honest
+  // transcript-load error) plus the shell's inline error (submit/offline/STT
+  // failure), which the old single `.prompt-response`/`.prompt-error` blocks
+  // used to render outside the conversation.
+  const chatInlineError =
+    (state.status === 'error' || state.status === 'unavailable') && state.error !== null
+      ? state.error
+      : null;
+  const visibleChatRows = appendInlineError(chatRows(chat), chatInlineError);
+
   return (
     <div
       className="stage"
       data-mascot-state={mascotState}
-      data-tools={state.open || selector.open || progressOpen || listeningPill || speakingPulse ||
+      data-tools={state.open || selector.open || models.open || progressOpen || listeningPill || speakingPulse ||
         capture.status === 'capturing' || capture.status === 'delivering' || capture.status === 'error'
         ? 'open' : 'rest'}
       data-pip-preview={previewActive ? '1' : undefined}
@@ -1285,6 +1480,43 @@ export default function App() {
             </Fragment>
           );
         }
+        if (gadget.id === MODELS_GADGET_ID) {
+          // The model selector gadget (T4, S2): the pill shows the effective
+          // active model id (or "default" when the server default decides);
+          // pressing it opens the catalogue panel.
+          return (
+            <button
+              key={gadget.id}
+              type="button"
+              className="models-gadget"
+              aria-label={`Model — active: ${modelPillLabel(models.active)}`}
+              aria-expanded={models.open}
+              onClick={() => handleGadgetPress(gadget.id)}
+            >
+              <svg className="models-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect
+                  x="7"
+                  y="7"
+                  width="10"
+                  height="10"
+                  rx="2"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                />
+                <path
+                  d="M10 4v3M14 4v3M10 17v3M14 17v3M4 10h3M4 14h3M17 10h3M17 14h3"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="models-label">{gadget.label}</span>
+              <span className="models-active">{modelPillLabel(models.active)}</span>
+            </button>
+          );
+        }
         if (gadget.id === SKINS_GADGET_ID) {
           // The skins gadget (D3): the swatch shows the SELECTED skin's
           // accent colour and the count is the honest number of unlocked
@@ -1458,6 +1690,89 @@ export default function App() {
         </section>
       )}
 
+      {/* The model selector panel (T4, S2): the chat-capable models the
+          local endpoint really serves (GET /api/models), the active one
+          marked, and a press to switch it (POST /api/model). Opened by the
+          model gadget on the rack. Every state is honest: the loading row,
+          the named catalogue/selection errors (400/502 bodies surfaced
+          intact) instead of an empty list, and the empty-catalogue note.
+          `active: ""` means the server default decides — no row is marked. */}
+      {models.open && (
+        <section
+          className="model-panel"
+          aria-label="Model selector"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              dispatchModels({ type: 'close' });
+            }
+          }}
+        >
+          <header className="model-panel-head">
+            <span className="model-panel-title">Model</span>
+            <button
+              className="model-panel-close"
+              type="button"
+              aria-label="Close model selector"
+              onClick={() => dispatchModels({ type: 'close' })}
+            >
+              ×
+            </button>
+          </header>
+          {models.loading && (
+            <div className="model-panel-busy" aria-live="polite">
+              Loading models…
+            </div>
+          )}
+          {models.error !== null && (
+            <div className="model-panel-error" role="alert">
+              {models.error}
+            </div>
+          )}
+          {models.actionError !== null && (
+            <div className="model-panel-error" role="alert">
+              {models.actionError}
+            </div>
+          )}
+          {!models.loading && models.error === null && models.loaded && models.models.length === 0 && (
+            <div className="model-panel-empty">
+              No chat-capable models reported by the endpoint.
+            </div>
+          )}
+          {models.loaded &&
+            models.error === null &&
+            models.active === '' &&
+            models.models.length > 0 && (
+              <div className="model-panel-note">
+                No model selected — the server default decides.
+              </div>
+            )}
+          <ul className="model-list">
+            {models.models.map((model) => {
+              const active = model.id === models.active;
+              return (
+                <li
+                  key={model.id}
+                  className={active ? 'model-entry model-entry-active' : 'model-entry'}
+                >
+                  <button
+                    type="button"
+                    className="model-select"
+                    aria-pressed={active}
+                    disabled={models.busyId !== null}
+                    onClick={() => handleSelectModel(model.id)}
+                  >
+                    <span className="model-id">{model.id}</span>
+                    <span className="model-type">{model.type ?? 'unknown'}</span>
+                    {active && <span className="model-active-badge">active</span>}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* The prompt panel beside the ball (design/pip-mascot.md, "Prompt
           panel"): a wide glassy rounded rectangle — deep blue translucent,
           bright cyan glowing border and halo — opened by pressing the visor.
@@ -1519,14 +1834,15 @@ export default function App() {
           {state.status === 'submitting' && (
             <div className="prompt-busy" aria-live="polite">…</div>
           )}
-          {state.status === 'done' && state.response !== null && (
-            <div className="prompt-response" aria-live="polite">{state.response}</div>
+          {/* T3/S1: the whole conversation as a chat — user messages,
+              markdown assistant replies, structured observation rows and
+              inline errors — replacing the single plain-text response blob.
+              The log scrolls on its own and follows the newest message. */}
+          {(chat.loading || visibleChatRows.length > 0) && (
+            <ChatLog rows={visibleChatRows} loading={chat.loading} logRef={chatLogRef} />
           )}
           {state.speechError !== null && (
             <div className="prompt-speech-error" aria-live="polite">{state.speechError}</div>
-          )}
-          {(state.status === 'error' || state.status === 'unavailable') && state.error !== null && (
-            <div className="prompt-error" aria-live="polite">{state.error}</div>
           )}
         </section>
       )}

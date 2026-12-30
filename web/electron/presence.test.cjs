@@ -273,9 +273,9 @@ async function check(mode) {
         legacyInPanel: legacy ? legacy.closest('.prompt-panel') !== null : false,
         legacyText: legacy ? legacy.textContent : null,
         mascot: document.querySelector('.stage').dataset.mascotState,
-        responseLength: document.querySelector('.prompt-response')?.textContent.length ?? 0,
+        responseLength: document.querySelector('.chat-row-assistant')?.textContent.length ?? 0,
         responseContained: (() => {
-          const el = document.querySelector('.prompt-response');
+          const el = document.querySelector('.chat-log');
           return el ? el.scrollHeight > el.clientHeight : null;
         })(),
       };
@@ -301,7 +301,7 @@ async function check(mode) {
     await frames(2);
     await evaluate(`document.querySelector('.skins-gadget').click()`);
     for (let i = 0; i < 100; i++) {
-      if (await evaluate(`document.querySelector('.prompt-response')?.textContent.startsWith('response line 1')`)) break;
+      if (await evaluate(`document.querySelector('.chat-row-assistant')?.textContent.startsWith('response line 1')`)) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await frames(3);
@@ -474,7 +474,7 @@ app.whenReady().then(async () => {
                 process.env.PIP_SERVE_URL = stubUrl;
                 await type('hola');
                 await send();
-                await until(`return document.querySelector('.prompt-response')?.textContent === 'stub-ok'`, 'the stub response');
+                await until(`return document.querySelector('.chat-row-assistant')?.textContent === 'stub-ok'`, 'the stub response');
                 assert(stubBody !== null && stubBody.prompt === 'hola' && stubBody.session === undefined,
                   `the bridge did not forward {"prompt":"hola"} (got ${JSON.stringify(stubBody)})`);
                 assert.notEqual(await mascot(), 'error', 'a server-answered success must not show the error face');

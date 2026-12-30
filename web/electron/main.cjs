@@ -78,8 +78,20 @@ function resolveServeUrl() {
  * "pip serve is not running" state, never a raw transport failure and never
  * a silent hang (a refused connection fails at once).
  */
-function requestServePrompt(payload, serveUrl) {
-  const body = JSON.stringify(payload);
+/**
+ * Send one request to the configured pip serve base URL with Node's
+ * http/https from the main process (S3). Answers the renderer's frozen
+ * bridge shape: `{reached: true, status, body}` when the server answered
+ * (`body` is the parsed JSON, null when the body was not JSON), or
+ * `{reached: false, url, detail}` when nothing was listening / the request
+ * failed before any answer — the renderer turns that into the honest
+ * "pip serve is not running" state, never a raw transport failure and never
+ * a silent hang (a refused connection fails at once). Shared by every pet
+ * bridge: prompt (POST /api/prompt), transcript (GET /api/transcript),
+ * model catalogue (GET /api/models) and model selection (POST /api/model).
+ */
+function requestServe({ method, path, payload }, serveUrl) {
+  const body = payload === undefined ? null : JSON.stringify(payload);
   return new Promise((resolve) => {
     const offline = (err) =>
       resolve({
@@ -90,47 +102,48 @@ function requestServePrompt(payload, serveUrl) {
     let target;
     let request;
     try {
-      target = new URL('/api/prompt', serveUrl);
+      target = new URL(path, serveUrl);
       request = target.protocol === 'https:' ? httpsRequest : httpRequest;
     } catch (err) {
       offline(err);
       return;
     }
+    const headers = {};
+    if (body !== null) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(body);
+    }
     let req;
     try {
-      req = request(
-        target,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(body),
-          },
-        },
-        (res) => {
-          let data = '';
-          res.setEncoding('utf8');
-          res.on('data', (chunk) => {
-            data += chunk;
-          });
-          res.on('end', () => {
-            let parsed = null;
-            try {
-              parsed = JSON.parse(data);
-            } catch {
-              // Not JSON: the renderer reports the invalid body honestly.
-            }
-            resolve({ reached: true, status: res.statusCode, body: parsed });
-          });
-        },
-      );
+      req = request(target, { method, headers }, (res) => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          data += chunk;
+        });
+        res.on('end', () => {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(data);
+          } catch {
+            // Not JSON: the renderer reports the invalid body honestly.
+          }
+          resolve({ reached: true, status: res.statusCode, body: parsed });
+        });
+      });
     } catch (err) {
       offline(err);
       return;
     }
     req.on('error', offline);
-    req.end(body);
+    if (body !== null) req.end(body);
+    else req.end();
   });
+}
+
+/** POST one prompt to pip serve (the pet's prompt bridge, S3). */
+function requestServePrompt(payload, serveUrl) {
+  return requestServe({ method: 'POST', path: '/api/prompt', payload }, serveUrl);
 }
 
 /** @type {BrowserWindow | null} */
@@ -207,6 +220,47 @@ ipcMain.handle('pet:prompt', (event, payload) => {
   const forwarded = { prompt: payload.prompt };
   if (payload.session !== undefined) forwarded.session = payload.session;
   return requestServePrompt(forwarded, resolveServeUrl());
+});
+
+// The transcript bridge (S1): the pet window's chat populates from
+// GET /api/transcript?session=<id> through this handler (preload
+// `pipPet.transcript`). An invalid payload is an honest rejection, never a
+// fabricated conversation.
+ipcMain.handle('pet:transcript', (event, payload) => {
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    typeof payload.session !== 'string' ||
+    payload.session.trim().length === 0
+  ) {
+    return Promise.reject(new Error('pet:transcript expects {"session": "<id>"}'));
+  }
+  const query = new URLSearchParams({ session: payload.session }).toString();
+  return requestServe({ method: 'GET', path: `/api/transcript?${query}` }, resolveServeUrl());
+});
+
+// The model catalogue bridge (S2): GET /api/models through the main process
+// (preload `pipPet.models`). The contract's 502 catalogue failure body rides
+// back to the renderer intact.
+ipcMain.handle('pet:models', () =>
+  requestServe({ method: 'GET', path: '/api/models' }, resolveServeUrl()),
+);
+
+// The model selection bridge (S2): POST /api/model through the main process
+// (preload `pipPet.selectModel`). An invalid payload is an honest rejection.
+ipcMain.handle('pet:model', (event, payload) => {
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    typeof payload.model !== 'string' ||
+    payload.model.trim().length === 0
+  ) {
+    return Promise.reject(new Error('pet:model expects {"model": "<id>"}'));
+  }
+  return requestServe(
+    { method: 'POST', path: '/api/model', payload: { model: payload.model } },
+    resolveServeUrl(),
+  );
 });
 
 // Cursor state from the preload: re-enable mouse events only while the

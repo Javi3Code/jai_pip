@@ -233,3 +233,67 @@ test('a throwing bridge is reported honestly, never offline', async () => {
     assert.equal(result.exitCode, 2);
   }
 });
+// T2/T3 — the additive `messages` field (S1): the turn the prompt added
+// (user/assistant/observation, same shape as GET /api/transcript). It is
+// surfaced only when the server really returned it; a missing or malformed
+// field stays undefined and the existing `response` string keeps its meaning.
+
+test('success surfaces the additive messages field when present', async () => {
+  const result = await submitPrompt('hola', 'sess-1', async () =>
+    jsonResponse({
+      ok: true,
+      response: 'hi',
+      session: 'sess-1',
+      messages: [
+        { role: 'user', text: 'hola' },
+        { role: 'assistant', text: 'Running `ls`.' },
+        { role: 'observation', text: 'command "ls" exited 0' },
+        { role: 'assistant', text: 'hi' },
+      ],
+      exitCode: 0,
+    }),
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.response, 'hi');
+    assert.deepEqual(result.messages, [
+      { role: 'user', text: 'hola' },
+      { role: 'assistant', text: 'Running `ls`.' },
+      { role: 'observation', text: 'command "ls" exited 0' },
+      { role: 'assistant', text: 'hi' },
+    ]);
+  }
+});
+
+test('a missing or malformed messages field stays undefined, never fabricated', async () => {
+  for (const body of [
+    { ok: true, response: 'hi', exitCode: 0 },
+    { ok: true, response: 'hi', messages: 'nope', exitCode: 0 },
+    { ok: true, response: 'hi', messages: null, exitCode: 0 },
+  ]) {
+    const result = await submitPrompt('hola', undefined, async () => jsonResponse(body));
+    assert.equal(result.ok, true);
+    if (result.ok) assert.equal(result.messages, undefined);
+  }
+});
+
+test('the bridge path surfaces the additive messages field too', async () => {
+  const result = await submitPromptViaBridge('hola', undefined, bridgeReturning({
+    reached: true,
+    status: 200,
+    body: {
+      ok: true,
+      response: 'hi',
+      session: 'sess-1',
+      messages: [{ role: 'user', text: 'hola' }, { role: 'assistant', text: 'hi' }],
+      exitCode: 0,
+    },
+  }));
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.deepEqual(result.messages, [
+      { role: 'user', text: 'hola' },
+      { role: 'assistant', text: 'hi' },
+    ]);
+  }
+});

@@ -33,10 +33,19 @@
  * failure the server really answered with). The browser stage keeps
  * `submitPrompt` and its exact error texts unchanged.
  */
+import type { PetBridgeResult } from './bridge.ts';
+import { parseChatMessages, type ChatMessage } from '../chat/transcript.ts';
 
 export interface PromptSuccess {
   ok: true;
   response: string;
+  /**
+   * The conversation turns this prompt added (additive, T2: user, assistant,
+   * observation — same shape as the GET /api/transcript entries). `undefined`
+   * when the server returned no well-formed field — never fabricated; the
+   * caller falls back to the `response` string.
+   */
+  messages?: ChatMessage[];
   /**
    * The run's session id (additive, E1-b): the client-supplied id echoed
    * back, or the server-minted id when the request carried none. `undefined`
@@ -83,9 +92,7 @@ export interface PetPromptBridge {
  * (`reached: false` — the URL and the transport detail, e.g. connection
  * refused). Never a fabricated middle ground.
  */
-export type PetPromptBridgeResult =
-  | { reached: true; status: number; body: unknown }
-  | { reached: false; url: string; detail: string };
+export type PetPromptBridgeResult = PetBridgeResult;
 
 function asNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -106,7 +113,12 @@ function normalizePromptBody(body: unknown, status: number): PromptResult {
       // really returned a usable id — a missing/empty/non-string field stays
       // undefined, never fabricated.
       const session = typeof b.session === 'string' && b.session.length > 0 ? b.session : undefined;
+      // The additive "messages" field (T2/S1) is surfaced only when the
+      // server really returned an array — a missing/malformed field stays
+      // undefined so the caller falls back to the `response` string.
+      const messages = parseChatMessages(b.messages);
       const success: PromptSuccess = { ok: true, response: b.response, exitCode: asNumber(b.exitCode, 0) };
+      if (messages !== undefined) success.messages = messages;
       if (session !== undefined) success.session = session;
       return success;
     }
