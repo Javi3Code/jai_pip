@@ -18,6 +18,14 @@ import type { JuiceKind } from './mascot/juice.ts';
 import { NO_PREVIEW_OVERRIDES, parsePreviewQuery } from './mascot/preview.ts';
 import { CAMERA, cameraDistanceFor, petCameraDistance } from './mascot/layout.ts';
 import { announcementForState, deriveMascotState } from './mascot/state.ts';
+import {
+  createZampaState,
+  startZampa,
+  stepZampa,
+  zampaMouthPoint,
+  zampaPose,
+  type ZampaPose,
+} from './mascot/zampa.ts';
 import { SKINS, skinById } from './mascot/skins.ts';
 import { listGadgetConnectors, mountConnectors } from './gadgets/connectors.ts';
 import { createCopyGadget } from './gadgets/copy.ts';
@@ -171,8 +179,22 @@ type PetBridgeWindow = {
     transcript?: PetTranscriptBridge;
     models?: PetModelsBridge;
     selectModel?: PetSelectModelBridge;
+    resize?: (payload: unknown) => Promise<unknown>;
   };
 };
+
+/**
+ * Read the OS reduced-motion preference synchronously (false without a DOM).
+ * Mirrors the mascot's own check so the zampa effect degrades to the honest
+ * notice exactly when the 3D motion does.
+ */
+function prefersReducedMotionMedia(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
 
 export default function App() {
   // Deterministic visual-validation overrides from the URL query
@@ -191,8 +213,13 @@ export default function App() {
     height: typeof window !== 'undefined' ? window.innerHeight : 800,
   }));
   useEffect(() => {
-    const onResize = () =>
+    const onResize = () => {
+      // Zampa (S2): while the pet window shrinks around the mouth the layout
+      // stays frozen at the base viewport so the mascot does not re-dock in
+      // the smaller window; the effect resyncs when it ends.
+      if (zampaActiveRef.current) return;
       setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -252,6 +279,17 @@ export default function App() {
   // Eat-the-prompt trigger: incremented on every send so the mascot can run
   // the cosmetic eat animation. The send flow itself never waits on it.
   const [eatToken, setEatToken] = useState(0);
+  // Zampa eating effect (S2): incremented on every send next to the eat
+  // token. The pure machine in ./mascot/zampa.ts steps the pet window's size
+  // (Electron resize bridge) or the stage's CSS transform scale (browser),
+  // draws the ledger into the mouth and restores everything — cosmetic only,
+  // never a gate on the send. Reduced motion shows a brief honest indicator.
+  const [zampaToken, setZampaToken] = useState(0);
+  const zampaTokenRef = useRef(0);
+  const zampaActiveRef = useRef(false);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const zampaPoseRef = useRef<ZampaPose | null>(null);
+  const [zampaNotice, setZampaNotice] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // The keyboard affordance that opens/closes the prompt panel (the visor
   // press as a focusable control): Escape restores focus to it.
@@ -546,9 +584,12 @@ export default function App() {
    */
   const runSend = useCallback(
     (text: string) => {
-      // Cosmetic: the ball eats the prompt it just sent. The POST below and
-      // its honest result are unaffected by the animation.
+      // Cosmetic: the ball eats the prompt it just sent — the eat animation
+      // plus the zampa effect (window shrink toward the mouth, exaggerated
+      // mouth, ledger swallowed). The POST below and its honest result are
+      // unaffected by the animations.
       setEatToken((t) => t + 1);
+      setZampaToken((t) => t + 1);
       // The held session id travels additively with the prompt; without one
       // the body is exactly the original {prompt} and the server mints a
       // fresh session and returns its id.
@@ -1121,6 +1162,178 @@ export default function App() {
           }
         : undefined;
 
+  // Latest layout/viewport for the zampa driver (the effect below runs once
+  // per send and reads these without re-subscribing every frame).
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+
+  /**
+   * Zampa eating effect driver (S2): on every send, step the pure machine in
+   * ./mascot/zampa.ts every animation frame and apply its pose:
+   *  - Electron pet window: stepped `pet:resize` calls (begin/step/end) so
+   *    the window shrinks in small visible steps toward the mouth and is
+   *    restored afterwards; the stage freezes at the base viewport and shifts
+   *    so the mascot stays put on the desktop.
+   *  - browser stage: the same effect as a CSS transform scale on the stage,
+   *    anchored at the mouth.
+   *  - both: `--zampa-swallow` draws the chat ledger into the mouth.
+   *  - reduced motion: no resize, no scale motion, a brief honest indicator.
+   * The DOM is driven imperatively so the 60fps pose never re-renders the
+   * canvas; React state changes only for the reduced-motion notice.
+   */
+  useEffect(() => {
+    if (zampaToken === zampaTokenRef.current) return;
+    zampaTokenRef.current = zampaToken;
+    const reduced = preview.reducedMotion ?? prefersReducedMotionMedia();
+    let state = startZampa(createZampaState(), reduced);
+    if (state.phase === 'idle') return;
+
+    const baseViewport = viewportRef.current;
+    const orb = layoutRef.current.orb;
+    const ledger = layoutRef.current.ledger;
+    const mouth = zampaMouthPoint(orb);
+    const ledgerCx = ledger.left + ledger.width / 2;
+    const ledgerCy = ledger.top + ledger.maxHeight / 2;
+    const anchor = {
+      x: Math.min(1, Math.max(0, mouth.x / Math.max(1, baseViewport.width))),
+      y: Math.min(1, Math.max(0, mouth.y / Math.max(1, baseViewport.height))),
+    };
+    const originX = anchor.x * 100;
+    const originY = anchor.y * 100;
+    const bridge = desktopPet ? (window as unknown as PetBridgeWindow).pipPet?.resize : undefined;
+    let bridgeOk = typeof bridge === 'function' && !reduced;
+    let lastKey = '';
+    let lastScale = 1;
+    let cancelled = false;
+    zampaActiveRef.current = true;
+    zampaPoseRef.current = zampaPose(state);
+    if (reduced) setZampaNotice(true);
+
+    const sendResize = (payload: unknown) => {
+      if (!bridgeOk || typeof bridge !== 'function') return;
+      void bridge(payload).catch(() => {
+        // No resize handler (or the window went away): drop the window
+        // motion and keep the rest of the visual effect honest.
+        bridgeOk = false;
+      });
+    };
+    if (bridgeOk && !reduced) sendResize({ phase: 'begin', anchor });
+
+    const clearStageMotion = () => {
+      const el = stageRef.current;
+      if (!el) return;
+      el.style.transform = '';
+      el.style.transformOrigin = '';
+      el.style.left = '';
+      el.style.top = '';
+      el.style.right = '';
+      el.style.bottom = '';
+      el.style.width = '';
+      el.style.height = '';
+    };
+
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      if (cancelled) return;
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      state = stepZampa(state, dt);
+      const pose = zampaPose(state);
+      zampaPoseRef.current = pose.active ? pose : null;
+
+      const el = stageRef.current;
+      if (el) {
+        el.dataset.zampaPhase = state.phase;
+        el.dataset.zampaStep = String(pose.step);
+        el.dataset.zampaSwallow = pose.swallow.toFixed(3);
+        if (pose.active) el.dataset.zampaActive = '1';
+        else delete el.dataset.zampaActive;
+        el.style.setProperty('--zampa-swallow', pose.swallow.toFixed(4));
+        el.style.setProperty('--zampa-dx', `${(mouth.x - ledgerCx).toFixed(2)}px`);
+        el.style.setProperty('--zampa-dy', `${(mouth.y - ledgerCy).toFixed(2)}px`);
+      }
+
+      if (!reduced) {
+        // Window resize steps (Electron) — one validated call per step change.
+        if (bridgeOk && state.phase !== 'notice') {
+          const key = `${state.phase}:${pose.step}`;
+          if (key !== lastKey && pose.scale !== lastScale) {
+            lastKey = key;
+            lastScale = pose.scale;
+            sendResize({ phase: 'step', scale: pose.scale });
+          }
+        }
+        // Visual stage motion: CSS transform scale in the browser stage;
+        // frozen base viewport + content shift in the Electron pet window.
+        if (el && pose.active) {
+          if (!desktopPet) {
+            // Browser stage: the whole stage scales toward the mouth.
+            if (pose.scale !== 1) {
+              el.style.transformOrigin = `${originX.toFixed(3)}% ${originY.toFixed(3)}%`;
+              el.style.transform = `scale(${pose.scale})`;
+            } else {
+              el.style.transform = '';
+            }
+          } else if (bridgeOk && pose.scale !== 1) {
+            // Electron pet window: the window itself shrinks around the
+            // mouth; pin the stage to the base viewport and shift it so the
+            // mascot stays put on the desktop while the window clips it.
+            el.style.left = '0';
+            el.style.top = '0';
+            el.style.right = 'auto';
+            el.style.bottom = 'auto';
+            el.style.width = `${baseViewport.width}px`;
+            el.style.height = `${baseViewport.height}px`;
+            el.style.transform = `translate(${(-(1 - pose.scale) * mouth.x).toFixed(2)}px, ${(-(1 - pose.scale) * mouth.y).toFixed(2)}px)`;
+          } else if (!bridgeOk) {
+            // No resize bridge (e.g. an embedding without the preload
+            // handler): keep the plain surface layout, never a fake shift.
+            clearStageMotion();
+          } else {
+            clearStageMotion();
+          }
+        }
+      }
+
+      if (state.phase === 'done') {
+        if (!reduced && bridgeOk) sendResize({ phase: 'end' });
+        zampaPoseRef.current = null;
+        if (el) {
+          delete el.dataset.zampaActive;
+          delete el.dataset.zampaPhase;
+          delete el.dataset.zampaStep;
+          delete el.dataset.zampaSwallow;
+          el.style.removeProperty('--zampa-swallow');
+          el.style.removeProperty('--zampa-dx');
+          el.style.removeProperty('--zampa-dy');
+        }
+        clearStageMotion();
+        zampaActiveRef.current = false;
+        if (reduced) setZampaNotice(false);
+        // The pet window expanded back: resync the layout viewport.
+        setViewport({ width: window.innerWidth, height: window.innerHeight });
+        return;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      if (zampaActiveRef.current) {
+        if (!reduced && bridgeOk) sendResize({ phase: 'end' });
+        zampaActiveRef.current = false;
+      }
+      zampaPoseRef.current = null;
+      clearStageMotion();
+      if (reduced) setZampaNotice(false);
+    };
+  }, [zampaToken, desktopPet, preview.reducedMotion]);
+
   // T3/S1: the rows the chat renders — the conversation (with its honest
   // transcript-load error) plus the shell's inline error (submit/offline/STT
   // failure), which the old single `.prompt-response`/`.prompt-error` blocks
@@ -1133,6 +1346,7 @@ export default function App() {
 
   return (
     <div
+      ref={stageRef}
       className="stage"
       data-surface-layout={layout.mode}
       style={stageStyle}
@@ -1148,6 +1362,14 @@ export default function App() {
       <p className="sr-only" role="status" aria-live="polite">
         {announcementForState(mascotState)}
       </p>
+      {/* Reduced-motion honest indicator for the zampa effect (S2): instead
+          of the window resize and scale motion, a brief legible notice says
+          the prompt is being eaten. */}
+      {zampaNotice && (
+        <div className="zampa-notice" role="status" aria-live="polite">
+          Zampa — el prompt se traga sin animación
+        </div>
+      )}
       {/* Keyboard affordance for the visor press: a transparent focusable
           control over the visor. Pointer events pass through to the canvas
           (press, drag, pet stay untouched); Enter/Space opens or closes the
@@ -1179,14 +1401,14 @@ export default function App() {
             <path
               d="M12 3v9"
               stroke="currentColor"
-              strokeWidth="2.4"
+              strokeWidth="1.8"
               strokeLinecap="round"
               fill="none"
             />
             <path
               d="M18.4 6.6a9 9 0 1 1-12.8 0"
               stroke="currentColor"
-              strokeWidth="2.4"
+              strokeWidth="1.8"
               strokeLinecap="round"
               fill="none"
             />
@@ -1240,6 +1462,7 @@ export default function App() {
                 : null
           }
           eatToken={eatToken}
+          zampaRef={zampaPoseRef}
           onEyePress={handleTogglePanel}
           listenLevel={() =>
             capture.status === 'listening' && micRef.current ? micRef.current.level() : 0
@@ -1303,14 +1526,14 @@ export default function App() {
                       d="M10.5 13.5a4 4 0 0 0 5.66 0l2.83-2.83a4 4 0 1 0-5.66-5.66l-1.41 1.41"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.7"
+                      strokeWidth="1.8"
                       strokeLinecap="round"
                     />
                     <path
                       d="M13.5 10.5a4 4 0 0 0-5.66 0l-2.83 2.83a4 4 0 1 0 5.66 5.66l1.41-1.41"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.7"
+                      strokeWidth="1.8"
                       strokeLinecap="round"
                     />
                   </svg>
@@ -1337,14 +1560,14 @@ export default function App() {
                   d="M15.5 9.2a4 4 0 0 1 0 5.6"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                 />
                 <path
                   d="M18 6.8a7.4 7.4 0 0 1 0 10.4"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                 />
               </svg>
@@ -1372,13 +1595,13 @@ export default function App() {
                   rx="2"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                 />
                 <path
                   d="M5 15V6a2 2 0 0 1 2-2h9"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                 />
               </svg>
@@ -1403,7 +1626,7 @@ export default function App() {
                   d="M12 5v14M5 12h14"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                 />
               </svg>
@@ -1429,14 +1652,14 @@ export default function App() {
                   d="M12 3.5 3.5 8 12 12.5 20.5 8 12 3.5z"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                   strokeLinejoin="round"
                 />
                 <path
                   d="m3.5 12.5 8.5 4.5 8.5-4.5"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -1444,7 +1667,7 @@ export default function App() {
                   d="m3.5 16.5 8.5 4.5 8.5-4.5"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   opacity="0.55"
@@ -1477,7 +1700,7 @@ export default function App() {
                     d="M12 2.8l2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.1l6.1-.7z"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="1.6"
+                    strokeWidth="1.8"
                     strokeLinejoin="round"
                   />
                 </svg>
@@ -1606,13 +1829,13 @@ export default function App() {
                   rx="2"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                 />
                 <path
                   d="M10 4v3M14 4v3M10 17v3M14 17v3M4 10h3M4 14h3M17 10h3M17 14h3"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.7"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                 />
               </svg>
@@ -1908,6 +2131,11 @@ export default function App() {
                 : 'Registro'}
             </span>
             <span className="prompt-head-status">
+              {/* Agent state (S3): the ledger states what the dot is doing —
+                  the same named state the mascot announces, never invented. */}
+              <span className="prompt-head-state" data-mascot-state={mascotState}>
+                {mascotState.replace('-', ' ')}
+              </span>
               <span className="prompt-live-dot" aria-hidden="true" />local
             </span>
           </div>

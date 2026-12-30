@@ -331,3 +331,60 @@ export const EAT = {
   /** Reduced motion: shortened swallow phase, in seconds. */
   reducedSwallowSeconds: 0.3,
 } as const;
+
+/**
+ * Tunable parameters of the "zampa" effect (spec S2): when PIP eats a prompt
+ * the pet WINDOW itself shrinks in small visible steps toward the mouth, the
+ * mouth opens exaggeratedly wide, the front end is drawn into the mouth and
+ * swallowed, then the window returns to its normal size. The pure state
+ * machine in ./zampa.ts consumes these — step count, durations, final size
+ * and mouth target are tunable, never baked into the scene or the shell.
+ */
+export const ZAMPA = {
+  /** Number of visible shrink steps (the contract asks for at least 8). */
+  steps: 10,
+  /** Total shrink time in seconds (contract: roughly 0.5-0.8s). */
+  shrinkSeconds: 0.7,
+  /** Duration of the swallow (the front end drawn into the mouth), seconds. */
+  swallowSeconds: 0.32,
+  /** Duration of the restore back to the normal size, seconds. */
+  restoreSeconds: 0.34,
+  /** Number of visible steps on the way back up to full size. */
+  restoreSteps: 6,
+  /** Final window/stage scale of the shrink (small but still legible). */
+  minScale: 0.38,
+  /** Exaggerated mouth scale target (wider than the plain eat mouth). */
+  mouthOpenWide: 3.6,
+  /** Reduced motion: how long the honest indicator stays, in seconds. */
+  reducedNoticeSeconds: 0.9,
+} as const;
+
+/**
+ * Mascot surface grooming constants (S1): the lighting, material response and
+ * eye-bloom tunables the scene reads so the polished look stays tunable from
+ * one place (never baked into Mascot.tsx). The bloom is limited to the eyes —
+ * no other part carries a halo.
+ */
+export const MATERIALS = {
+  /** Body shell: glossy white with a tight clearcoat. */
+  bodyRoughness: 0.24,
+  bodyClearcoat: 1,
+  bodyClearcoatRoughness: 0.12,
+  bodyEnvIntensity: 0.55,
+  /** Dark visor: glossy depth without blowing out to grey. */
+  visorRoughness: 0.1,
+  visorClearcoat: 1,
+  visorClearcoatRoughness: 0.06,
+  visorEnvIntensity: 0.2,
+  /** Charcoal hardware (headband, ear cups, boom mic). */
+  hardwareRoughness: 0.42,
+  hardwareMetalness: 0.32,
+  /** Feet: matte dark rubber. */
+  feetRoughness: 0.62,
+  feetMetalness: 0.08,
+  /** Eye bloom: soft additive halo limited to the two cyan eyes. */
+  eyeBloomRadius: 0.46,
+  eyeBloomOpacity: 0.5,
+  /** Environment light strength on the scene (soft studio fill). */
+  environmentIntensity: 0.3,
+} as const;

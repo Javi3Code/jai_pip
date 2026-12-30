@@ -106,10 +106,15 @@ document.addEventListener('mouseup', (e) => {
 // POSTs /api/model — all through the main process for the same file:// / no-
 // CORS reason. Every answer crosses back as the plain `{reached, status,
 // body}` shape the renderer normalises honestly.
+// 7. Zampa resize bridge (S2): the renderer steps the pet window's size for
+// the "zampa" eating effect (validated in main.cjs: begin/step/end around
+// the mouth anchor, one effect at a time, restore never fighting the user).
+// The browser stage has no bridge and uses a CSS transform scale instead.
 contextBridge.exposeInMainWorld('pipPet', {
   quit: () => ipcRenderer.send('pet:quit'),
   prompt: (payload) => ipcRenderer.invoke('pet:prompt', payload),
   transcript: (payload) => ipcRenderer.invoke('pet:transcript', payload),
   models: () => ipcRenderer.invoke('pet:models'),
   selectModel: (payload) => ipcRenderer.invoke('pet:model', payload),
+  resize: (payload) => ipcRenderer.invoke('pet:resize', payload),
 });

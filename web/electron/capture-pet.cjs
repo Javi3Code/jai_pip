@@ -32,6 +32,10 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, session } = require('electron');
+// The real zampa resize controller (the same one electron/main.cjs wires to
+// the live pet window): the capture proves the stepped shrink/restore on the
+// real window bounds, never a fake.
+const { createResizeController } = require('./petResize.cjs');
 
 // Loopback-only capture: bypass any environment proxy so 127.0.0.1 is direct.
 app.commandLine.appendSwitch('no-proxy-server');
@@ -44,6 +48,7 @@ const DIST = path.join(__dirname, '..', 'dist');
 const OUT_DIR = path.join(__dirname, '..', '..', 'design', 'pip-chat-surface', '.screenshots');
 const PET_OUT = path.join(OUT_DIR, 'wave2-pet.png');
 const BROWSER_OUT = path.join(OUT_DIR, 'wave2-browser.png');
+const ZAMPA_OUT = (n) => path.join(OUT_DIR, `wave4-zampa-${n}.png`);
 
 const ANSWER = [
   '### Qué puedo hacer',
@@ -95,6 +100,21 @@ ipcMain.handle('pet:model', (_event, payload) => ({
 ipcMain.on('pet:cursor', () => {});
 ipcMain.on('pet:quit', () => {});
 ipcMain.on('pet:drag', () => {});
+// The zampa resize channel (S2): same validated controller as main.cjs, over
+// whichever capture window is active (the pet window during capturePet).
+let resizeWindow = null;
+let resizeController = null;
+const resizeCalls = [];
+ipcMain.handle('pet:resize', (event, payload) => {
+  if (resizeController === null || resizeWindow === null || resizeWindow.isDestroyed()) {
+    throw new Error('no pet window is available for pet:resize');
+  }
+  const result = resizeController.handle(payload);
+  if (!result.ok) throw new Error(result.error);
+  resizeCalls.push({ payload, bounds: result.bounds });
+  if (process.env.PIP_CAPTURE_DEBUG) console.error('resize', JSON.stringify(payload), JSON.stringify(result.bounds));
+  return result.bounds;
+});
 
 /** Bounding box of the opaque (alpha > 240) pixels of a 520×480 bitmap. */
 function opaqueBox(bmp) {
@@ -239,12 +259,29 @@ function helpers(wc) {
       let left = ${n}; function next(){ if (--left <= 0) done(true); else requestAnimationFrame(next) }
       requestAnimationFrame(next)
     })`);
-  const until = async (condition, label) => {
-    for (let i = 0; i < 100; i++) {
+  const until = async (condition, label, interval = 50, tries = 100) => {
+    for (let i = 0; i < tries; i++) {
       if (await evaluate(condition)) return;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, interval));
     }
     throw new Error(`timed out waiting for ${label}`);
+  };
+  // Capturing an offscreen window right after a bounds change can race the
+  // compositor (Electron rejects with UnknownVizError while the surface
+  // resizes): let a couple of frames present and retry the capture.
+  const captureStable = async (wc, label) => {
+    let lastError = null;
+    for (let i = 0; i < 10; i++) {
+      await frames(2);
+      try {
+        const image = await wc.capturePage();
+        if (!image.isEmpty()) return image;
+      } catch (err) {
+        lastError = err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 12));
+    }
+    throw new Error(`could not capture the ${label} frame${lastError ? `: ${lastError.message}` : ''}`);
   };
   const typeAndSend = async (text) => {
     await evaluate(`(() => {
@@ -256,13 +293,21 @@ function helpers(wc) {
     await frames(2);
     await evaluate(`document.querySelector('.prompt-send').click()`);
   };
-  return { evaluate, frames, until, typeAndSend };
+  return { evaluate, frames, until, typeAndSend, captureStable };
 }
 
 async function capturePet(win) {
   const wc = win.webContents;
   wc.on('preload-error', (_page, _path, error) => console.error('preload:', error.message));
-  const { evaluate, frames, until, typeAndSend } = helpers(wc);
+  const { evaluate, frames, until, typeAndSend, captureStable } = helpers(wc);
+  // Wire the real resize controller over this capture window (S2 zampa
+  // proof: the window really shrinks and is restored).
+  resizeWindow = win;
+  resizeController = createResizeController({
+    getBounds: () => win.getBounds(),
+    setBounds: (bounds) => win.setBounds(bounds),
+  });
+  resizeCalls.length = 0;
   const expect = (ok, message) => {
     if (!ok) throw new Error(`pet regression: ${message}`);
   };
@@ -329,8 +374,18 @@ async function capturePet(win) {
     await until(`document.querySelectorAll('.model-entry').length >= 2`, 'the model catalogue');
     // Let the transient work-completed juice burst settle so the proof shows
     // the clean, settled mascot.
+    // The send above also ran the zampa effect (S2): wait for it to finish
+    // and the window to restore so the normal-state proof is settled.
+    await until(
+      `document.querySelector('.stage').dataset.zampaActive !== '1'`,
+      'the first zampa restore',
+      20,
+      400,
+    );
     await evaluate('new Promise(done => setTimeout(() => done(true), 1400))');
     await frames(10);
+    expect(win.getBounds().width === 520 && win.getBounds().height === 480,
+      'the pet window must be restored to 520x480 before the normal-state capture');
 
     const metrics = await evaluate(MEASURE_SCRIPT);
     console.log(JSON.stringify({ petFinal: { ...metrics, restBox, visorDark } }, null, 2));
@@ -355,8 +410,171 @@ async function capturePet(win) {
     let opaque = 0;
     for (let i = 3; i < bitmap.length; i += 4) if (bitmap[i] > 240) opaque++;
     console.log(JSON.stringify({ out: PET_OUT, size, opaquePixels: opaque, bytes: fs.statSync(PET_OUT).size }));
+
+    // ---------------------------------------------------------------
+    // Zampa eating effect proof (S2, wave 4): close the model panel, keep
+    // the ledger open and send a prompt. The pet window itself shrinks in
+    // small visible steps toward the mouth, the mouth opens exaggeratedly
+    // wide, the ledger is drawn into the mouth and swallowed, then the
+    // window returns to its normal size. Three frames are captured and
+    // inspected (start, mid-shrink with mouth wide, swallowed).
+    // ---------------------------------------------------------------
+    await evaluate(`document.querySelector('.model-panel-close').click()`);
+    await frames(4);
+    resizeCalls.length = 0;
+    const zampaStage = `document.querySelector('.stage').dataset`;
+    await typeAndSend('zampa: come el frente');
+
+    // Frame 1 — start: the effect just began (window almost full, mouth
+    // opening, ledger still fully visible).
+    await until(
+      `${zampaStage}.zampaActive === '1' && ${zampaStage}.zampaPhase === 'shrink' && Number(${zampaStage}.zampaStep) >= 1`,
+      'the zampa start frame',
+      10,
+      400,
+    );
+    const startImage = await captureStable(wc, 'zampa start');
+    fs.writeFileSync(ZAMPA_OUT(1), startImage.toPNG());
+
+    // Frame 2 — mid-shrink with the mouth exaggerated wide.
+    await until(
+      `${zampaStage}.zampaPhase === 'shrink' && Number(${zampaStage}.zampaStep) >= 7`,
+      'the zampa mid-shrink frame',
+      8,
+      400,
+    );
+    const midImage = await captureStable(wc, 'zampa mid');
+    fs.writeFileSync(ZAMPA_OUT(2), midImage.toPNG());
+    const midMetrics = await evaluate(`(() => {
+      const d = document.querySelector('.stage').dataset;
+      return { phase: d.zampaPhase, step: Number(d.zampaStep), swallow: Number(d.zampaSwallow) };
+    })()`);
+
+    // Frame 3 — swallowed: the front end (ledger) is drawn into the mouth
+    // at the smallest window size.
+    await until(
+      `${zampaStage}.zampaPhase === 'swallow' && Number(${zampaStage}.zampaSwallow) >= 0.85`,
+      'the zampa swallowed frame',
+      6,
+      400,
+    );
+    const swallowedImage = await captureStable(wc, 'zampa swallowed');
+    fs.writeFileSync(ZAMPA_OUT(3), swallowedImage.toPNG());
+    const swallowedMetrics = await evaluate(`(() => {
+      const d = document.querySelector('.stage').dataset;
+      return { phase: d.zampaPhase, step: Number(d.zampaStep), swallow: Number(d.zampaSwallow) };
+    })()`);
+
+    // The effect completes and the window is restored to its normal size.
+    await until(`${zampaStage}.zampaActive !== '1'`, 'the zampa restore', 20, 400);
+    await frames(8);
+    const restored = win.getBounds();
+    const restoredStage = await evaluate(`(() => {
+      const el = document.querySelector('.stage');
+      return { inlineTransform: el.style.transform, inlineWidth: el.style.width, transform: getComputedStyle(el).transform };
+    })()`);
+    const steps = resizeCalls.filter((c) => c.payload && c.payload.phase === 'step');
+    const scales = steps.map((c) => c.payload.scale);
+    const sizes = steps.map((c) => `${c.bounds.width}x${c.bounds.height}`);
+    const distinctScales = [...new Set(scales)];
+    // The steps are the shrink (down to the small final size) followed by
+    // the restore (back up to full size): split at the minimum.
+    const minScale = Math.min(...scales);
+    const minIndex = scales.lastIndexOf(minScale);
+    const shrinkScales = scales.slice(0, minIndex + 1);
+    const restoreScales = scales.slice(minIndex + 1);
+    const decreasing = shrinkScales.every((v, i) => i === 0 || v < shrinkScales[i - 1]);
+    const restoring =
+      restoreScales.every((v, i) => i === 0 || v > restoreScales[i - 1]) &&
+      restoreScales[restoreScales.length - 1] === 1;
+    const startSize = startImage.getSize();
+    const midSize = midImage.getSize();
+    const swallowedSize = swallowedImage.getSize();
+    console.log(JSON.stringify({
+      zampa: {
+        frames: { start: startSize, mid: midSize, swallowed: swallowedSize },
+        midMetrics,
+        swallowedMetrics,
+        resizeCalls: resizeCalls.length,
+        steps: steps.length,
+        distinctScales: distinctScales.length,
+        decreasing,
+        restoring,
+        shrinkSteps: shrinkScales.length,
+        restoreSteps: restoreScales.length,
+        sizes,
+        restored,
+        restoredStage,
+        outputs: [ZAMPA_OUT(1), ZAMPA_OUT(2), ZAMPA_OUT(3)],
+      },
+    }, null, 2));
+    expect(shrinkScales.length >= 8, `the zampa must emit >= 8 shrink steps (got ${shrinkScales.length})`);
+    expect(new Set(shrinkScales).size >= 8, `expected >= 8 distinct shrink scales (got ${new Set(shrinkScales).size})`);
+    expect(decreasing, 'the shrink steps must be strictly decreasing down to the small size');
+    expect(restoring, 'the restore steps must be strictly increasing back to full size');
+    expect(minScale <= 0.4, `the shrink must reach a small final size (got ${minScale})`);
+    expect(startSize.width > midSize.width, 'the window must visibly shrink between start and mid');
+    expect(midSize.width > swallowedSize.width || midSize.width === 198, 'the window reaches its small final size');
+    expect(swallowedSize.width <= 220 && swallowedSize.height <= 220,
+      `the swallowed frame must be at the small final size (got ${swallowedSize.width}x${swallowedSize.height})`);
+    expect(restored.width === 520 && restored.height === 480,
+      `the pet window must be restored to 520x480 (got ${restored.width}x${restored.height})`);
+    expect(restoredStage.inlineTransform === '' && restoredStage.inlineWidth === '',
+      'the stage motion must be cleared after the effect');
+    // The normal-state proof (wave2-pet.png, captured above with the full
+    // surface) stays accurate: the restored window measures 520x480 and the
+    // restored capture proves the settled pet is whole again.
+    await evaluate(`document.querySelector('.prompt-close').click()`);
+    await frames(6);
+    const normal = await wc.capturePage();
+    if (normal.isEmpty()) throw new Error('empty restored capture');
+    const normalSize = normal.getSize();
+    expect(normalSize.width === 520 && normalSize.height === 480, 'restored capture must be 520x480');
+    console.log(JSON.stringify({ restoredCapture: { size: normalSize } }));
+
+    // ---------------------------------------------------------------
+    // Reduced motion (S2): the deterministic `pip-reduced-motion=1`
+    // override mirrors the OS preference — NO window resize, no scale
+    // motion; a brief honest indicator instead.
+    // ---------------------------------------------------------------
+    await win.loadFile(path.join(DIST, 'index.html'), { query: { 'pip-reduced-motion': '1' } });
+    await evaluate('localStorage.clear()');
+    await win.loadFile(path.join(DIST, 'index.html'), { query: { 'pip-reduced-motion': '1' } });
+    await frames(10);
+    resizeCalls.length = 0;
+    const boundsBefore = win.getBounds();
+    await evaluate(`document.querySelector('.visor-control').click()`);
+    await frames(4);
+    await typeAndSend('zampa con movimiento reducido');
+    await until(`!!document.querySelector('.zampa-notice')`, 'the reduced-motion zampa indicator', 10, 300);
+    await frames(3);
+    const noticeText = await evaluate(`document.querySelector('.zampa-notice').textContent`);
+    const reducedMid = await evaluate(`(() => {
+      const el = document.querySelector('.stage');
+      return {
+        transform: getComputedStyle(el).transform,
+        inlineTransform: el.style.transform,
+        active: el.dataset.zampaActive || null,
+        phase: el.dataset.zampaPhase || null,
+      };
+    })()`);
+    const boundsMid = win.getBounds();
+    await until(`!document.querySelector('.zampa-notice')`, 'the reduced-motion indicator to end', 20, 300);
+    const boundsAfter = win.getBounds();
+    console.log(JSON.stringify({
+      reducedMotion: { noticeText, reducedMid, boundsBefore, boundsMid, boundsAfter, resizeCalls: resizeCalls.length },
+    }, null, 2));
+    expect(resizeCalls.length === 0, 'reduced motion must not resize the pet window');
+    expect(boundsMid.width === 520 && boundsMid.height === 480, 'reduced motion keeps the window size');
+    expect(reducedMid.transform === 'none' && reducedMid.inlineTransform === '',
+      'reduced motion must not scale the stage');
+    expect(reducedMid.phase === 'notice', `the reduced-motion notice phase is expected (got ${reducedMid.phase})`);
+    expect(typeof noticeText === 'string' && noticeText.length > 0, 'the indicator states something honest');
+    expect(boundsAfter.width === 520 && boundsAfter.height === 480, 'the window stays at its normal size');
   } finally {
     win.destroy();
+    resizeWindow = null;
+    resizeController = null;
   }
 }
 
@@ -459,6 +677,41 @@ async function captureBrowser(win) {
     fs.mkdirSync(OUT_DIR, { recursive: true });
     fs.writeFileSync(BROWSER_OUT, image.toPNG());
     console.log(JSON.stringify({ out: BROWSER_OUT, size, bytes: fs.statSync(BROWSER_OUT).size }));
+
+    // Browser-stage zampa (S2): no pet window to resize, so the same effect
+    // runs as a CSS transform scale on the stage anchored at the mouth.
+    const zampaStage = `document.querySelector('.stage').dataset`;
+    await typeAndSend('zampa en el navegador');
+    await until(
+      `${zampaStage}.zampaActive === '1' && ${zampaStage}.zampaPhase === 'shrink' && Number(${zampaStage}.zampaStep) >= 3`,
+      'the browser zampa shrink',
+      8,
+      400,
+    );
+    const midTransform = await evaluate(`getComputedStyle(document.querySelector('.stage')).transform`);
+    const midStage = await evaluate(`(() => {
+      const el = document.querySelector('.stage');
+      const style = getComputedStyle(el);
+      return { transform: style.transform, origin: style.transformOrigin, phase: el.dataset.zampaPhase };
+    })()`);
+    const scaleOf = (matrix) => {
+      const m = /matrix\(([^)]+)\)/.exec(matrix || '');
+      if (!m) return null;
+      const parts = m[1].split(',').map((v) => Number(v.trim()));
+      return Math.hypot(parts[0], parts[1]);
+    };
+    const browserScale = scaleOf(midTransform);
+    await until(`${zampaStage}.zampaActive !== '1'`, 'the browser zampa restore', 20, 400);
+    await frames(6);
+    const afterStage = await evaluate(`(() => {
+      const el = document.querySelector('.stage');
+      return { inlineTransform: el.style.transform, transform: getComputedStyle(el).transform };
+    })()`);
+    console.log(JSON.stringify({ browserZampa: { midStage, browserScale, afterStage } }, null, 2));
+    expect(browserScale !== null && browserScale < 1 && browserScale > 0.3,
+      `the browser stage must scale down toward the mouth (got ${midTransform})`);
+    expect(browserScale < 0.85, `the browser stage must be visibly shrunk mid-effect (got ${browserScale})`);
+    expect(afterStage.inlineTransform === '', 'the browser stage scale must be cleared after the effect');
   } finally {
     win.destroy();
     server.close();

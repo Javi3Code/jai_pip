@@ -33,6 +33,10 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { request: httpRequest } = require('node:http');
 const { request: httpsRequest } = require('node:https');
+// Pure resize controller for the "zampa" eating effect (S2): validated
+// payloads, one effect at a time and a restore that never fights a user
+// move or resize (unit-tested in src/surface/petResize.test.ts).
+const { createResizeController } = require('./petResize.cjs');
 
 // Pet window size in px. The mascot's apparent size is fixed by the app
 // camera (fov/distance in App.tsx), so this only sets how much transparent
@@ -150,6 +154,23 @@ function requestServePrompt(payload, serveUrl) {
 let petWindow = null;
 /** Drag-to-move state: screen-space anchor + window position at press. */
 let dragState = null;
+
+// The zampa resize controller over the live pet window (S2): the renderer
+// steps the window's size around the mascot's mouth and restores it after.
+const petResize = createResizeController({
+  getBounds: () => {
+    if (!petWindow || petWindow.isDestroyed()) {
+      throw new Error('the pet window is not available');
+    }
+    return petWindow.getBounds();
+  },
+  setBounds: (bounds) => {
+    if (!petWindow || petWindow.isDestroyed()) {
+      throw new Error('the pet window is not available');
+    }
+    petWindow.setBounds(bounds);
+  },
+});
 
 function createPetWindow() {
   const work = screen.getPrimaryDisplay().workArea;
@@ -276,6 +297,17 @@ ipcMain.on('pet:cursor', (event, interactive) => {
 // completely. The global shortcut above remains.
 ipcMain.on('pet:quit', () => {
   app.quit();
+});
+
+// Zampa eating effect (S2): the renderer steps the pet window's size in
+// small visible steps toward the mascot's mouth and restores it afterwards.
+// Payloads are validated by the controller (an invalid one is an honest
+// rejection, never a mutated window); a second effect while one is active is
+// refused; the restore adopts any user move/resize instead of fighting it.
+ipcMain.handle('pet:resize', (event, payload) => {
+  const result = petResize.handle(payload);
+  if (!result.ok) throw new Error(result.error);
+  return result.bounds;
 });
 
 // Drag-to-move: the preload reports screen-space deltas while the left button

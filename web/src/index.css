@@ -1,71 +1,102 @@
 /* ==========================================================================
- * PIP web surface — wave 2, the 02 + 03 fusion
- * (odd/tasks/pip-visual-fusion.md, S1–S3).
+ * PIP surface — wave 4: the professional type system, refined instrument
+ * surfaces and the "zampa" eating effect (odd/tasks/pip-mascot-polish.md,
+ * S1–S3, building on the wave-2 02 + 03 fusion).
  *
- * Structure from `design/pip-chat-surface/02-cabina-instrumentos.html`: a
- * dark instrument band on top (the mascot orb as focal point, the arc gadget
- * rack and the model chip) and a full-width monospace ledger chat below.
- * Composition from `design/pip-chat-surface/03-orbita-radial.html`: the orb
- * circled by the dashed orbit ring, the rack arcing around it and the model
- * panel opening as a radial spoke from the orb (the pure geometry lives in
- * ./surface/layout.ts; App.tsx feeds `--rack-lift` and the panel rect here).
+ * Composition: the 02 instrument cabin (dark instrument band on top, the
+ * full-width ledger below) fused with 03 órbita radial (the orb as focal
+ * point, the rack arcing around it, the model panel opening as a radial
+ * spoke). The pure geometry lives in ./surface/layout.ts; App.tsx feeds
+ * `--rack-lift`, the panel rect and the zampa custom properties here.
  *
- * The palette, type and spacing tokens below are derived from the two
- * artboards (the project has no design/system.md). All text/background pairs
- * used below clear WCAG AA; focus rings are visible and every animation is
- * disabled under prefers-reduced-motion.
+ * Type: the scale, stacks and role tokens below are the CSS face of
+ * ./surface/typography.ts — the unit test pins them together so no ad-hoc
+ * font sizes creep back in. Display / body / label / mono / meta / code.
+ *
+ * Elevation: inset strokes and inner highlights ONLY on the instrument band,
+ * the ledger and the model panel — NO outer glow/shadow may bleed over the
+ * mascot's pixels (S1/S2 invariant, asserted by the capture probe). Every
+ * text/background pair clears WCAG AA; focus rings are visible and every
+ * animation is disabled under prefers-reduced-motion.
  * ========================================================================== */
 
 :root {
-  /* Palette — 02 instrument cabin, with 03's mint/peach accents for the
-   * orbit ring and the radial spoke. */
-  --pip-bg: #0b1724;
-  --pip-surface: rgba(11, 22, 35, 0.96);
-  --pip-surface-2: #122539;
-  --pip-surface-3: #173149;
-  --pip-glass: rgba(11, 22, 35, 0.9);
-  --pip-line: rgba(111, 230, 255, 0.3);
-  --pip-line-strong: rgba(111, 230, 255, 0.65);
-  --pip-line-soft: rgba(151, 190, 214, 0.24);
-  --pip-pill-border: #3d6c80;
+  /* Palette — instrument cabin at night, cyan instrument light, mint orbit
+   * accents. */
+  --pip-bg: #0a1622;
+  --pip-surface: rgba(10, 21, 34, 0.96);
+  --pip-surface-2: #11243a;
+  --pip-surface-3: #17314a;
+  --pip-surface-raised: #1a3752;
+  --pip-glass: rgba(10, 21, 34, 0.9);
+  --pip-line: rgba(111, 230, 255, 0.28);
+  --pip-line-strong: rgba(111, 230, 255, 0.62);
+  --pip-line-soft: rgba(151, 190, 214, 0.2);
+  --pip-line-faint: rgba(151, 190, 214, 0.12);
+  --pip-pill-border: #375f73;
   --pip-text: #eef4fb;
+  --pip-text-dim: #cbd8e6;
   --pip-muted: #a9bdd1;
-  --pip-placeholder: #8fa8bd;
+  --pip-placeholder: #8ba4ba;
+  --pip-disabled: #6c8297;
   --pip-cyan: #6fe6ff;
+  --pip-cyan-soft: rgba(111, 230, 255, 0.14);
   --pip-cyan-deep: #0b3546;
   --pip-mint: #9bf0d9;
   --pip-mint-deep: #0e2a2c;
   --pip-amber: #ffbf4d;
-  --pip-amber-bg: rgba(255, 191, 77, 0.12);
+  --pip-amber-bg: rgba(255, 191, 77, 0.11);
+  --pip-amber-line: rgba(255, 191, 77, 0.5);
   --pip-amber-text: #ffe2b3;
   --pip-green: #9df2c0;
+  --pip-green-bg: rgba(157, 242, 192, 0.1);
   --pip-focus: #b7f6ff;
-  --pip-code-bg: #07131f;
+  --pip-code-bg: #06111d;
 
-  /* Type */
-  --pip-font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --pip-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --pip-font-2xs: 9px;
-  --pip-font-xs: 10px;
-  --pip-font-sm: 11px;
-  --pip-font-md: 12px;
-  --pip-font-lg: 13px;
+  /* Type — synced with ./surface/typography.ts (unit-tested). */
+  --pip-font-sans: -apple-system, "SF Pro Text", ui-sans-serif, "Helvetica Neue", "Segoe UI", Roboto, sans-serif;
+  --pip-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --pip-font-display: -apple-system, "SF Pro Display", "SF Pro Text", ui-sans-serif, "Helvetica Neue", "Segoe UI", Roboto, sans-serif;
+  --pip-font-2xs: 9.5px;
+  --pip-font-xs: 10.5px;
+  --pip-font-sm: 12px;
+  --pip-font-md: 13px;
+  --pip-font-lg: 15px;
+  --pip-font-xl: 19px;
+  --pip-leading-display: 1.18;
+  --pip-leading-tight: 1.35;
+  --pip-leading-body: 1.5;
+  --pip-leading-mono: 1.55;
+  --pip-tracking-display: -0.015em;
+  --pip-tracking-body: 0.005em;
+  --pip-tracking-label: 0.12em;
+  --pip-tracking-meta: 0.08em;
 
-  /* Spacing and radius */
+  /* Spacing rhythm (4px base) and radii. */
   --pip-space-1: 2px;
   --pip-space-2: 4px;
   --pip-space-3: 6px;
   --pip-space-4: 8px;
   --pip-space-5: 12px;
+  --pip-space-6: 16px;
+  --pip-radius-xs: 4px;
   --pip-radius-sm: 6px;
   --pip-radius-md: 10px;
   --pip-radius-lg: 14px;
   --pip-radius-pill: 999px;
 
-  /* Elevation: inset highlights only — NO outer glow/shadow may bleed over
-   * the mascot's pixels (S2 review follow-up). */
-  --pip-shadow-panel: inset 0 1px 0 rgba(111, 230, 255, 0.14);
+  /* Elevation: inset highlights and inner strokes only — NO outer
+   * glow/shadow may bleed over the mascot's pixels (S1/S2 invariant). */
+  --pip-shadow-panel: inset 0 1px 0 rgba(111, 230, 255, 0.14), inset 0 0 0 1px rgba(111, 230, 255, 0.05);
   --pip-shadow-glow: inset 0 0 0 1px rgba(111, 230, 255, 0.08);
+  --pip-shadow-pill: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+  --pip-shadow-pill-hover: inset 0 1px 0 rgba(111, 230, 255, 0.2), inset 0 0 0 1px rgba(111, 230, 255, 0.28);
+  --pip-shadow-inset-ring: inset 0 0 0 1px rgba(111, 230, 255, 0.35);
+
+  /* Motion. */
+  --pip-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --pip-motion-fast: 120ms;
+  --pip-motion-base: 180ms;
 }
 
 * {
@@ -82,7 +113,13 @@ body,
 body {
   overflow: hidden;
   color: var(--pip-text);
-  font: var(--pip-font-md) / 1.4 var(--pip-font-sans);
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-sm);
+  font-weight: 450;
+  line-height: var(--pip-leading-body);
+  letter-spacing: var(--pip-tracking-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
   /* The browser stage: 02's dark instrument cabin backdrop. */
   background:
     radial-gradient(380px 280px at 82% 10%, rgba(42, 104, 134, 0.42), transparent 72%),
@@ -98,9 +135,14 @@ html[data-desktop-pet] body {
 }
 
 :focus-visible {
-  outline: 3px solid var(--pip-focus);
+  outline: 2px solid var(--pip-focus);
   outline-offset: 2px;
-  border-radius: 5px;
+  border-radius: var(--pip-radius-sm);
+}
+
+::selection {
+  background: rgba(111, 230, 255, 0.3);
+  color: #ffffff;
 }
 
 .stage {
@@ -128,7 +170,7 @@ html[data-desktop-pet] body {
 }
 
 /* ==========================================================================
- * 03 orbita radial — the orbit ring around the orb and the radial spoke
+ * 03 órbita radial — the orbit ring around the orb and the radial spoke
  * from the orb to the open model panel. Decorative, pointer-transparent.
  * ========================================================================== */
 
@@ -144,8 +186,8 @@ html[data-desktop-pet] body {
 .orbit-ring-circle {
   fill: none;
   stroke: var(--pip-mint);
-  stroke-opacity: 0.42;
-  stroke-width: 1.4;
+  stroke-opacity: 0.4;
+  stroke-width: 1.25;
   stroke-dasharray: 2 7;
   stroke-linecap: round;
 }
@@ -153,8 +195,8 @@ html[data-desktop-pet] body {
 .orbit-spoke {
   fill: none;
   stroke: var(--pip-mint);
-  stroke-opacity: 0.8;
-  stroke-width: 1.5;
+  stroke-opacity: 0.78;
+  stroke-width: 1.35;
   stroke-linecap: round;
 }
 
@@ -180,9 +222,9 @@ html[data-desktop-pet] body {
   background: var(--pip-surface);
   border: 1px solid var(--pip-line);
   /* No outer glow/shadow: nothing may bleed over the mascot's pixels. */
-  box-shadow: inset 0 1px 0 rgba(111, 230, 255, 0.14);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  box-shadow: var(--pip-shadow-panel);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
 }
 
 /* Every rack gadget is the same instrument pill; `--rack-lift` (computed by
@@ -194,38 +236,65 @@ html[data-desktop-pet] body {
   gap: var(--pip-space-2);
   height: 30px;
   min-width: 0;
-  padding: 0 9px;
+  padding: 0 10px;
   border-radius: var(--pip-radius-pill);
   border: 1px solid var(--pip-pill-border);
-  background: var(--pip-surface-2);
+  background: linear-gradient(180deg, var(--pip-surface-2), #0f2034);
+  box-shadow: var(--pip-shadow-pill);
   color: var(--pip-text);
-  font: 600 var(--pip-font-xs) / 1 var(--pip-font-sans);
-  letter-spacing: 0.04em;
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-xs);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
   transform: translateY(calc(var(--rack-lift, 0px) * var(--rack-lift-scale, 1)));
+  transition:
+    border-color var(--pip-motion-fast) var(--pip-ease),
+    background-color var(--pip-motion-fast) var(--pip-ease),
+    box-shadow var(--pip-motion-fast) var(--pip-ease),
+    color var(--pip-motion-fast) var(--pip-ease);
 }
 
 .pet-rack > button:hover {
   border-color: var(--pip-cyan);
+  background: linear-gradient(180deg, var(--pip-surface-3), var(--pip-surface-2));
+  box-shadow: var(--pip-shadow-pill-hover);
+  color: #ffffff;
+}
+
+.pet-rack > button:active {
   background: var(--pip-surface-3);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.35), var(--pip-shadow-inset-ring);
+  transform: translateY(calc(var(--rack-lift, 0px) * var(--rack-lift-scale, 1) + 1px));
 }
 
 .pet-rack > button:focus-visible {
-  outline: 3px solid var(--pip-focus);
+  outline: 2px solid var(--pip-focus);
   outline-offset: 2px;
 }
 
-/* Icons across the rack: cyan line icons. */
-.tts-icon,
-.copy-icon,
-.sessions-icon,
-.models-icon,
-.progression-icon {
+.pet-rack > button:disabled,
+.pet-rack > button[aria-disabled='true'] {
+  border-color: #2c4457;
+  background: #0d1c2c;
+  color: var(--pip-disabled);
+  cursor: default;
+  box-shadow: none;
+}
+
+/* Icons across the rack: one crisp geometric line set (1.8 stroke). */
+.pet-rack > button svg {
   width: 13px;
   height: 13px;
   flex: none;
-  color: var(--pip-cyan);
+  fill: none;
+  stroke: var(--pip-cyan);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* Labels across the rack. */
@@ -238,10 +307,11 @@ html[data-desktop-pet] body {
 .generic-gadget-label {
   flex: none;
   font-family: inherit;
-  font-weight: 600;
+  font-weight: 650;
   font-size: var(--pip-font-xs);
-  letter-spacing: 0.04em;
-  color: var(--pip-text);
+  line-height: 1;
+  letter-spacing: 0.06em;
+  color: inherit;
 }
 
 /* Status dots: dim at rest, lit cyan when the gadget is active. */
@@ -253,25 +323,26 @@ html[data-desktop-pet] body {
   height: 6px;
   margin-left: auto;
   border-radius: 50%;
-  background: rgba(111, 230, 255, 0.3);
+  background: rgba(111, 230, 255, 0.26);
+  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.22);
 }
 
 .tts-gadget-on .tts-dot {
   background: var(--pip-cyan);
-  box-shadow: 0 0 8px rgba(111, 230, 255, 0.8);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25), inset 0 0 6px rgba(111, 230, 255, 0.9);
 }
 
 .tts-gadget-on .tts-icon {
-  filter: drop-shadow(0 0 5px rgba(111, 230, 255, 0.7));
+  color: #aef0ff;
 }
 
-/* Copy gadget hover accent. */
+/* Hover accent: the icon brightens with the pill (inset-safe, no halo). */
 .copy-gadget:hover .copy-icon,
 .sessions-gadget:hover .sessions-icon,
 .models-gadget:hover .models-icon,
 .progression-gadget:hover .progression-icon,
 .generic-gadget:hover .generic-gadget-icon {
-  filter: drop-shadow(0 0 5px rgba(111, 230, 255, 0.7));
+  color: #b9f3ff;
 }
 
 /* STT: five cyan waveform bars; listening animates them. */
@@ -287,7 +358,6 @@ html[data-desktop-pet] body {
   width: 2px;
   border-radius: 1px;
   background: var(--pip-cyan);
-  box-shadow: 0 0 6px rgba(111, 230, 255, 0.7);
 }
 
 .stt-wave > span:nth-child(1) { height: 5px; }
@@ -302,22 +372,22 @@ html[data-desktop-pet] body {
   display: flex;
   align-items: center;
   flex: none;
-  color: rgba(159, 199, 255, 0.3);
+  color: rgba(159, 199, 255, 0.34);
 }
 
 .stt-session-link svg {
   width: 12px;
   height: 12px;
+  stroke-width: 1.8;
 }
 
 .stt-session-link-on {
   color: var(--pip-cyan);
-  filter: drop-shadow(0 0 5px rgba(111, 230, 255, 0.7));
 }
 
 .stt-pill-listening {
   border-color: var(--pip-cyan);
-  box-shadow: 0 0 12px rgba(111, 230, 255, 0.22);
+  box-shadow: var(--pip-shadow-pill-hover);
 }
 
 @keyframes stt-bar-pulse {
@@ -341,7 +411,6 @@ html[data-desktop-pet] body {
 
 .stt-pill-listening .stt-dot {
   background: var(--pip-cyan);
-  box-shadow: 0 0 8px rgba(111, 230, 255, 0.8);
   animation: stt-dot-pulse 1s ease-in-out infinite;
 }
 
@@ -350,7 +419,7 @@ html[data-desktop-pet] body {
 }
 
 .stt-pill-busy .stt-dot {
-  box-shadow: 0 0 12px rgba(111, 230, 255, 1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3), inset 0 0 8px rgba(111, 230, 255, 0.95);
 }
 
 /* Honest failure: the STT accents shift to warning amber. */
@@ -360,12 +429,10 @@ html[data-desktop-pet] body {
 
 .stt-pill-error .stt-dot {
   background: var(--pip-amber);
-  box-shadow: 0 0 8px rgba(255, 191, 77, 0.8);
 }
 
 .stt-pill-error .stt-wave > span {
   background: var(--pip-amber);
-  box-shadow: 0 0 6px rgba(255, 191, 77, 0.7);
 }
 
 /* TTS speaking: the indicator pulses with the utterance. */
@@ -380,27 +447,26 @@ html[data-desktop-pet] body {
 
 /* New-session "+" is the icon-only pill in the band. */
 .pet-rack > .new-session-gadget {
-  padding: 0 7px;
-}
-
-.new-session-gadget svg {
-  width: 13px;
-  height: 13px;
-  color: var(--pip-cyan);
+  padding: 0 8px;
 }
 
 /* Badges and chips on the pills. */
 .sessions-count,
 .skins-count {
   flex: none;
-  min-width: 16px;
-  padding: 1px 4px;
+  min-width: 17px;
+  padding: 1px 5px;
   border-radius: var(--pip-radius-pill);
-  border: 1px solid rgba(111, 230, 255, 0.45);
+  border: 1px solid rgba(111, 230, 255, 0.42);
   background: rgba(111, 230, 255, 0.12);
   color: var(--pip-cyan);
-  font: 700 var(--pip-font-2xs) / 1.2 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0;
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .models-active {
@@ -410,25 +476,36 @@ html[data-desktop-pet] body {
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-left: auto;
-  padding: 2px 5px;
+  padding: 2px 6px;
   border-radius: var(--pip-radius-pill);
   background: var(--pip-cyan-deep);
-  border: 1px solid rgba(111, 230, 255, 0.6);
+  border: 1px solid rgba(111, 230, 255, 0.55);
   color: var(--pip-cyan);
-  font: 700 var(--pip-font-2xs) / 1 var(--pip-font-sans);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0;
 }
 
-.models-gadget[aria-expanded='true'] {
+.models-gadget[aria-expanded='true'],
+.sessions-gadget[aria-expanded='true'],
+.progression-gadget[aria-expanded='true'] {
   border-color: var(--pip-cyan);
   /* Inset-only: an outer glow from the pill would bleed past the band. */
-  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.35);
+  box-shadow: var(--pip-shadow-inset-ring);
 }
 
 /* Progression: the real level, XP bar and readout. */
 .progression-level {
   flex: none;
-  font: 700 var(--pip-font-xs) / 1 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0;
   color: var(--pip-cyan);
+  font-variant-numeric: tabular-nums;
 }
 
 .progression-bar {
@@ -437,8 +514,8 @@ html[data-desktop-pet] body {
   width: 42px;
   height: 5px;
   border-radius: var(--pip-radius-pill);
-  border: 1px solid rgba(111, 230, 255, 0.3);
-  background: rgba(111, 230, 255, 0.15);
+  border: 1px solid rgba(111, 230, 255, 0.28);
+  background: rgba(111, 230, 255, 0.14);
   overflow: hidden;
 }
 
@@ -447,12 +524,14 @@ html[data-desktop-pet] body {
   height: 100%;
   border-radius: var(--pip-radius-pill);
   background: var(--pip-cyan);
-  box-shadow: 0 0 8px rgba(111, 230, 255, 0.8);
 }
 
 .progression-xp {
   flex: none;
-  font: 400 var(--pip-font-2xs) / 1 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 500;
+  line-height: 1;
   color: var(--pip-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -464,13 +543,15 @@ html[data-desktop-pet] body {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  border: 1px solid rgba(238, 244, 251, 0.4);
+  border: 1px solid rgba(238, 244, 251, 0.42);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
 }
 
 /* Generic gadget (public SDK): icon glyph, label, optional active dot. */
 .generic-gadget-icon {
   flex: none;
-  font-size: 11px;
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-sm);
   line-height: 1;
   color: var(--pip-cyan);
 }
@@ -481,7 +562,7 @@ html[data-desktop-pet] body {
   height: 6px;
   border-radius: 50%;
   background: var(--pip-cyan);
-  box-shadow: 0 0 8px rgba(111, 230, 255, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
   animation: generic-gadget-active-pulse 1.6s ease-in-out infinite;
 }
 
@@ -499,14 +580,17 @@ html[data-desktop-pet] body {
   transform: translateX(-50%);
   z-index: 5;
   max-width: min(30rem, calc(100vw - 24px));
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: var(--pip-radius-sm);
-  border: 1px solid rgba(255, 191, 77, 0.5);
+  border: 1px solid var(--pip-amber-line);
   background: var(--pip-amber-bg);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   color: var(--pip-amber-text);
-  font: var(--pip-font-xs) / 1.34 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-meta);
   white-space: pre-wrap;
   word-break: break-word;
   text-align: center;
@@ -543,6 +627,7 @@ html[data-desktop-pet] .pet-rack > button {
   padding: 0 5px;
   gap: 3px;
   font-size: var(--pip-font-2xs);
+  letter-spacing: 0.04em;
 }
 
 html[data-desktop-pet] .pet-rack > button svg {
@@ -580,6 +665,7 @@ html[data-desktop-pet] .progression-xp {
   height: 28px;
   padding: 0 6px;
   font-size: var(--pip-font-2xs);
+  letter-spacing: 0.03em;
 }
 
 .stage[data-surface-layout='rails'] .pet-rack > button svg {
@@ -614,75 +700,14 @@ html[data-desktop-pet] .pet-rack .gadget-status {
 
 @media (prefers-reduced-motion: no-preference) {
   html[data-desktop-pet] .pet-rack {
-    transition: opacity 120ms ease-out;
+    transition: opacity var(--pip-motion-fast) ease-out;
   }
 }
 
 /* ==========================================================================
- * Prompt panel: the ledger (02 full-width monospace chat below the band).
+ * Prompt panel: the ledger (02 full-width chat register).
  * ========================================================================== */
 
-.prompt-panel {
-  position: fixed;
-  top: 50%;
-  right: clamp(1rem, 3vw, 2.5rem);
-  transform: translateY(-50%);
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  gap: var(--pip-space-3);
-  width: min(28rem, 40vw);
-  max-height: min(70vh, 34rem);
-  padding: var(--pip-space-4) var(--pip-space-5) var(--pip-space-3);
-  border-radius: var(--pip-radius-lg);
-  background: var(--pip-surface);
-  border: 1px solid var(--pip-line);
-  /* No outer glow/shadow: nothing may bleed over the mascot's pixels. */
-  box-shadow: inset 0 1px 0 rgba(111, 230, 255, 0.14);
-  backdrop-filter: blur(10px) saturate(1.15);
-  -webkit-backdrop-filter: blur(10px) saturate(1.15);
-}
-
-/* The ledger head: session identity + local status (02 panel head). */
-.prompt-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--pip-space-4);
-  padding-bottom: var(--pip-space-2);
-  border-bottom: 1px solid var(--pip-line-soft);
-  font: var(--pip-font-xs) / 1.2 var(--pip-font-mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--pip-cyan);
-}
-
-.prompt-head-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.prompt-head-status {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--pip-muted);
-  letter-spacing: 0.06em;
-}
-
-.prompt-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--pip-green);
-}
-
-/* 02 cabina de instrumentos: the ledger is a full-width monospace register
- * docked at the bottom, below the instrument band — never colliding with
- * the model panel's radial spoke. */
 .prompt-panel {
   position: fixed;
   top: auto;
@@ -699,16 +724,72 @@ html[data-desktop-pet] .pet-rack .gadget-status {
   border-radius: var(--pip-radius-lg);
   background: var(--pip-surface);
   border: 1px solid var(--pip-line);
+  /* No outer glow/shadow: nothing may bleed over the mascot's pixels. */
   box-shadow: var(--pip-shadow-panel);
   backdrop-filter: blur(10px) saturate(1.15);
   -webkit-backdrop-filter: blur(10px) saturate(1.15);
+}
+
+/* The ledger head: session identity + local status (02 panel head). */
+.prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pip-space-4);
+  padding-bottom: var(--pip-space-2);
+  border-bottom: 1px solid var(--pip-line-soft);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 600;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-label);
+  text-transform: uppercase;
+  color: var(--pip-cyan);
+}
+
+.prompt-head-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prompt-head-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid var(--pip-line-soft);
+  background: rgba(18, 37, 57, 0.6);
+  color: var(--pip-muted);
+  letter-spacing: var(--pip-tracking-meta);
+}
+
+.prompt-head-state {
+  padding: 1px 6px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid var(--pip-line-soft);
+  background: rgba(111, 230, 255, 0.08);
+  color: var(--pip-cyan);
+  font-weight: 700;
+  letter-spacing: var(--pip-tracking-meta);
+}
+
+.prompt-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pip-green);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
 }
 
 /* The prompt row sits at the bottom of the ledger. */
 .prompt-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--pip-space-4);
   padding-top: var(--pip-space-3);
   border-top: 1px solid var(--pip-line-soft);
 }
@@ -728,8 +809,11 @@ html[data-desktop-pet] .pet-rack .gadget-status {
   background: transparent;
   color: var(--pip-text);
   caret-color: var(--pip-cyan);
-  font: var(--pip-font-sm) / 1.3 var(--pip-font-sans);
-  letter-spacing: 0.01em;
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-sm);
+  font-weight: 500;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-body);
 }
 
 .prompt-input::placeholder {
@@ -743,28 +827,37 @@ html[data-desktop-pet] .pet-rack .gadget-status {
 .prompt-input:focus-visible {
   outline: 2px solid var(--pip-focus);
   outline-offset: 1px;
-  border-radius: 5px;
+  border-radius: var(--pip-radius-xs);
 }
 
 .prompt-input:disabled {
-  opacity: 0.6;
+  color: var(--pip-disabled);
+  opacity: 0.7;
 }
 
 .prompt-send,
 .prompt-close {
   flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  border: 1px solid var(--pip-cyan);
-  background: rgba(111, 230, 255, 0.14);
-  color: var(--pip-cyan);
-  font-size: var(--pip-font-md);
-  line-height: 1;
-  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--pip-cyan);
+  background: rgba(111, 230, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: var(--pip-cyan);
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-md);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--pip-motion-fast) var(--pip-ease),
+    border-color var(--pip-motion-fast) var(--pip-ease),
+    color var(--pip-motion-fast) var(--pip-ease);
 }
 
 .prompt-send svg {
@@ -775,6 +868,12 @@ html[data-desktop-pet] .pet-rack .gadget-status {
 .prompt-send:hover:not(:disabled),
 .prompt-close:hover {
   background: rgba(111, 230, 255, 0.24);
+  color: #ffffff;
+}
+
+.prompt-send:active:not(:disabled),
+.prompt-close:active {
+  background: rgba(111, 230, 255, 0.32);
 }
 
 .prompt-send:focus-visible,
@@ -784,9 +883,10 @@ html[data-desktop-pet] .pet-rack .gadget-status {
 }
 
 .prompt-send:disabled {
-  border-color: #4b6175;
-  color: #71879c;
+  border-color: #3c5468;
   background: transparent;
+  box-shadow: none;
+  color: var(--pip-disabled);
   cursor: default;
 }
 
@@ -803,7 +903,6 @@ html[data-desktop-pet] .pet-rack .gadget-status {
 
 .prompt-close:hover {
   border-color: var(--pip-cyan);
-  color: var(--pip-text);
   background: var(--pip-surface-3);
 }
 
@@ -812,8 +911,9 @@ html[data-desktop-pet] .pet-rack .gadget-status {
 .prompt-speech-error {
   padding: 0 0.25rem;
   font-family: var(--pip-font-mono);
-  font-size: var(--pip-font-xs);
-  line-height: 1.35;
+  font-size: var(--pip-font-2xs);
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-meta);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -826,9 +926,9 @@ html[data-desktop-pet] .pet-rack .gadget-status {
   color: var(--pip-amber);
 }
 
-/* Desktop-pet prompt panel: full-width ledger docked at the bottom, capped
- * below the band so a long conversation scrolls inside it and never grows
- * into the rack (S3/S4). */
+/* Desktop-pet prompt panel: full-width ledger docked below the docked orb,
+ * capped by the layout solve so a long conversation scrolls inside it and
+ * never grows into the rack (S3/S4). */
 html[data-desktop-pet] .prompt-panel {
   top: auto;
   left: 10px;
@@ -838,8 +938,8 @@ html[data-desktop-pet] .prompt-panel {
   width: auto;
   max-width: none;
   box-sizing: border-box;
-  gap: 4px;
-  padding: 6px 9px;
+  gap: var(--pip-space-2);
+  padding: 7px 10px;
   border-radius: var(--pip-radius-md);
 }
 
@@ -850,12 +950,14 @@ html[data-desktop-pet] .prompt-head {
 }
 
 html[data-desktop-pet] .prompt-row {
-  padding-top: 4px;
+  padding-top: var(--pip-space-2);
+  gap: var(--pip-space-3);
 }
 
 html[data-desktop-pet] .prompt-input {
   height: 26px;
-  padding: 2px;
+  padding: 2px 1px;
+  font-size: var(--pip-font-sm);
 }
 
 html[data-desktop-pet] .prompt-close {
@@ -866,35 +968,44 @@ html[data-desktop-pet] .prompt-close {
 
 /* ==========================================================================
  * Conversation ledger — rows, markdown and code blocks (02 register style).
+ * A clear hierarchy: role labels (mono micro, wide tracking), body text
+ * (sans 12px), metadata (mono micro, muted), amber error rows and tinted
+ * observation rows with a strong left rail.
  * ========================================================================== */
 
 .chat-log {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--pip-space-3);
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   white-space: normal;
-  padding-right: 3px;
+  padding-right: var(--pip-space-2);
   scrollbar-width: thin;
-  scrollbar-color: rgba(111, 230, 255, 0.45) transparent;
+  scrollbar-color: rgba(111, 230, 255, 0.4) transparent;
+  font-family: var(--pip-font-sans);
   font-size: var(--pip-font-sm);
-  line-height: 1.32;
+  line-height: var(--pip-leading-body);
+  letter-spacing: var(--pip-tracking-body);
+  transform-origin: 50% 50%;
 }
 
 .chat-row {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--pip-space-1);
   font-size: var(--pip-font-sm);
-  line-height: 1.34;
+  line-height: var(--pip-leading-body);
   word-break: break-word;
 }
 
 .chat-row-tag {
-  font: var(--pip-font-2xs) / 1.2 var(--pip-font-mono);
-  letter-spacing: 0.12em;
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 600;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-label);
   text-transform: uppercase;
   color: var(--pip-muted);
 }
@@ -903,47 +1014,70 @@ html[data-desktop-pet] .prompt-close {
   flex-direction: row;
   align-items: center;
   justify-content: flex-end;
-  gap: 7px;
+  gap: var(--pip-space-3);
   text-align: right;
 }
 
 .chat-row-user .chat-row-text {
   margin: 0;
-  padding: 4px 9px;
-  border-radius: 9px 9px 2px 9px;
-  border: 1px solid rgba(111, 230, 255, 0.4);
-  background: rgba(111, 230, 255, 0.1);
+  padding: 5px 11px;
+  border-radius: 11px 11px 3px 11px;
+  border: 1px solid rgba(111, 230, 255, 0.36);
+  background: rgba(111, 230, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   color: var(--pip-text);
   font-size: var(--pip-font-sm);
+  line-height: var(--pip-leading-tight);
   white-space: pre-wrap;
 }
 
 .chat-row-assistant {
+  position: relative;
   color: var(--pip-text);
+}
+
+/* The assistant role label is decorative (CSS only): the assistant row's
+ * text content stays exactly the reply text (the probes read it). */
+.chat-row-assistant::before {
+  content: 'PIP';
+  display: block;
+  margin-bottom: var(--pip-space-1);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 600;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-label);
+  color: var(--pip-cyan);
+  opacity: 0.85;
 }
 
 /* Observation rows: labelled monospace log entries; the guard verdict is the
  * amber instrument block of 02. */
 .chat-row-observation {
-  padding: 5px 8px;
-  border-radius: 0 8px 8px 0;
+  padding: var(--pip-space-2) var(--pip-space-4);
+  border-radius: 0 var(--pip-radius-md) var(--pip-radius-md) 0;
   border: 1px solid var(--pip-line-soft);
   border-left: 3px solid var(--pip-cyan);
-  background: rgba(18, 37, 57, 0.6);
+  background: rgba(18, 37, 57, 0.62);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .chat-row-observation .chat-row-text {
   margin: 0;
   max-height: 12rem;
   overflow-y: auto;
-  font: var(--pip-font-xs) / 1.34 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--pip-text);
+  color: var(--pip-text-dim);
 }
 
 .chat-row-observation .chat-row-tag {
   font-weight: 700;
+  color: var(--pip-cyan);
 }
 
 .chat-observation-guard {
@@ -970,6 +1104,7 @@ html[data-desktop-pet] .prompt-close {
 
 .chat-observation-sandbox {
   border-left-color: var(--pip-green);
+  background: var(--pip-green-bg);
 }
 
 .chat-observation-sandbox .chat-row-tag {
@@ -978,35 +1113,45 @@ html[data-desktop-pet] .prompt-close {
 
 /* Inline error row: the honest failure inside the conversation. */
 .chat-row-error {
-  padding: 5px 8px;
+  padding: var(--pip-space-2) var(--pip-space-4);
   border-radius: var(--pip-radius-sm);
-  border: 1px solid rgba(255, 191, 77, 0.5);
+  border: 1px solid var(--pip-amber-line);
+  border-left: 3px solid var(--pip-amber);
   background: var(--pip-amber-bg);
   color: var(--pip-amber-text);
-  font: var(--pip-font-xs) / 1.34 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .chat-row-loading {
   color: var(--pip-muted);
-  font: var(--pip-font-xs) / 1.3 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-meta);
 }
 
 /* Markdown inside assistant replies. */
 .md {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--pip-space-2);
+  font-family: var(--pip-font-sans);
   font-size: var(--pip-font-sm);
-  line-height: 1.34;
+  line-height: var(--pip-leading-body);
   color: var(--pip-text);
 }
 
 .md-heading {
   margin: 0;
+  font-family: var(--pip-font-display);
   font-weight: 700;
-  line-height: 1.25;
+  line-height: var(--pip-leading-display);
+  letter-spacing: var(--pip-tracking-display);
   color: #ffffff;
 }
 
@@ -1022,19 +1167,22 @@ html[data-desktop-pet] .prompt-close {
 
 .md-list {
   margin: 0;
-  padding-left: 14px;
+  padding-left: 16px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--pip-space-1);
 }
 
 .md-inline-code {
-  padding: 0 3px;
-  border-radius: 3px;
-  border: 1px solid rgba(111, 230, 255, 0.24);
+  padding: 1px 4px;
+  border-radius: var(--pip-radius-xs);
+  border: 1px solid rgba(111, 230, 255, 0.22);
   background: #0a1b29;
   color: var(--pip-green);
-  font: var(--pip-font-xs) / 1.3 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-mono);
+  letter-spacing: 0;
 }
 
 .md-link {
@@ -1043,10 +1191,15 @@ html[data-desktop-pet] .prompt-close {
   text-underline-offset: 2px;
 }
 
+.md-link:hover {
+  color: #aef0ff;
+}
+
 .md-code {
   border-radius: var(--pip-radius-sm);
-  border: 1px solid rgba(111, 230, 255, 0.24);
+  border: 1px solid rgba(111, 230, 255, 0.2);
   background: var(--pip-code-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   overflow: hidden;
 }
 
@@ -1055,25 +1208,34 @@ html[data-desktop-pet] .prompt-close {
   align-items: center;
   justify-content: space-between;
   gap: var(--pip-space-3);
-  padding: 3px 5px 3px 7px;
-  border-bottom: 1px solid var(--pip-line-soft);
+  padding: var(--pip-space-1) var(--pip-space-2) var(--pip-space-1) var(--pip-space-4);
+  border-bottom: 1px solid var(--pip-line-faint);
+  background: rgba(111, 230, 255, 0.04);
 }
 
 .md-code-lang {
-  font: var(--pip-font-2xs) / 1 var(--pip-font-mono);
-  letter-spacing: 0.12em;
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: var(--pip-tracking-label);
   text-transform: uppercase;
   color: #9ec6d6;
 }
 
 .md-code-copy {
   position: relative;
-  padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid rgba(111, 230, 255, 0.5);
+  padding: 2px 7px;
+  border-radius: var(--pip-radius-xs);
+  border: 1px solid rgba(111, 230, 255, 0.45);
   background: rgba(111, 230, 255, 0.1);
   color: var(--pip-cyan);
-  font: var(--pip-font-2xs) / 1 var(--pip-font-sans);
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-2xs);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: var(--pip-tracking-meta);
+  text-transform: uppercase;
   cursor: pointer;
 }
 
@@ -1089,6 +1251,11 @@ html[data-desktop-pet] .prompt-close {
 
 .md-code-copy:hover {
   background: rgba(111, 230, 255, 0.22);
+  color: #ffffff;
+}
+
+.md-code-copy:active {
+  background: rgba(111, 230, 255, 0.3);
 }
 
 .md-code-copy:focus-visible {
@@ -1098,55 +1265,70 @@ html[data-desktop-pet] .prompt-close {
 
 .md-code-body {
   margin: 0;
-  padding: 5px 7px;
+  padding: var(--pip-space-2) var(--pip-space-4);
   overflow-x: auto;
-  font: var(--pip-font-xs) / 1.38 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-mono);
+  letter-spacing: 0;
   color: #dcecf4;
   white-space: pre;
 }
 
-/* Pet ledger density (artboard 02 type scale: 10.5px chat, 9.5px code): the
- * chat is the flexible box, scrolls inside the capped panel, and never grows
- * the panel into the band or ball. */
+/* Pet ledger density: the chat is the flexible box, scrolls inside the
+ * capped panel, and never grows the panel into the band or ball. The
+ * hierarchy stays legible at 520×480: body 12px, labels 9.5px, observation
+ * and code 10.5px. */
 html[data-desktop-pet] .chat-log {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
-  gap: 3px;
-  font-size: 10.5px;
+  gap: var(--pip-space-2);
+  font-size: var(--pip-font-sm);
 }
 
 html[data-desktop-pet] .chat-row {
-  font-size: 10.5px;
+  font-size: var(--pip-font-sm);
+  line-height: var(--pip-leading-tight);
 }
 
 html[data-desktop-pet] .chat-row-assistant .md {
-  font-size: 10.5px;
-  line-height: 1.32;
+  font-size: var(--pip-font-sm);
+  line-height: var(--pip-leading-body);
+  gap: var(--pip-space-1);
 }
 
 html[data-desktop-pet] .chat-row-user .chat-row-text {
-  padding: 2px 8px;
-  font-size: 10.5px;
+  padding: 3px 9px;
+  font-size: var(--pip-font-sm);
 }
 
 html[data-desktop-pet] .chat-row-observation {
-  padding: 3px 7px;
+  padding: 4px 8px;
 }
 
 html[data-desktop-pet] .chat-row-observation .chat-row-text {
-  font-size: 9.5px;
-  line-height: 1.34;
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-mono);
+}
+
+html[data-desktop-pet] .chat-row-error {
+  font-size: var(--pip-font-xs);
+  padding: 4px 8px;
 }
 
 html[data-desktop-pet] .md-code-head {
-  padding: 1px 4px 1px 6px;
+  padding: 2px var(--pip-space-2) 2px var(--pip-space-3);
 }
 
 html[data-desktop-pet] .md-code-body {
-  padding: 3px 6px;
-  font-size: 9.5px;
-  line-height: 1.34;
+  padding: 4px var(--pip-space-3);
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-mono);
+}
+
+html[data-desktop-pet] .md-inline-code {
+  font-size: var(--pip-font-xs);
 }
 
 /* ==========================================================================
@@ -1158,18 +1340,18 @@ html[data-desktop-pet] .md-code-body {
   z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 9px;
+  gap: var(--pip-space-3);
+  padding: var(--pip-space-4) 10px;
   border-radius: var(--pip-radius-lg);
   background: var(--pip-glass);
   border: 1px solid var(--pip-line);
   /* No outer glow/shadow: nothing may bleed over the mascot's pixels. */
-  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.08);
+  box-shadow: var(--pip-shadow-glow);
   backdrop-filter: blur(10px) saturate(1.15);
   -webkit-backdrop-filter: blur(10px) saturate(1.15);
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: rgba(111, 230, 255, 0.45) transparent;
+  scrollbar-color: rgba(111, 230, 255, 0.4) transparent;
 }
 
 .model-panel-head {
@@ -1177,34 +1359,44 @@ html[data-desktop-pet] .md-code-body {
   align-items: center;
   justify-content: space-between;
   gap: var(--pip-space-3);
+  padding-bottom: var(--pip-space-2);
+  border-bottom: 1px solid var(--pip-line-soft);
 }
 
 .model-panel-title {
   margin: 0;
-  font: 700 var(--pip-font-xs) / 1 var(--pip-font-mono);
-  letter-spacing: 0.14em;
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 700;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-label);
   text-transform: uppercase;
   color: var(--pip-cyan);
 }
 
 .model-panel-close {
   flex: none;
-  width: 24px;
-  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border-radius: 50%;
   border: 1px solid #47657a;
   background: #0e1e2f;
   color: var(--pip-muted);
-  font: 600 var(--pip-font-md) / 1 var(--pip-font-sans);
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-md);
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .model-panel-close:hover {
   border-color: var(--pip-cyan);
-  color: var(--pip-text);
+  background: var(--pip-surface-3);
+  color: #ffffff;
 }
 
 .model-panel-close:focus-visible,
@@ -1215,13 +1407,18 @@ html[data-desktop-pet] .md-code-body {
 
 .model-panel-busy,
 .model-panel-empty {
-  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-tight);
   color: var(--pip-muted);
 }
 
 .model-panel-note {
   margin: 0;
-  font: var(--pip-font-2xs) / 1.3 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-meta);
   color: var(--pip-muted);
 }
 
@@ -1231,12 +1428,14 @@ html[data-desktop-pet] .md-code-body {
 }
 
 .model-panel-error {
-  padding: 4px 6px;
-  border-radius: 5px;
-  border: 1px solid rgba(255, 191, 77, 0.5);
+  padding: var(--pip-space-2) var(--pip-space-3);
+  border-radius: var(--pip-radius-xs);
+  border: 1px solid var(--pip-amber-line);
   background: var(--pip-amber-bg);
   color: var(--pip-amber-text);
-  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  line-height: var(--pip-leading-tight);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1247,42 +1446,57 @@ html[data-desktop-pet] .md-code-body {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--pip-space-2);
 }
 
 .model-entry {
   border-radius: var(--pip-radius-md);
-  border: 1px solid #3a5569;
+  border: 1px solid #355064;
   background: rgba(13, 27, 43, 0.85);
+  transition: border-color var(--pip-motion-fast) var(--pip-ease);
+}
+
+.model-entry:hover {
+  border-color: #4c7189;
 }
 
 .model-entry-active {
   border-color: var(--pip-cyan);
-  background: rgba(111, 230, 255, 0.11);
-  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.55);
+  background: rgba(111, 230, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.5);
 }
 
 .model-select {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--pip-space-3);
   width: 100%;
-  padding: 7px 8px;
+  padding: 7px 9px;
   border: 0;
   border-radius: var(--pip-radius-md);
   background: transparent;
   color: var(--pip-text);
-  font: 600 var(--pip-font-md) / 1.15 var(--pip-font-sans);
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-sm);
+  font-weight: 600;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-body);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--pip-motion-fast) var(--pip-ease);
 }
 
 .model-select:hover:not(:disabled) {
   background: rgba(111, 230, 255, 0.07);
 }
 
+.model-select:active:not(:disabled) {
+  background: rgba(111, 230, 255, 0.13);
+}
+
 .model-select:disabled {
-  opacity: 0.5;
+  color: var(--pip-disabled);
+  opacity: 0.6;
   cursor: default;
 }
 
@@ -1292,16 +1506,20 @@ html[data-desktop-pet] .md-code-body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-weight: 650;
+  letter-spacing: 0;
 }
 
 .model-type {
   flex: none;
   padding: 1px 5px;
   border-radius: var(--pip-radius-pill);
-  border: 1px solid #4a687c;
-  font: var(--pip-font-2xs) / 1.2 var(--pip-font-mono);
+  border: 1px solid #40617a;
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0;
   color: var(--pip-muted);
   text-transform: lowercase;
 }
@@ -1312,26 +1530,34 @@ html[data-desktop-pet] .md-code-body {
   border-radius: var(--pip-radius-pill);
   background: var(--pip-cyan);
   color: #052033;
-  font: 800 var(--pip-font-2xs) / 1 var(--pip-font-sans);
-  letter-spacing: 0.02em;
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-2xs);
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
 }
 
 /* Pet model panel: 164px-wide spoke panel — compact type so both entries
  * and their badges read without wrapping. */
 html[data-desktop-pet] .model-panel {
   padding: 7px 8px;
-  gap: 4px;
+  gap: var(--pip-space-2);
+}
+
+html[data-desktop-pet] .model-panel-head {
+  padding-bottom: var(--pip-space-1);
 }
 
 html[data-desktop-pet] .model-select {
-  gap: 4px;
-  padding: 6px 6px;
+  gap: var(--pip-space-2);
+  padding: 6px;
   font-size: var(--pip-font-xs);
 }
 
 html[data-desktop-pet] .model-type,
 html[data-desktop-pet] .model-active-badge {
-  font-size: 8px;
+  font-size: var(--pip-font-2xs);
   padding: 1px 4px;
 }
 
@@ -1346,7 +1572,7 @@ html[data-desktop-pet] .model-active-badge {
   z-index: 3;
   display: flex;
   flex-direction: column;
-  gap: var(--pip-space-2);
+  gap: var(--pip-space-3);
   width: min(22rem, 92vw);
   max-height: 70vh;
   overflow-y: auto;
@@ -1369,27 +1595,38 @@ html[data-desktop-pet] .model-active-badge {
 }
 
 .session-selector-title {
-  font: 700 var(--pip-font-xs) / 1.2 var(--pip-font-mono);
-  letter-spacing: 0.12em;
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 700;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-label);
   text-transform: uppercase;
   color: var(--pip-cyan);
 }
 
 .session-selector-close {
   flex: none;
-  width: 24px;
-  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border-radius: 50%;
   border: 1px solid #47657a;
   background: #0e1e2f;
   color: var(--pip-muted);
-  font: 600 var(--pip-font-md) / 1 var(--pip-font-sans);
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-md);
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
 }
 
 .session-selector-close:hover {
   border-color: var(--pip-cyan);
-  color: var(--pip-text);
+  background: var(--pip-surface-3);
+  color: #ffffff;
 }
 
 .session-selector-close:focus-visible,
@@ -1398,23 +1635,23 @@ html[data-desktop-pet] .model-active-badge {
   outline-offset: 2px;
 }
 
-.session-selector-busy {
-  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
-  color: var(--pip-muted);
-}
-
+.session-selector-busy,
 .session-selector-empty {
-  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-tight);
   color: var(--pip-muted);
 }
 
 .session-selector-error {
-  padding: 4px 6px;
-  border-radius: 5px;
-  border: 1px solid rgba(255, 191, 77, 0.5);
+  padding: var(--pip-space-2) var(--pip-space-3);
+  border-radius: var(--pip-radius-xs);
+  border: 1px solid var(--pip-amber-line);
   background: var(--pip-amber-bg);
   color: var(--pip-amber-text);
-  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  line-height: var(--pip-leading-tight);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1425,52 +1662,53 @@ html[data-desktop-pet] .model-active-badge {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--pip-space-3);
 }
 
 .session-entry {
   display: flex;
   align-items: flex-start;
-  gap: 7px;
-  padding: 6px 7px;
+  gap: var(--pip-space-3);
+  padding: var(--pip-space-3) var(--pip-space-4);
   border-radius: var(--pip-radius-md);
   border: 1px solid var(--pip-line-soft);
   background: rgba(18, 37, 57, 0.55);
+  transition: border-color var(--pip-motion-fast) var(--pip-ease);
+}
+
+.session-entry:hover {
+  border-color: var(--pip-line);
 }
 
 .session-entry-current {
   border-color: var(--pip-line-strong);
-  box-shadow: inset 0 0 12px rgba(111, 230, 255, 0.08);
+  box-shadow: inset 0 0 12px rgba(111, 230, 255, 0.08), inset 0 1px 0 rgba(111, 230, 255, 0.12);
 }
 
 .session-state-dot {
   flex: none;
   width: 7px;
   height: 7px;
-  margin-top: 4px;
+  margin-top: 5px;
   border-radius: 50%;
   background: rgba(159, 199, 255, 0.4);
 }
 
 .session-state-running {
   background: var(--pip-cyan);
-  box-shadow: 0 0 8px rgba(111, 230, 255, 0.8);
   animation: session-state-pulse 1.2s ease-in-out infinite;
 }
 
 .session-state-completed {
   background: var(--pip-green);
-  box-shadow: 0 0 8px rgba(157, 242, 192, 0.6);
 }
 
 .session-state-failed {
   background: var(--pip-amber);
-  box-shadow: 0 0 8px rgba(255, 191, 77, 0.7);
 }
 
 .session-state-cancelled {
   background: var(--pip-amber-text);
-  box-shadow: 0 0 8px rgba(255, 226, 179, 0.5);
 }
 
 @keyframes session-state-pulse {
@@ -1483,19 +1721,21 @@ html[data-desktop-pet] .model-active-badge {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--pip-space-1);
 }
 
 .session-entry-head {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--pip-space-2);
   min-width: 0;
 }
 
 .session-entry-id {
   font-family: var(--pip-font-mono);
   font-size: var(--pip-font-xs);
+  font-weight: 500;
+  letter-spacing: 0;
   color: var(--pip-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1504,26 +1744,32 @@ html[data-desktop-pet] .model-active-badge {
 
 .session-entry-state {
   flex: none;
+  font-family: var(--pip-font-mono);
   font-size: var(--pip-font-2xs);
-  letter-spacing: 0.08em;
+  font-weight: 600;
+  letter-spacing: var(--pip-tracking-meta);
   text-transform: uppercase;
   color: var(--pip-cyan);
 }
 
 .session-entry-current-badge {
   flex: none;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: var(--pip-radius-pill);
-  border: 1px solid rgba(111, 230, 255, 0.45);
-  font-size: 8px;
-  letter-spacing: 0.08em;
+  border: 1px solid rgba(111, 230, 255, 0.42);
+  background: rgba(111, 230, 255, 0.1);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  line-height: 1.5;
+  letter-spacing: var(--pip-tracking-meta);
   text-transform: uppercase;
   color: var(--pip-cyan);
 }
 
 .session-entry-prompt {
+  font-family: var(--pip-font-sans);
   font-size: var(--pip-font-xs);
-  line-height: 1.3;
+  line-height: var(--pip-leading-tight);
   color: var(--pip-muted);
   overflow: hidden;
   display: -webkit-box;
@@ -1533,7 +1779,10 @@ html[data-desktop-pet] .model-active-badge {
 }
 
 .session-entry-meta {
-  font: var(--pip-font-2xs) / 1.3 var(--pip-font-mono);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-meta);
   color: var(--pip-muted);
 }
 
@@ -1541,37 +1790,49 @@ html[data-desktop-pet] .model-active-badge {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--pip-space-2);
 }
 
 .session-action {
-  padding: 3px 7px;
+  padding: 3px 8px;
   border-radius: var(--pip-radius-pill);
-  border: 1px solid rgba(111, 230, 255, 0.5);
-  background: rgba(111, 230, 255, 0.12);
+  border: 1px solid rgba(111, 230, 255, 0.45);
+  background: rgba(111, 230, 255, 0.1);
   color: var(--pip-cyan);
-  font: 600 var(--pip-font-2xs) / 1 var(--pip-font-sans);
-  letter-spacing: 0.06em;
+  font-family: var(--pip-font-sans);
+  font-size: var(--pip-font-2xs);
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
   cursor: pointer;
+  transition: background-color var(--pip-motion-fast) var(--pip-ease);
 }
 
 .session-action:hover:not(:disabled) {
-  background: rgba(111, 230, 255, 0.24);
+  background: rgba(111, 230, 255, 0.22);
+  color: #ffffff;
+}
+
+.session-action:active:not(:disabled) {
+  background: rgba(111, 230, 255, 0.3);
 }
 
 .session-action:disabled {
-  opacity: 0.4;
+  border-color: #3c5468;
+  background: transparent;
+  color: var(--pip-disabled);
   cursor: default;
 }
 
 .session-action-discard {
-  border-color: rgba(255, 191, 77, 0.5);
+  border-color: var(--pip-amber-line);
   background: var(--pip-amber-bg);
   color: var(--pip-amber);
 }
 
 .session-action-discard:hover:not(:disabled) {
-  background: rgba(255, 191, 77, 0.22);
+  background: rgba(255, 191, 77, 0.2);
+  color: var(--pip-amber-text);
 }
 
 /* Desktop-pet overrides for the selector. */
@@ -1594,9 +1855,9 @@ html[data-desktop-pet] .session-selector {
   z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--pip-space-2);
   min-width: 15rem;
-  padding: 10px 12px;
+  padding: var(--pip-space-4) var(--pip-space-5);
   border-radius: var(--pip-radius-lg);
   background: var(--pip-surface);
   border: 1px solid var(--pip-line);
@@ -1613,18 +1874,30 @@ html[data-desktop-pet] .progression-details {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 0.75rem;
+  gap: var(--pip-space-5);
+  padding-bottom: var(--pip-space-1);
+  border-bottom: 1px solid var(--pip-line-faint);
+}
+
+.progression-detail-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
 .progression-detail-key {
-  font: var(--pip-font-2xs) / 1.3 var(--pip-font-mono);
-  letter-spacing: 0.08em;
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 600;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-label);
   text-transform: uppercase;
   color: var(--pip-muted);
 }
 
 .progression-detail-value {
+  font-family: var(--pip-font-sans);
   font-size: var(--pip-font-xs);
+  line-height: var(--pip-leading-tight);
   color: var(--pip-text);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -1660,7 +1933,7 @@ html[data-desktop-pet] .progression-details {
 .visor-control:focus-visible {
   outline: 2px solid var(--pip-focus);
   outline-offset: 4px;
-  box-shadow: 0 0 22px rgba(111, 230, 255, 0.45);
+  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.35);
 }
 
 .pet-quit {
@@ -1676,16 +1949,22 @@ html[data-desktop-pet] .progression-details {
   height: 28px;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid rgba(111, 230, 255, 0.5);
+  border: 1px solid rgba(111, 230, 255, 0.45);
   background: var(--pip-surface);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: var(--pip-cyan);
   cursor: pointer;
+  transition: border-color var(--pip-motion-fast) var(--pip-ease);
 }
 
 .pet-quit:hover {
   border-color: var(--pip-cyan);
-  box-shadow: 0 0 10px rgba(111, 230, 255, 0.4);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.35);
+}
+
+.pet-quit:active {
+  background: var(--pip-surface-3);
 }
 
 .pet-quit:focus-visible {
@@ -1706,6 +1985,57 @@ html[data-desktop-pet] .pet-quit {
 }
 
 /* ==========================================================================
+ * Zampa eating effect (S2): the front end (chat ledger) is drawn into the
+ * mouth while the window/stage shrinks; the reduced-motion honest indicator
+ * replaces the motion. App.tsx drives --zampa-swallow / --zampa-dx/dy.
+ * ========================================================================== */
+
+.stage[data-zampa-active='1'] .chat-log {
+  transform:
+    translate(
+      calc(var(--zampa-dx, 0px) * var(--zampa-swallow, 0)),
+      calc(var(--zampa-dy, 0px) * var(--zampa-swallow, 0))
+    )
+    scale(calc(1 - 0.92 * var(--zampa-swallow, 0)));
+  opacity: calc(1 - 0.78 * var(--zampa-swallow, 0));
+  will-change: transform, opacity;
+}
+
+/* The reduced-motion honest indicator: a brief, legible instrument notice in
+ * place of the resize/scale motion. */
+.zampa-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 5px 12px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid var(--pip-line-strong);
+  background: var(--pip-surface);
+  box-shadow: var(--pip-shadow-panel);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--pip-text);
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-2xs);
+  font-weight: 600;
+  line-height: var(--pip-leading-tight);
+  letter-spacing: var(--pip-tracking-meta);
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+html[data-desktop-pet] .zampa-notice {
+  bottom: auto;
+  top: 70px;
+  max-width: calc(100vw - 24px);
+  white-space: normal;
+  text-align: center;
+}
+
+/* ==========================================================================
  * Reduced motion: every animation and transition becomes steady — the state
  * stays legible, the motion is gone (also honours the deterministic
  * visual-validation override `data-pip-reduced-motion="1"`).
@@ -1713,8 +2043,9 @@ html[data-desktop-pet] .pet-quit {
 
 @media (prefers-reduced-motion: no-preference) {
   .model-panel,
-  .prompt-panel {
-    transition: opacity 0.16s ease-out;
+  .prompt-panel,
+  .session-selector {
+    transition: opacity var(--pip-motion-base) ease-out;
   }
 }
 

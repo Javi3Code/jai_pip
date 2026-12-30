@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 
-import { PALETTE, PHYSICS, PROPORTIONS, JUICE, EVOLUTION_LAYOUT } from './contract.ts';
+import { PALETTE, PHYSICS, PROPORTIONS, JUICE, EVOLUTION_LAYOUT, MATERIALS, ZAMPA } from './contract.ts';
 import { createEatState, eatPose, startEating, stepEat } from './eat.ts';
+import type { ZampaPose } from './zampa.ts';
 import {
   createExpressionState,
   expressionForMood,
@@ -236,6 +237,13 @@ export interface MascotProps {
    * default; flagged by `data-pip-preview="1"` on the stage root.
    */
   listenPreview?: boolean;
+  /**
+   * The "zampa" eating-effect pose ref (S2): while active the mouth opens
+   * exaggeratedly wide (wider than the plain eat mouth) and the eyes widen
+   * with the effort. Read per frame from the ref so the 60fps pose never
+   * re-renders the canvas. Cosmetic only — null keeps the rest pose.
+   */
+  zampaRef?: { current: ZampaPose | null } | null;
 }
 
 export function Mascot({
@@ -253,6 +261,7 @@ export function Mascot({
   onPetPress,
   listenLevel = null,
   listenPreview = false,
+  zampaRef = null,
 }: MascotProps = {}) {
   // The named contract state: the explicit `state` prop wins; without it the
   // legacy props derive one (backwards compatible rest pose).
@@ -270,9 +279,9 @@ export function Mascot({
   const visorRimGeo = useMemo(
     () =>
       curvedPlateGeometry(
-        VISOR_W + 0.08,
-        VISOR_H + 0.08,
-        VISOR_R + 0.03,
+        VISOR_W + 0.1,
+        VISOR_H + 0.12,
+        VISOR_R + 0.04,
         VISOR_CY,
         1.035,
       ),
@@ -391,6 +400,7 @@ export function Mascot({
         emissive: PALETTE.cyanGlow,
         emissiveIntensity: 2.4,
         toneMapped: false,
+        envMapIntensity: 0,
       }),
     [],
   );
@@ -404,8 +414,44 @@ export function Mascot({
         emissive: PALETTE.cyanGlow,
         emissiveIntensity: 2.4,
         toneMapped: false,
+        envMapIntensity: 0,
       }),
     [],
+  );
+  // Eye bloom (S1): a soft additive halo texture LIMITED to the two eyes —
+  // no other part carries a halo. The radial gradient is generated once on a
+  // small canvas (no asset, no dependency).
+  const eyeBloomTexture = useMemo(() => {
+    if (typeof document === 'undefined') return null;
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    gradient.addColorStop(0, 'rgba(255,255,255,1)');
+    gradient.addColorStop(0.32, 'rgba(255,255,255,0.5)');
+    gradient.addColorStop(0.68, 'rgba(255,255,255,0.14)');
+    gradient.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, size, size);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.needsUpdate = true;
+    return texture;
+  }, []);
+  const eyeBloomMaterial = useMemo(
+    () =>
+      new THREE.SpriteMaterial({
+        map: eyeBloomTexture,
+        color: PALETTE.cyanGlow,
+        transparent: true,
+        opacity: MATERIALS.eyeBloomOpacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    [eyeBloomTexture],
   );
   // The shared particle material (juice sparks): opacity is driven per frame.
   const particleMaterial = useMemo(
@@ -532,6 +578,7 @@ export function Mascot({
   useFrame((_, delta) => {
     // Clamp the step so a backgrounded tab cannot fling the ball on return.
     const dt = Math.min(delta, 1 / 30);
+    const zampa = zampaRef?.current ?? null;
     simRef.current = stepPhysics(simRef.current, pendingDragRef.current, dt);
     pendingDragRef.current = { dx: 0, dy: 0 };
 
@@ -625,10 +672,20 @@ export function Mascot({
         )
       : 1;
     const relax = pose.eyeRelax;
+    // Eye bloom: additive halo limited to the eyes, tinted with the state
+    // accent and modulated by the glow and the blink (a closed eye dims).
+    eyeBloomMaterial.color.set(accentColor);
+    eyeBloomMaterial.opacity =
+      MATERIALS.eyeBloomOpacity *
+      Math.min(1, 0.55 + 0.45 * (expr.glow * evolution.glow)) *
+      (0.35 + 0.65 * blink);
     // Excited anticipation: the eyes widen while the prompt panel is open
-    // (and listening reads alert); the pose table carries the target, and the
+    // (and listening reads alert); the zampa effect widens them further with
+    // the exaggerated mouth. The pose table carries the target, and the
     // listening level adds a subtle reaction.
-    eyeWideRef.current += (pose.eyeWiden + listen.eyeWiden - eyeWideRef.current) * Math.min(1, dt * 8);
+    const zampaWiden = zampa && zampa.active ? 0.26 : 0;
+    eyeWideRef.current +=
+      (pose.eyeWiden + listen.eyeWiden + zampaWiden - eyeWideRef.current) * Math.min(1, dt * 8);
     // The mood expression scales the eyes on top of blink/relax/anticipation.
     const eyeX = eyeWideRef.current * expr.eyeWidth;
     const eyeY = blink * relax * eyeWideRef.current * expr.eyeHeight;
@@ -687,6 +744,13 @@ export function Mascot({
         target = eat.mouthOpen;
         ease = 40;
       }
+      // The zampa effect (S2) opens the mouth exaggeratedly wider: the wider
+      // of the eat mouth and the zampa mouth wins, so the two machines never
+      // fight and the mouth closes cleanly when both settle.
+      if (zampa && zampa.active) {
+        target = Math.max(target, zampa.mouthOpen);
+        ease = 40;
+      }
       const next = mouth.scale.x + (target - mouth.scale.x) * Math.min(1, dt * ease);
       mouth.scale.setScalar(next);
       // Prompt-open / listening reaction: the mouth scale reveals the wide
@@ -699,7 +763,18 @@ export function Mascot({
       if (cavity) {
         cavity.visible = layers.cavity;
         if (layers.cavity) {
-          const opening = 0.35 + 0.65 * openFrac;
+          // The zampa mouth opens wider than the prompt-open cavity, bounded
+          // so the silhouette stays inside the form's clear box.
+          const zampaGape =
+            zampa && zampa.active
+              ? 1 +
+                0.25 *
+                  Math.max(
+                    0,
+                    Math.min(1, (next - MOUTH_CAVITY_SCALE) / (ZAMPA.mouthOpenWide - MOUTH_CAVITY_SCALE)),
+                  )
+              : 1;
+          const opening = (0.35 + 0.65 * openFrac) * zampaGape;
           // Keep the open-mouth silhouette below the visor.
           cavity.scale.set(opening * 0.75, opening * 0.48, opening);
         }
@@ -857,10 +932,11 @@ export function Mascot({
         <sphereGeometry args={[R, 64, 64]} />
         <meshPhysicalMaterial
           color={skin?.palette.body ?? PALETTE.bodyWhite}
-          roughness={0.18}
-          metalness={0.05}
-          clearcoat={0.9}
-          clearcoatRoughness={0.25}
+          roughness={MATERIALS.bodyRoughness}
+          metalness={0.02}
+          clearcoat={MATERIALS.bodyClearcoat}
+          clearcoatRoughness={MATERIALS.bodyClearcoatRoughness}
+          envMapIntensity={MATERIALS.bodyEnvIntensity}
         />
       </mesh>
 
@@ -871,10 +947,11 @@ export function Mascot({
       }}>
         <meshPhysicalMaterial
           color={skin?.palette.visor ?? PALETTE.visorDark}
-          roughness={0.12}
-          metalness={0.1}
-          clearcoat={1}
-          clearcoatRoughness={0.1}
+          roughness={MATERIALS.visorRoughness}
+          metalness={0.05}
+          clearcoat={MATERIALS.visorClearcoat}
+          clearcoatRoughness={MATERIALS.visorClearcoatRoughness}
+          envMapIntensity={MATERIALS.visorEnvIntensity}
         />
       </mesh>
 
@@ -896,6 +973,13 @@ export function Mascot({
             eyePressRef.current = { x: e.clientX, y: e.clientY };
           }}
         >
+          {eyeBloomTexture !== null && (
+            <sprite
+              position={[0, 0, -0.02]}
+              scale={[MATERIALS.eyeBloomRadius, MATERIALS.eyeBloomRadius * 1.35, 1]}
+              material={eyeBloomMaterial}
+            />
+          )}
           <mesh rotation-z={side * 0.12} material={accentMaterial}>
             <capsuleGeometry args={[EYE_RADIUS, EYE_LENGTH, 8, 20]} />
           </mesh>
@@ -936,6 +1020,7 @@ export function Mascot({
             emissive={mouthColorFor(warn, skin?.palette.mouth ?? null)}
             emissiveIntensity={1.4}
             toneMapped={false}
+            envMapIntensity={0}
           />
         </mesh>
       </group>
@@ -947,7 +1032,7 @@ export function Mascot({
       <group ref={cavityRef} position={onSphere(1.055, 1.925, Math.PI / 2)} visible={false}>
         <mesh scale={[1, 1.22, 0.45]}>
           <sphereGeometry args={[0.34, 32, 24]} />
-          <meshStandardMaterial color="#05070d" roughness={0.5} metalness={0.1} />
+          <meshStandardMaterial color="#05070d" roughness={0.5} metalness={0.1} envMapIntensity={0.12} />
         </mesh>
         <mesh position={[0, 0, 0.05]} material={accentMaterial}>
           <torusGeometry args={[0.32, 0.034, 12, 48]} />
@@ -1047,7 +1132,12 @@ export function Mascot({
       {/* headband — charcoal arc over the top with a thin cyan light strip */}
       <mesh rotation-z={Math.PI * 0.12} castShadow>
         <torusGeometry args={[1.05, 0.055, 14, 64, Math.PI * 0.76]} />
-        <meshStandardMaterial color={PALETTE.charcoal} roughness={0.5} metalness={0.2} />
+        <meshStandardMaterial
+          color={PALETTE.charcoal}
+          roughness={MATERIALS.hardwareRoughness}
+          metalness={MATERIALS.hardwareMetalness}
+          envMapIntensity={0.45}
+        />
       </mesh>
       <mesh rotation-z={Math.PI * 0.15} position-z={0.05} material={accentMaterial}>
         <torusGeometry args={[1.05, 0.014, 8, 64, Math.PI * 0.7]} />
@@ -1056,11 +1146,21 @@ export function Mascot({
       {/* ear cups — two dark rounded cups clamped on the sides */}
       <mesh position={[-1.0, 0.02, 0]} rotation-z={Math.PI / 2} castShadow>
         <cylinderGeometry args={[0.3, 0.3, 0.18, 32]} />
-        <meshStandardMaterial color={PALETTE.charcoal} roughness={0.45} metalness={0.25} />
+        <meshStandardMaterial
+          color={PALETTE.charcoal}
+          roughness={MATERIALS.hardwareRoughness}
+          metalness={MATERIALS.hardwareMetalness}
+          envMapIntensity={0.45}
+        />
       </mesh>
       <mesh position={[1.0, 0.02, 0]} rotation-z={Math.PI / 2} castShadow>
         <cylinderGeometry args={[0.3, 0.3, 0.18, 32]} />
-        <meshStandardMaterial color={PALETTE.charcoal} roughness={0.45} metalness={0.25} />
+        <meshStandardMaterial
+          color={PALETTE.charcoal}
+          roughness={MATERIALS.hardwareRoughness}
+          metalness={MATERIALS.hardwareMetalness}
+          envMapIntensity={0.45}
+        />
       </mesh>
       {/* the visible ear cup carries a bright cyan glowing ring around a dark centre */}
       <mesh position={[1.1, 0.02, 0]} rotation-y={Math.PI / 2} material={accentMaterial}>
@@ -1069,12 +1169,22 @@ export function Mascot({
 
       {/* boom mic — dark arm from the right ear cup ending in a capsule with a glowing cyan bar */}
       <mesh geometry={micGeo} castShadow>
-        <meshStandardMaterial color={PALETTE.charcoal} roughness={0.5} metalness={0.3} />
+        <meshStandardMaterial
+          color={PALETTE.charcoal}
+          roughness={MATERIALS.hardwareRoughness}
+          metalness={MATERIALS.hardwareMetalness}
+          envMapIntensity={0.45}
+        />
       </mesh>
       <group position={[0.5, -0.645, 0.82]} quaternion={micEndQuat}>
         <mesh castShadow>
           <capsuleGeometry args={[0.07, 0.09, 8, 16]} />
-          <meshStandardMaterial color={PALETTE.visorDark} roughness={0.4} metalness={0.3} />
+          <meshStandardMaterial
+            color={PALETTE.visorDark}
+            roughness={0.36}
+            metalness={0.3}
+            envMapIntensity={0.35}
+          />
         </mesh>
       </group>
       <mesh position={[0.5, -0.63, 0.9]} material={micMaterial}>
@@ -1113,7 +1223,12 @@ export function Mascot({
           castShadow
         >
           <sphereGeometry args={[0.3, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2]} />
-          <meshStandardMaterial color={PALETTE.feetDark} roughness={0.6} metalness={0.1} />
+          <meshStandardMaterial
+            color={PALETTE.feetDark}
+            roughness={MATERIALS.feetRoughness}
+            metalness={MATERIALS.feetMetalness}
+            envMapIntensity={0.3}
+          />
         </mesh>
       ))}
 

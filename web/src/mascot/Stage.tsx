@@ -1,18 +1,46 @@
-import { PALETTE } from './contract.ts';
+import { useEffect } from 'react';
+import * as THREE from 'three';
+import { useThree } from '@react-three/fiber';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+
+import { MATERIALS, PALETTE } from './contract.ts';
 
 /**
  * The dark stage: deep navy background, floor that catches the contact
- * shadow, cool key light from the upper left and a warm floor bounce
- * (design/pip-mascot.md, "Visual contract" — palette and material read).
+ * shadow, cool key light from the upper left, a warm floor bounce and a
+ * soft studio environment so the glossy shell reads as a product, not a
+ * flat sphere (design/pip-mascot.md, "Visual contract" — palette and
+ * material read; wave 4 polish, S1).
  */
 export function Stage() {
   // Desktop-pet mode: the Electron shell's preload sets `data-desktop-pet`
   // on <html>. The window is transparent, so the opaque stage elements (the
   // navy clear colour, the fog, the floor plane and the contact-shadow blob)
   // are skipped and the desktop shows through — only the mascot and its UI
-  // float (S2). Lights are kept so the mascot reads the same. In a plain
-  // browser the attribute is absent and the dark stage renders as before.
+  // float (S2). Lights and the environment are kept so the mascot reads the
+  // same. In a plain browser the attribute is absent and the dark stage
+  // renders as before.
   const desktopPet = document.documentElement.hasAttribute('data-desktop-pet');
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+
+  // Studio environment (three's own RoomEnvironment, no new dependency):
+  // soft image-based lighting that gives the white shell believable
+  // shading and the visor a subtle reflection. Built once per renderer.
+  useEffect(() => {
+    const pmrem = new THREE.PMREMGenerator(gl);
+    const room = new RoomEnvironment();
+    const env = pmrem.fromScene(room, 0.04);
+    scene.environment = env.texture;
+    scene.environmentIntensity = MATERIALS.environmentIntensity;
+    return () => {
+      if (scene.environment === env.texture) scene.environment = null;
+      env.dispose();
+      room.dispose();
+      pmrem.dispose();
+    };
+  }, [gl, scene]);
+
   return (
     <>
       {!desktopPet && <color attach="background" args={[PALETTE.backgroundNavy]} />}
