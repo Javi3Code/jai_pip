@@ -116,6 +116,59 @@ ipcMain.handle('pet:resize', (event, payload) => {
   return result.bounds;
 });
 
+/** Bounding box of the opaque (alpha > 240) pixels of an arbitrary bitmap. */
+function opaqueBoxOfSize(bmp, width) {
+  let left = Number.MAX_SAFE_INTEGER;
+  let right = -1;
+  let top = Number.MAX_SAFE_INTEGER;
+  let bottom = -1;
+  for (let i = 3; i < bmp.length; i += 4) {
+    if (bmp[i] > 240) {
+      const p = (i - 3) / 4;
+      const x = p % width;
+      const y = Math.floor(p / width);
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  return { left, right, top, bottom, w: right - left + 1, h: bottom - top + 1 };
+}
+
+/**
+ * Opaque (alpha > 240) pixel bbox of a bitmap restricted to a rect (frame
+ * pixels) — used to inspect only the mascot's clear box region of a captured
+ * frame (the UI panels outside it never confuse the read).
+ */
+function opaqueBoxInRect(bmp, width, rect) {
+  let left = Number.MAX_SAFE_INTEGER;
+  let right = -1;
+  let top = Number.MAX_SAFE_INTEGER;
+  let bottom = -1;
+  let count = 0;
+  // Only pixels whose whole square sits inside the rect (ceil/floor): the
+  // 2px gap between the clear box and the ledger must not leak the panel in.
+  const x0 = Math.max(0, Math.ceil(rect.left));
+  const x1 = Math.min(width - 1, Math.ceil(rect.right) - 1);
+  const y0 = Math.max(0, Math.ceil(rect.top));
+  const height = Math.floor(bmp.length / 4 / width);
+  const y1 = Math.min(height - 1, Math.ceil(rect.bottom) - 1);
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const i = (y * width + x) * 4;
+      if (bmp[i + 3] > 240) {
+        count++;
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+  }
+  return { left, right, top, bottom, count, w: right - left + 1, h: bottom - top + 1 };
+}
+
 /** Bounding box of the opaque (alpha > 240) pixels of a 520×480 bitmap. */
 function opaqueBox(bmp) {
   let left = Number.MAX_SAFE_INTEGER;
@@ -152,6 +205,28 @@ function isInsetOnlyShadow(shadow) {
   if (value === '' || value === 'none') return true;
   return value.split(/,(?![^(]*\))/).every((layer) => /\binset\b/.test(layer));
 }
+
+// The mascot clear box in window-local pixels at the current frame (stage
+// rect + the published --pip-orb-* clear box, both in the transformed
+// content coordinates the shrinking window clips).
+const CLEAR_RECT_SCRIPT = `(() => {
+  const stage = document.querySelector('.stage');
+  const r = stage.getBoundingClientRect();
+  const v = (name) => parseFloat(stage.style.getPropertyValue(name));
+  const baseW = parseFloat(stage.style.width) || innerWidth;
+  const baseH = parseFloat(stage.style.height) || innerHeight;
+  return {
+    left: r.left + v('--pip-orb-left'),
+    top: r.top + v('--pip-orb-top'),
+    right: r.left + v('--pip-orb-right'),
+    bottom: r.top + v('--pip-orb-bottom'),
+    orb: {
+      x: r.left + baseW / 2 + v('--pip-shift-x'),
+      y: r.top + baseH / 2 + v('--pip-shift-y'),
+    },
+    window: { width: innerWidth, height: innerHeight },
+  };
+})()`;
 
 const RECT_SCRIPT = `(target) => {
   const el = typeof target === 'string' ? document.querySelector(target) : target;
@@ -268,18 +343,31 @@ function helpers(wc) {
   };
   // Capturing an offscreen window right after a bounds change can race the
   // compositor (Electron rejects with UnknownVizError while the surface
-  // resizes): let a couple of frames present and retry the capture.
+  // resizes), and a step can advance between the capture and a separate DOM
+  // read. This retries until one capture is consistent with the clear-box
+  // rect read immediately before and after it (same window size, same
+  // transform), so the frame and its containment metrics describe the same
+  // instant.
   const captureStable = async (wc, label) => {
     let lastError = null;
-    for (let i = 0; i < 10; i++) {
-      await frames(2);
+    for (let i = 0; i < 80; i++) {
+      const before = await evaluate(CLEAR_RECT_SCRIPT);
+      let image = null;
       try {
-        const image = await wc.capturePage();
-        if (!image.isEmpty()) return image;
+        image = await wc.capturePage();
       } catch (err) {
         lastError = err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 12));
+      if (image !== null && !image.isEmpty()) {
+        const size = image.getSize();
+        // Every zampa step has a distinct window size, so a captured frame
+        // whose size matches the pre-capture window size is the same step
+        // as `before` (its clear-box rect / orb centre describe the frame).
+        if (before.window.width === size.width && before.window.height === size.height) {
+          return { image, clear: before };
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3));
     }
     throw new Error(`could not capture the ${label} frame${lastError ? `: ${lastError.message}` : ''}`);
   };
@@ -412,66 +500,155 @@ async function capturePet(win) {
     console.log(JSON.stringify({ out: PET_OUT, size, opaquePixels: opaque, bytes: fs.statSync(PET_OUT).size }));
 
     // ---------------------------------------------------------------
-    // Zampa eating effect proof (S2, wave 4): close the model panel, keep
-    // the ledger open and send a prompt. The pet window itself shrinks in
-    // small visible steps toward the mouth, the mouth opens exaggeratedly
-    // wide, the ledger is drawn into the mouth and swallowed, then the
-    // window returns to its normal size. Three frames are captured and
-    // inspected (start, mid-shrink with mouth wide, swallowed).
+    // Zampa eating effect proof (S2, wave 4 + review follow-up): close the
+    // model panel, keep the ledger open and send a prompt. The pet window
+    // shrinks in small visible steps ANCHORED ON THE BALL (the ball stays
+    // centred and whole — its clear box is contained in the window bounds at
+    // every step), the mouth opens exaggeratedly wide, the front end (the
+    // prompt ledger) collapses into the mouth and is swallowed, then the
+    // window returns to the exact pre-effect size and position. Three frames
+    // are captured and inspected (start, mid-shrink with mouth wide,
+    // swallowed), and a per-step containment invariant is asserted for every
+    // step of the shrink, the swallow and the restore.
     // ---------------------------------------------------------------
     await evaluate(`document.querySelector('.model-panel-close').click()`);
     await frames(4);
     resizeCalls.length = 0;
     const zampaStage = `document.querySelector('.stage').dataset`;
+
+    // In-page per-step probe (rAF, so it samples every step): records the
+    // tightest containment margins of the mascot clear box inside the window
+    // (innerWidth/innerHeight == the window content bounds the frame clips
+    // to), the window size, the front-end collapse progress and the prompt
+    // panel's computed collapse. Instrumentation only — no product code.
+    await evaluate(`(() => {
+      const probe = { steps: new Map(), order: [], started: false, done: false };
+      window.__zampaProbe = probe;
+      const sample = () => {
+        const stage = document.querySelector('.stage');
+        const d = stage ? stage.dataset : {};
+        if (!stage || d.zampaActive !== '1') {
+          if (probe.started) { probe.done = true; return; }
+          requestAnimationFrame(sample);
+          return;
+        }
+        probe.started = true;
+        const v = (n) => parseFloat(stage.style.getPropertyValue(n));
+        const r = stage.getBoundingClientRect();
+        const clear = {
+          left: r.left + v('--pip-orb-left'),
+          top: r.top + v('--pip-orb-top'),
+          right: r.left + v('--pip-orb-right'),
+          bottom: r.top + v('--pip-orb-bottom'),
+        };
+        const win = { width: innerWidth, height: innerHeight };
+        const margins = {
+          left: clear.left,
+          top: clear.top,
+          right: win.width - clear.right,
+          bottom: win.height - clear.bottom,
+        };
+        const panelEl = document.querySelector('.prompt-panel');
+        const cs = panelEl ? getComputedStyle(panelEl) : null;
+        const key = d.zampaPhase + ':' + d.zampaStep;
+        const rec = {
+          phase: d.zampaPhase,
+          step: Number(d.zampaStep),
+          window: win,
+          margins,
+          ball: { width: clear.right - clear.left, height: clear.bottom - clear.top },
+          front: Number(d.zampaFront || 0),
+          motion: d.zampaMotion === '1',
+          panel: cs ? { translate: cs.translate, scale: cs.scale, opacity: cs.opacity } : null,
+        };
+        const prev = probe.steps.get(key);
+        if (!prev) probe.order.push(key);
+        if (!prev || Math.min(...Object.values(margins)) < Math.min(...Object.values(prev.margins))) {
+          probe.steps.set(key, rec);
+        }
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    })()`);
+
+    const preEffectBounds = win.getBounds();
     await typeAndSend('zampa: come el frente');
 
     // Frame 1 — start: the effect just began (window almost full, mouth
-    // opening, ledger still fully visible).
+    // opening, ledger still visible, ball whole). Captured at the earliest
+    // active frame; the consistency retry may land one small step later.
     await until(
       `${zampaStage}.zampaActive === '1' && ${zampaStage}.zampaPhase === 'shrink' && Number(${zampaStage}.zampaStep) >= 1`,
       'the zampa start frame',
-      10,
+      5,
       400,
     );
-    const startImage = await captureStable(wc, 'zampa start');
+    const startFrame = await captureStable(wc, 'zampa start');
+    const startImage = startFrame.image;
+    const startClear = startFrame.clear;
     fs.writeFileSync(ZAMPA_OUT(1), startImage.toPNG());
 
-    // Frame 2 — mid-shrink with the mouth exaggerated wide.
+    // Frame 2 — mid-shrink: the window is clearly smaller, the ball is WHOLE
+    // and centred in the frame, the mouth is exaggerated wide and the front
+    // end is already being pulled into it.
     await until(
       `${zampaStage}.zampaPhase === 'shrink' && Number(${zampaStage}.zampaStep) >= 7`,
       'the zampa mid-shrink frame',
       8,
       400,
     );
-    const midImage = await captureStable(wc, 'zampa mid');
+    const midFrame = await captureStable(wc, 'zampa mid');
+    const midImage = midFrame.image;
+    const midClear = midFrame.clear;
     fs.writeFileSync(ZAMPA_OUT(2), midImage.toPNG());
     const midMetrics = await evaluate(`(() => {
       const d = document.querySelector('.stage').dataset;
-      return { phase: d.zampaPhase, step: Number(d.zampaStep), swallow: Number(d.zampaSwallow) };
+      return { phase: d.zampaPhase, step: Number(d.zampaStep), swallow: Number(d.zampaSwallow), front: Number(d.zampaFront) };
     })()`);
 
-    // Frame 3 — swallowed: the front end (ledger) is drawn into the mouth
-    // at the smallest window size.
+    // Frame 3 — swallowed: the front end (prompt ledger) has collapsed into
+    // the mouth at the smallest window size, the ball still whole.
     await until(
       `${zampaStage}.zampaPhase === 'swallow' && Number(${zampaStage}.zampaSwallow) >= 0.85`,
       'the zampa swallowed frame',
       6,
       400,
     );
-    const swallowedImage = await captureStable(wc, 'zampa swallowed');
+    const swallowedFrame = await captureStable(wc, 'zampa swallowed');
+    const swallowedImage = swallowedFrame.image;
+    const swallowedClear = swallowedFrame.clear;
     fs.writeFileSync(ZAMPA_OUT(3), swallowedImage.toPNG());
     const swallowedMetrics = await evaluate(`(() => {
       const d = document.querySelector('.stage').dataset;
-      return { phase: d.zampaPhase, step: Number(d.zampaStep), swallow: Number(d.zampaSwallow) };
+      const panel = document.querySelector('.prompt-panel');
+      const cs = panel ? getComputedStyle(panel) : null;
+      return {
+        phase: d.zampaPhase,
+        step: Number(d.zampaStep),
+        swallow: Number(d.zampaSwallow),
+        front: Number(d.zampaFront),
+        panel: cs ? { translate: cs.translate, scale: cs.scale, opacity: cs.opacity } : null,
+      };
     })()`);
 
-    // The effect completes and the window is restored to its normal size.
+    // The effect completes and the window is restored to its pre-effect
+    // size and position.
     await until(`${zampaStage}.zampaActive !== '1'`, 'the zampa restore', 20, 400);
     await frames(8);
     const restored = win.getBounds();
     const restoredStage = await evaluate(`(() => {
       const el = document.querySelector('.stage');
-      return { inlineTransform: el.style.transform, inlineWidth: el.style.width, transform: getComputedStyle(el).transform };
+      return {
+        inlineTransform: el.style.transform,
+        inlineWidth: el.style.width,
+        transform: getComputedStyle(el).transform,
+        motion: el.dataset.zampaMotion || null,
+      };
+    })()`);
+    const zampaSamples = await evaluate(`(() => {
+      const probe = window.__zampaProbe;
+      if (!probe) return null;
+      return { done: probe.done, order: probe.order, steps: probe.order.map((k) => probe.steps.get(k)) };
     })()`);
     const steps = resizeCalls.filter((c) => c.payload && c.payload.phase === 'step');
     const scales = steps.map((c) => c.payload.scale);
@@ -487,12 +664,101 @@ async function capturePet(win) {
     const restoring =
       restoreScales.every((v, i) => i === 0 || v > restoreScales[i - 1]) &&
       restoreScales[restoreScales.length - 1] === 1;
+
+    // Per-step containment invariant: the mascot clear box stays inside the
+    // window bounds at EVERY sampled step of the shrink and the swallow.
+    const shrinkSamples = zampaSamples.steps.filter((r) => r.phase === 'shrink');
+    const swallowSamples = zampaSamples.steps.filter((r) => r.phase === 'swallow');
+    const restoreSamples = zampaSamples.steps.filter((r) => r.phase === 'restore');
+    const containment = zampaSamples.steps.map((r) => ({
+      phase: r.phase,
+      step: r.step,
+      window: `${r.window.width}x${r.window.height}`,
+      margins: Object.fromEntries(Object.entries(r.margins).map(([k, v]) => [k, Math.round(v * 10) / 10])),
+      ballRatio: Math.round((r.ball.width / r.window.width) * 100) / 100,
+      front: Math.round(r.front * 100) / 100,
+      motion: r.motion,
+    }));
+    const allSamples = zampaSamples.steps;
+    const anyEscape = allSamples.some((r) => Math.min(...Object.values(r.margins)) < 0);
+    // Shrink and swallow are the "ball grows in the frame" steps: the clear
+    // box keeps a real breathing margin there. The restore returns to the
+    // solved resting dock (whose own margin is the layout's 2px inset).
+    const shrinkSwallowSamples = allSamples.filter(
+      (r) => r.phase === 'swallow' || (r.phase === 'shrink' && r.step >= 1),
+    );
+    const worstMargin = Math.min(
+      ...shrinkSwallowSamples.flatMap((r) => Object.values(r.margins)),
+    );
+    const sortedShrink = [...shrinkSamples].sort((a, b) => a.step - b.step);
+    const shrinkWindowsDecreasing = sortedShrink.every(
+      (r, i) => i === 0 || r.window.width <= sortedShrink[i - 1].window.width,
+    );
+    const ratios = sortedShrink.map((r) => r.ball.width / r.window.width);
+    const ratioGrows = ratios.every((v, i) => i === 0 || v >= ratios[i - 1] - 1e-6);
+    const sampledWindows = new Set(zampaSamples.steps.map((r) => `${r.window.width}x${r.window.height}`));
+    const mainStepSizes = new Set(sizes);
+
     const startSize = startImage.getSize();
     const midSize = midImage.getSize();
     const swallowedSize = swallowedImage.getSize();
+    // Each captured frame is inspected on the REAL pixels: the mascot clear
+    // box sits inside the frame edges, and every opaque pixel inside that
+    // clear box (the ball) stays inside the clear box — i.e. the whole ball
+    // is rendered and never clipped by a window edge in any frame.
+    const frameOpaque = [
+      { label: 'start', img: startImage, clear: startClear },
+      { label: 'mid', img: midImage, clear: midClear },
+      { label: 'swallowed', img: swallowedImage, clear: swallowedClear },
+    ].map(({ label, img, clear }) => {
+      const size = img.getSize();
+      const bitmap = img.toBitmap();
+      const clearInFrame = {
+        left: clear.left,
+        top: clear.top,
+        right: clear.right,
+        bottom: clear.bottom,
+      };
+      const clearMargins = {
+        left: clearInFrame.left,
+        top: clearInFrame.top,
+        right: size.width - clearInFrame.right,
+        bottom: size.height - clearInFrame.bottom,
+      };
+      // Real pixel proof that the ball is rendered whole in the frame: eight
+      // points around the orb centre (radius 52px, well inside the 70px
+      // body) must all be opaque — if the ball were cut by a window edge
+      // these samples would fall outside the frame (alpha 0).
+      const orbSamples = [];
+      for (let k = 0; k < 8; k++) {
+        const angle = (k * Math.PI) / 4;
+        const sx = Math.round(clear.orb.x + Math.cos(angle) * 52);
+        const sy = Math.round(clear.orb.y + Math.sin(angle) * 52);
+        const inside = sx >= 0 && sy >= 0 && sx < size.width && sy < size.height;
+        const alpha = inside ? bitmap[(sy * size.width + sx) * 4 + 3] : 0;
+        orbSamples.push({ x: sx, y: sy, alpha, inside });
+      }
+      const ballWhole = orbSamples.every((p) => p.inside && p.alpha > 240);
+      return {
+        label,
+        frame: `${size.width}x${size.height}`,
+        clearMargins: Object.fromEntries(
+          Object.entries(clearMargins).map(([k, v]) => [k, Math.round(v * 10) / 10]),
+        ),
+        ballWhole,
+        orbSamples,
+      };
+    });
+    const framesUnclipped = frameOpaque.every((f) => {
+      const clearWorst = Math.min(...Object.values(f.clearMargins));
+      return clearWorst >= 0 && f.ballWhole;
+    });
+
     console.log(JSON.stringify({
       zampa: {
         frames: { start: startSize, mid: midSize, swallowed: swallowedSize },
+        frameOpaque,
+        framesUnclipped,
         midMetrics,
         swallowedMetrics,
         resizeCalls: resizeCalls.length,
@@ -503,6 +769,14 @@ async function capturePet(win) {
         shrinkSteps: shrinkScales.length,
         restoreSteps: restoreScales.length,
         sizes,
+        perStepContainment: containment,
+        worstMargin: Math.round(worstMargin * 10) / 10,
+        anyEscape,
+        shrinkWindowsDecreasing,
+        ratioGrows,
+        probeDone: zampaSamples.done,
+        sampledEveryStep: [...mainStepSizes].every((sz) => sampledWindows.has(sz)),
+        preEffectBounds,
         restored,
         restoredStage,
         outputs: [ZAMPA_OUT(1), ZAMPA_OUT(2), ZAMPA_OUT(3)],
@@ -512,14 +786,39 @@ async function capturePet(win) {
     expect(new Set(shrinkScales).size >= 8, `expected >= 8 distinct shrink scales (got ${new Set(shrinkScales).size})`);
     expect(decreasing, 'the shrink steps must be strictly decreasing down to the small size');
     expect(restoring, 'the restore steps must be strictly increasing back to full size');
-    expect(minScale <= 0.4, `the shrink must reach a small final size (got ${minScale})`);
+    expect(minScale <= 0.5, `the shrink must reach a visibly small size (got ${minScale})`);
     expect(startSize.width > midSize.width, 'the window must visibly shrink between start and mid');
-    expect(midSize.width > swallowedSize.width || midSize.width === 198, 'the window reaches its small final size');
-    expect(swallowedSize.width <= 220 && swallowedSize.height <= 220,
-      `the swallowed frame must be at the small final size (got ${swallowedSize.width}x${swallowedSize.height})`);
-    expect(restored.width === 520 && restored.height === 480,
-      `the pet window must be restored to 520x480 (got ${restored.width}x${restored.height})`);
-    expect(restoredStage.inlineTransform === '' && restoredStage.inlineWidth === '',
+    expect(midSize.width > swallowedSize.width, 'the window reaches its small final size by the swallow');
+    // Containment invariant: the mascot clear box is inside the window bounds
+    // at EVERY sampled step of the shrink and swallow (with a margin).
+    expect(shrinkSamples.length >= 9, `expected the per-step probe to sample every shrink step (got ${shrinkSamples.length})`);
+    expect(swallowSamples.length >= 1, 'expected the per-step probe to sample the swallow');
+    expect(restoreSamples.length >= 2, 'expected the per-step probe to sample the restore');
+    expect(anyEscape === false,
+      `the mascot clear box must stay inside the window at every step (worst moving margin ${worstMargin}px)`);
+    expect(worstMargin >= 8,
+      `the mascot clear box must keep a breathing margin through the shrink and swallow (worst ${worstMargin}px)`);
+    expect(shrinkWindowsDecreasing, 'the window shrinks monotonically across the sampled steps');
+    expect(ratioGrows, 'the ball grows relative to the shrinking frame');
+    expect([...mainStepSizes].every((sz) => sampledWindows.has(sz)),
+      'every resize step size must be sampled by the probe');
+    expect(framesUnclipped, `the rendered ball must be whole and unclipped in every captured frame (${JSON.stringify(frameOpaque.map((f) => ({ label: f.label, clearMargins: f.clearMargins, ballWhole: f.ballWhole, orbSamples: f.orbSamples.map((p) => p.alpha) })))})`);
+    // The front end visibly collapses into the mouth (pulled during the
+    // shrink, gone into the mouth at the swallow).
+    expect(midMetrics.front > 0.15, `the front end must already be pulled in mid-shrink (front ${midMetrics.front})`);
+    expect(swallowedMetrics.front >= 0.85, `the front end must be swallowed into the mouth (front ${swallowedMetrics.front})`);
+    const swallowedScale = swallowedMetrics.panel ? Number(swallowedMetrics.panel.scale) : null;
+    expect(swallowedScale !== null && swallowedScale < 0.25,
+      `the prompt ledger must be collapsed into the mouth (scale ${swallowedMetrics.panel && swallowedMetrics.panel.scale})`);
+    // The restore returns to the exact pre-effect size and position.
+    expect(
+      restored.x === preEffectBounds.x &&
+        restored.y === preEffectBounds.y &&
+        restored.width === preEffectBounds.width &&
+        restored.height === preEffectBounds.height,
+      `the pet window must be restored to its exact pre-effect bounds (was ${JSON.stringify(preEffectBounds)}, got ${JSON.stringify(restored)})`,
+    );
+    expect(restoredStage.inlineTransform === '' && restoredStage.inlineWidth === '' && restoredStage.motion === null,
       'the stage motion must be cleared after the effect');
     // The normal-state proof (wave2-pet.png, captured above with the full
     // surface) stays accurate: the restored window measures 520x480 and the
@@ -679,7 +978,9 @@ async function captureBrowser(win) {
     console.log(JSON.stringify({ out: BROWSER_OUT, size, bytes: fs.statSync(BROWSER_OUT).size }));
 
     // Browser-stage zampa (S2): no pet window to resize, so the same effect
-    // runs as a CSS transform scale on the stage anchored at the mouth.
+    // runs as a CSS transform scale on the stage anchored at the ball centre
+    // (the ball stays whole and centred; the front end collapses into the
+    // mouth through --zampa-front).
     const zampaStage = `document.querySelector('.stage').dataset`;
     await typeAndSend('zampa en el navegador');
     await until(
@@ -709,7 +1010,7 @@ async function captureBrowser(win) {
     })()`);
     console.log(JSON.stringify({ browserZampa: { midStage, browserScale, afterStage } }, null, 2));
     expect(browserScale !== null && browserScale < 1 && browserScale > 0.3,
-      `the browser stage must scale down toward the mouth (got ${midTransform})`);
+      `the browser stage must scale down around the ball centre (got ${midTransform})`);
     expect(browserScale < 0.85, `the browser stage must be visibly shrunk mid-effect (got ${browserScale})`);
     expect(afterStage.inlineTransform === '', 'the browser stage scale must be cleared after the effect');
   } finally {

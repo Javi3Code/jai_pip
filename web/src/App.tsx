@@ -22,6 +22,8 @@ import {
   createZampaState,
   startZampa,
   stepZampa,
+  zampaBallCentre,
+  zampaBallShift,
   zampaMouthPoint,
   zampaPose,
   type ZampaPose,
@@ -1173,12 +1175,16 @@ export default function App() {
    * Zampa eating effect driver (S2): on every send, step the pure machine in
    * ./mascot/zampa.ts every animation frame and apply its pose:
    *  - Electron pet window: stepped `pet:resize` calls (begin/step/end) so
-   *    the window shrinks in small visible steps toward the mouth and is
-   *    restored afterwards; the stage freezes at the base viewport and shifts
-   *    so the mascot stays put on the desktop.
+   *    the window shrinks in small visible steps ANCHORED ON THE BALL (the
+   *    window shrinks about its own centre and the stage, pinned to the base
+   *    viewport, drifts the ball toward the window centre via
+   *    `zampaBallShift`) so the whole mascot clear box stays inside the
+   *    window bounds at every step — never clipped by an edge — and the
+   *    restore returns to the exact pre-effect size and position.
    *  - browser stage: the same effect as a CSS transform scale on the stage,
-   *    anchored at the mouth.
-   *  - both: `--zampa-swallow` draws the chat ledger into the mouth.
+   *    anchored at the ball centre.
+   *  - both: `--zampa-front` collapses the front end (the prompt ledger) into
+   *    the mouth while the mouth opens exaggeratedly.
    *  - reduced motion: no resize, no scale motion, a brief honest indicator.
    * The DOM is driven imperatively so the 60fps pose never re-renders the
    * canvas; React state changes only for the reduced-motion notice.
@@ -1193,15 +1199,19 @@ export default function App() {
     const baseViewport = viewportRef.current;
     const orb = layoutRef.current.orb;
     const ledger = layoutRef.current.ledger;
+    const clearBox = layoutRef.current.formClearBox;
     const mouth = zampaMouthPoint(orb);
     const ledgerCx = ledger.left + ledger.width / 2;
     const ledgerCy = ledger.top + ledger.maxHeight / 2;
-    const anchor = {
-      x: Math.min(1, Math.max(0, mouth.x / Math.max(1, baseViewport.width))),
-      y: Math.min(1, Math.max(0, mouth.y / Math.max(1, baseViewport.height))),
-    };
-    const originX = anchor.x * 100;
-    const originY = anchor.y * 100;
+    // The window shrinks anchored on the ball: the shrink is centred on the
+    // window itself (anchor 0.5, 0.5) and the stage content drifts the ball
+    // toward the window centre (`zampaBallShift`), so the clear box stays
+    // inside the window bounds at every step. The browser stage scales about
+    // the ball centre for the same read.
+    const anchor = { x: 0.5, y: 0.5 };
+    const ballCentre = zampaBallCentre(clearBox);
+    const originX = (ballCentre.x / Math.max(1, baseViewport.width)) * 100;
+    const originY = (ballCentre.y / Math.max(1, baseViewport.height)) * 100;
     const bridge = desktopPet ? (window as unknown as PetBridgeWindow).pipPet?.resize : undefined;
     let bridgeOk = typeof bridge === 'function' && !reduced;
     let lastKey = '';
@@ -1244,14 +1254,28 @@ export default function App() {
       const pose = zampaPose(state);
       zampaPoseRef.current = pose.active ? pose : null;
 
+      // The front end (the prompt ledger) collapses into the mouth across
+      // the shrink and the swallow: a little pull builds during the shrink,
+      // the swallow finishes it, and the restore brings it back.
+      const front =
+        state.phase === 'shrink'
+          ? 0.5 * pose.progress * pose.progress
+          : state.phase === 'swallow'
+            ? 0.5 + 0.5 * pose.swallow
+            : state.phase === 'restore'
+              ? pose.swallow
+              : 0;
+
       const el = stageRef.current;
       if (el) {
         el.dataset.zampaPhase = state.phase;
         el.dataset.zampaStep = String(pose.step);
         el.dataset.zampaSwallow = pose.swallow.toFixed(3);
+        el.dataset.zampaFront = front.toFixed(3);
         if (pose.active) el.dataset.zampaActive = '1';
         else delete el.dataset.zampaActive;
         el.style.setProperty('--zampa-swallow', pose.swallow.toFixed(4));
+        el.style.setProperty('--zampa-front', front.toFixed(4));
         el.style.setProperty('--zampa-dx', `${(mouth.x - ledgerCx).toFixed(2)}px`);
         el.style.setProperty('--zampa-dy', `${(mouth.y - ledgerCy).toFixed(2)}px`);
       }
@@ -1267,10 +1291,10 @@ export default function App() {
           }
         }
         // Visual stage motion: CSS transform scale in the browser stage;
-        // frozen base viewport + content shift in the Electron pet window.
+        // frozen base viewport + ball drift in the Electron pet window.
         if (el && pose.active) {
           if (!desktopPet) {
-            // Browser stage: the whole stage scales toward the mouth.
+            // Browser stage: the whole stage scales about the ball centre.
             if (pose.scale !== 1) {
               el.style.transformOrigin = `${originX.toFixed(3)}% ${originY.toFixed(3)}%`;
               el.style.transform = `scale(${pose.scale})`;
@@ -1278,23 +1302,34 @@ export default function App() {
               el.style.transform = '';
             }
           } else if (bridgeOk && pose.scale !== 1) {
-            // Electron pet window: the window itself shrinks around the
-            // mouth; pin the stage to the base viewport and shift it so the
-            // mascot stays put on the desktop while the window clips it.
+            // Electron pet window: the window shrinks about its own centre;
+            // pin the stage to the base viewport and drift the ball toward
+            // the window centre so the clear box is never clipped.
+            const shift = zampaBallShift(clearBox, baseViewport, pose.scale);
             el.style.left = '0';
             el.style.top = '0';
             el.style.right = 'auto';
             el.style.bottom = 'auto';
             el.style.width = `${baseViewport.width}px`;
             el.style.height = `${baseViewport.height}px`;
-            el.style.transform = `translate(${(-(1 - pose.scale) * mouth.x).toFixed(2)}px, ${(-(1 - pose.scale) * mouth.y).toFixed(2)}px)`;
-          } else if (!bridgeOk) {
+            el.style.transform = `translate(${shift.dx.toFixed(2)}px, ${shift.dy.toFixed(2)}px)`;
+          } else {
             // No resize bridge (e.g. an embedding without the preload
             // handler): keep the plain surface layout, never a fake shift.
             clearStageMotion();
-          } else {
-            clearStageMotion();
           }
+        }
+        // The front-end collapse only reads when the frame is really moving
+        // (a bridge-less embedding keeps the plain surface layout so its
+        // measured rects stay honest).
+        const motionOn =
+          !!el &&
+          !reduced &&
+          ((!desktopPet) || bridgeOk) &&
+          (pose.scale !== 1 || front > 0.001);
+        if (el) {
+          if (motionOn) el.dataset.zampaMotion = '1';
+          else delete el.dataset.zampaMotion;
         }
       }
 
@@ -1306,7 +1341,10 @@ export default function App() {
           delete el.dataset.zampaPhase;
           delete el.dataset.zampaStep;
           delete el.dataset.zampaSwallow;
+          delete el.dataset.zampaFront;
+          delete el.dataset.zampaMotion;
           el.style.removeProperty('--zampa-swallow');
+          el.style.removeProperty('--zampa-front');
           el.style.removeProperty('--zampa-dx');
           el.style.removeProperty('--zampa-dy');
         }
@@ -1330,6 +1368,7 @@ export default function App() {
       }
       zampaPoseRef.current = null;
       clearStageMotion();
+      if (stageRef.current) delete stageRef.current.dataset.zampaMotion;
       if (reduced) setZampaNotice(false);
     };
   }, [zampaToken, desktopPet, preview.reducedMotion]);

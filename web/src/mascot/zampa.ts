@@ -252,6 +252,45 @@ export function zampaPose(state: ZampaState): ZampaPose {
 /** The mouth's offset below the orb centre, as a fraction of the orb radius. */
 export const MOUTH_ORB_OFFSET = 0.22;
 
+/** A rectangle in viewport pixels. */
+export interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** The centre of the mascot's form clear box (the ball's bounding box). */
+export function zampaBallCentre(clearBox: Box): { x: number; y: number } {
+  return { x: clearBox.left + clearBox.width / 2, y: clearBox.top + clearBox.height / 2 };
+}
+
+/**
+ * How far the stage content drifts during the shrink so the ball stays
+ * centred in — and never clipped by — the shrinking window. The window
+ * shrinks about its own centre (the base window centre stays fixed on the
+ * desktop), so the window's centre in window-local pixels is
+ * (viewport * scale) / 2; the ball centre starts at its solved docked spot
+ * (shift 0 at rest) and drifts monotonically toward that window centre,
+ * reaching full centring at the small final size. Pure; the framing
+ * containment test proves the clear box stays inside the window bounds at
+ * every step of the shrink, swallow and restore.
+ */
+export function zampaBallShift(
+  clearBox: Box,
+  viewport: { width: number; height: number },
+  scale: number,
+): { dx: number; dy: number } {
+  if (scale >= 1) return { dx: 0, dy: 0 };
+  const centre = zampaBallCentre(clearBox);
+  const range = 1 - ZAMPA.minScale;
+  const t = range > 0 ? clamp01((1 - scale) / range) : 1;
+  return {
+    dx: ((viewport.width * scale) / 2 - centre.x) * t,
+    dy: ((viewport.height * scale) / 2 - centre.y) * t,
+  };
+}
+
 /**
  * The mascot's mouth point in viewport pixels: directly below the orb centre
  * by `MOUTH_ORB_OFFSET` of the orb's apparent radius — the point the pet

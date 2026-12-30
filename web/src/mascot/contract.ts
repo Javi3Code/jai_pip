@@ -351,8 +351,14 @@ export const ZAMPA = {
   restoreSeconds: 0.34,
   /** Number of visible steps on the way back up to full size. */
   restoreSteps: 6,
-  /** Final window/stage scale of the shrink (small but still legible). */
-  minScale: 0.38,
+  /**
+   * Final window/stage scale of the shrink: small enough that the ball
+   * visibly dominates the frame, large enough that the mascot's clear box
+   * (form + margin) ALWAYS fits inside the window — the ball is never
+   * clipped by a window edge (S2 review follow-up; proven by the framing
+   * containment test and the capture probe). At 520x480 this is 250x230.
+   */
+  minScale: 0.48,
   /** Exaggerated mouth scale target (wider than the plain eat mouth). */
   mouthOpenWide: 3.6,
   /** Reduced motion: how long the honest indicator stays, in seconds. */

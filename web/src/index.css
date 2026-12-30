@@ -1985,20 +1985,23 @@ html[data-desktop-pet] .pet-quit {
 }
 
 /* ==========================================================================
- * Zampa eating effect (S2): the front end (chat ledger) is drawn into the
- * mouth while the window/stage shrinks; the reduced-motion honest indicator
- * replaces the motion. App.tsx drives --zampa-swallow / --zampa-dx/dy.
+ * Zampa eating effect (S2): the window/stage shrinks anchored on the ball
+ * (the mascot stays whole and centred, never clipped) while the front end —
+ * the whole prompt ledger — is drawn into the mouth and swallowed. The
+ * individual `translate`/`scale` properties compose with the panel's own
+ * CSS transform (stack centring / pet none), so the collapse never fights
+ * the layout. Only applied when the frame is really moving
+ * (`data-zampa-motion`): a bridge-less embedding keeps its plain surface.
+ * The reduced-motion honest indicator replaces the motion.
  * ========================================================================== */
 
-.stage[data-zampa-active='1'] .chat-log {
-  transform:
-    translate(
-      calc(var(--zampa-dx, 0px) * var(--zampa-swallow, 0)),
-      calc(var(--zampa-dy, 0px) * var(--zampa-swallow, 0))
-    )
-    scale(calc(1 - 0.92 * var(--zampa-swallow, 0)));
-  opacity: calc(1 - 0.78 * var(--zampa-swallow, 0));
-  will-change: transform, opacity;
+.stage[data-zampa-active='1'][data-zampa-motion='1'] .prompt-panel {
+  translate:
+    calc(var(--zampa-dx, 0px) * var(--zampa-front, 0))
+    calc(var(--zampa-dy, 0px) * var(--zampa-front, 0));
+  scale: calc(1 - 0.94 * var(--zampa-front, 0));
+  opacity: calc(1 - 0.86 * var(--zampa-front, 0));
+  will-change: translate, scale, opacity;
 }
 
 /* The reduced-motion honest indicator: a brief, legible instrument notice in
