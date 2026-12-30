@@ -353,6 +353,64 @@ func TestConversationalCancellationIsNamed(t *testing.T) {
 	}
 }
 
+// blockingExecutor blocks inside Execute until ctx is cancelled, then
+// returns the context error — the cancellation lands while the proposed
+// command runs (the CLI signal test's shape), deterministically.
+type blockingExecutor struct{ entered chan struct{} }
+
+func (e *blockingExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
+	close(e.entered)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+// TestConversationalCancellationDuringCommandEmitsTerminalEvent pins the
+// cancellation contract of the conversational turn: a cancellation landing
+// while the proposed command runs kills the current command through ctx and
+// the run exits through the named cancellation — the terminal
+// SESSION_COMPLETED (error outcome, the named error) closes the event
+// stream, exactly like the plan/act turn's step boundary. The CLI signal
+// test asserts the same contract end to end; this pins it deterministically
+// (the signal's landing time is not deterministic).
+func TestConversationalCancellationDuringCommandEmitsTerminalEvent(t *testing.T) {
+	var buf bytes.Buffer
+	em := events.New("conv-cancel-session", &buf)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &scriptedProvider{replies: []string{"PROPOSE CMD: sleep 30", "done"}}
+	inner := &blockingExecutor{entered: make(chan struct{})}
+	ex := GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: inner, Events: em}
+	done := make(chan error, 1)
+	go func() {
+		_, err := RunGatedConversationalEvents(ctx, "p", fixtureRepo, p, StubResolver{}, ex, em)
+		done <- err
+	}()
+	<-inner.entered // the cancellation lands while the command runs
+	cancel()
+	err := <-done
+	if !errors.Is(err, ErrCancelled) {
+		t.Fatalf("error = %v, want the named ErrCancelled", err)
+	}
+	// The terminal event closes the stream: SESSION_COMPLETED with the
+	// error outcome carrying the named cancellation error.
+	sawTerminal := false
+	for _, ev := range parseEvents(t, buf.String()) {
+		if ev.Event != events.SessionCompleted {
+			continue
+		}
+		sawTerminal = true
+		if ev.Data["outcome"] != "error" {
+			t.Errorf("SESSION_COMPLETED outcome = %v, want %q", ev.Data["outcome"], "error")
+		}
+		if !strings.Contains(fmt.Sprint(ev.Data["error"]), "run cancelled") {
+			t.Errorf("SESSION_COMPLETED does not carry the named cancellation error: %v", ev.Data["error"])
+		}
+	}
+	if !sawTerminal {
+		t.Errorf("the cancelled turn lacks the terminal SESSION_COMPLETED (error outcome, named error):\n%s", buf.String())
+	}
+}
+
 // TestConversationalChatFailureCarriesProvenance pins the failure-path
 // provenance rule on the conversational turn: a model-call failure surfaces
 // through the named chat failure and the report carries the provider

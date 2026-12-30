@@ -192,7 +192,7 @@ func TestCliRunRetrievesMemoryContextIntoTheProviderPrompt(t *testing.T) {
 		t.Errorf("the provider prompt does not carry the retrieved memory context:\n%s", omlxLog)
 	}
 	// MEMORY_RETRIEVED: outcome ok with the retrieved size, between
-	// CONTEXT_RESOLVED and PLAN_CREATED.
+	// CONTEXT_RESOLVED and the turn's RESULT_VERIFIED.
 	evs := parseEventLog(t, logPath)
 	memEv := findLogged(t, evs, "MEMORY_RETRIEVED")
 	if memEv.Data["outcome"] != "ok" {
@@ -210,15 +210,15 @@ func TestCliRunRetrievesMemoryContextIntoTheProviderPrompt(t *testing.T) {
 			if memIdx < 0 {
 				memIdx = i
 			}
-		case "PLAN_CREATED":
+		case "RESULT_VERIFIED":
 			planIdx = i
 		}
 	}
 	if !(ctxIdx >= 0 && memIdx > ctxIdx && planIdx > memIdx) {
-		t.Errorf("event order wrong: CONTEXT_RESOLVED@%d MEMORY_RETRIEVED@%d PLAN_CREATED@%d (want ctx < memory < plan)", ctxIdx, memIdx, planIdx)
+		t.Errorf("event order wrong: CONTEXT_RESOLVED@%d MEMORY_RETRIEVED@%d RESULT_VERIFIED@%d (want ctx < memory < answer)", ctxIdx, memIdx, planIdx)
 	}
-	if !strings.Contains(out.String(), "PIP report") || !strings.Contains(out.String(), "status: ok") {
-		t.Errorf("stdout does not carry the report:\n%s", out.String())
+	if !strings.Contains(out.String(), "do the thing") {
+		t.Errorf("stdout does not carry the model's answer:\n%s", out.String())
 	}
 }
 
@@ -264,7 +264,7 @@ func TestCliRunMemoryAdapterErrorKeepsTheLoopRunning(t *testing.T) {
 	if !strings.Contains(detail, "rhiz store unreachable") {
 		t.Errorf("MEMORY_RETRIEVED error detail = %q, want it to carry the failure detail", detail)
 	}
-	if !strings.Contains(out.String(), "status: ok") {
-		t.Errorf("the loop completed but the report does not say so:\n%s", out.String())
+	if !strings.Contains(out.String(), "do the thing") {
+		t.Errorf("the loop completed but stdout does not carry the model's answer:\n%s", out.String())
 	}
 }

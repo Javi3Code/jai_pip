@@ -75,8 +75,8 @@ func writeTrustManifest(t *testing.T) string {
 // level: with the trust adapter resolved and PIP_TRUST_MANIFEST naming a
 // manifest, one run verifies the working repo through the documented public
 // CLI surface (`python3 -m istari.saruman verify <repo> --manifest
-// <manifest>`) before planning, and TRUST_VERIFIED reports outcome ok
-// between CONTEXT_RESOLVED and PLAN_CREATED.
+// <manifest>`) before the first model call, and TRUST_VERIFIED reports
+// outcome ok between CONTEXT_RESOLVED and the turn's RESULT_VERIFIED.
 func TestCliRunVerifiesTrustBeforeAnyCommand(t *testing.T) {
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing","usage":{"completion_tokens":9}}`, 0, "")
 	istariDir := fakeIstariOnPath(t, "", 0, cliIstariVerifyDoc, 0)
@@ -87,7 +87,7 @@ func TestCliRunVerifiesTrustBeforeAnyCommand(t *testing.T) {
 	t.Setenv("PIP_EVENTS", "")
 
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -113,15 +113,15 @@ func TestCliRunVerifiesTrustBeforeAnyCommand(t *testing.T) {
 			if trustIdx < 0 {
 				trustIdx = i
 			}
-		case "PLAN_CREATED":
+		case "RESULT_VERIFIED":
 			planIdx = i
 		}
 	}
 	if !(ctxIdx >= 0 && trustIdx > ctxIdx && planIdx > trustIdx) {
-		t.Errorf("event order wrong: CONTEXT_RESOLVED@%d TRUST_VERIFIED@%d PLAN_CREATED@%d (want ctx < trust < plan)", ctxIdx, trustIdx, planIdx)
+		t.Errorf("event order wrong: CONTEXT_RESOLVED@%d TRUST_VERIFIED@%d RESULT_VERIFIED@%d (want ctx < trust < answer)", ctxIdx, trustIdx, planIdx)
 	}
-	if !strings.Contains(out.String(), "PIP report") || !strings.Contains(out.String(), "status: ok") {
-		t.Errorf("stdout does not carry the report:\n%s", out.String())
+	if !strings.Contains(out.String(), "do the thing") {
+		t.Errorf("stdout does not carry the model's answer:\n%s", out.String())
 	}
 }
 
@@ -139,7 +139,7 @@ func TestCliRunTrustMismatchStopsTheRun(t *testing.T) {
 	t.Setenv("PIP_EVENTS", "")
 
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2 (loop failure; stderr: %s)", code, errBuf.String())
 	}
@@ -178,7 +178,7 @@ func TestCliRunWithoutTrustManifestSkipsHonestly(t *testing.T) {
 	t.Setenv("PIP_EVENTS", "")
 
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -190,8 +190,8 @@ func TestCliRunWithoutTrustManifestSkipsHonestly(t *testing.T) {
 	if trustEv.Data["outcome"] != "skipped" {
 		t.Errorf("TRUST_VERIFIED outcome = %v, want %q", trustEv.Data["outcome"], "skipped")
 	}
-	if !strings.Contains(out.String(), "status: ok") {
-		t.Errorf("the loop completed but the report does not say so:\n%s", out.String())
+	if !strings.Contains(out.String(), "do the thing") {
+		t.Errorf("the loop completed but stdout does not carry the model's answer:\n%s", out.String())
 	}
 }
 

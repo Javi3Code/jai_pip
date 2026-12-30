@@ -42,12 +42,14 @@ func buildPipBinary(t *testing.T) string {
 
 // TestRunSignalCancelStopsLoopWithNamedError pins S1 end to end: a running
 // loop cancelled by SIGTERM exits through the exit-2 failure path with the
-// named cancellation error (never a silent success, never a report on
-// stdout), and the completed step is preserved in the session event stream
-// (TOOL_EXECUTED ok for the first step, SESSION_COMPLETED with outcome
-// error). The cancellation arrives while the slow second step runs, so the
-// current child process is killed through ctx; a cancellation landing
-// between steps takes the same honest exit-2 path via the step boundary.
+// named cancellation error (never a silent success, never an answer on
+// stdout), and the completed proposal is preserved in the session event
+// stream (TOOL_EXECUTED ok for the first step, SESSION_COMPLETED with
+// outcome error). The conversational turn proposes the first (fast)
+// declared command, then the slow second one; the cancellation arrives
+// while the slow command runs, so the current child process is killed
+// through ctx; a cancellation landing between steps takes the same honest
+// exit-2 path via the step boundary.
 func TestRunSignalCancelStopsLoopWithNamedError(t *testing.T) {
 	bin := buildPipBinary(t)
 	marker := filepath.Join(t.TempDir(), "step-one-ran")
@@ -55,11 +57,19 @@ func TestRunSignalCancelStopsLoopWithNamedError(t *testing.T) {
 	f.Set(t, "show", fausttest.EnvDoc("show", true, fmt.Sprintf(
 		`{"name":"fixture-repo","purpose":"fixture","commands":{"a-step-one":{"cmd":"touch '%s'","cwd":"","timeout_s":30,"env":{}},"b-step-two":{"cmd":"sleep 30","cwd":"","timeout_s":30,"env":{}}}}`,
 		marker), 0), 0)
+	// The conversational turn: propose the fast command, then the slow
+	// one, then answer (the answer repeats — cancellation lands before it).
+	fakeOmlxSeqOnPath(t,
+		"PROPOSE CMD: touch '"+marker+"'",
+		"PROPOSE CMD: sleep 30",
+		"done",
+	)
+	t.Setenv("PIP_PROVIDER", "")
 
 	repo := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
 
-	cmd := exec.Command(bin, "-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands")
+	cmd := exec.Command(bin, "-prompt", "p", "-repo", repo, "-faust-bin", f.Bin())
 	cmd.Env = append(os.Environ(), "PIP_EVENT_LOG="+logPath, "PIP_EVENTS=", "PIP_EXEC_SANDBOX=0")
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
@@ -73,8 +83,8 @@ func TestRunSignalCancelStopsLoopWithNamedError(t *testing.T) {
 		_ = cmd.Process.Kill()
 	})
 
-	// Wait until the first (fast) step has completed: the loop is now at or
-	// inside the slow second step.
+	// Wait until the first (fast) proposed command has completed: the loop
+	// is now at or inside the slow second command.
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
@@ -106,7 +116,7 @@ func TestRunSignalCancelStopsLoopWithNamedError(t *testing.T) {
 	}
 
 	// The honest named cancellation outcome: exit-2 failure path, the named
-	// cancellation error on stderr, no report on stdout.
+	// cancellation error on stderr, no answer on stdout.
 	if !strings.Contains(stderr.String(), "run cancelled") {
 		t.Errorf("stderr does not carry the named cancellation error:\n%s", stderr.String())
 	}
@@ -114,9 +124,9 @@ func TestRunSignalCancelStopsLoopWithNamedError(t *testing.T) {
 		t.Errorf("stdout is not empty on a cancelled run (never a silent success):\n%s", stdout.String())
 	}
 
-	// Completed steps are preserved in the session event stream: the first
-	// step completed (TOOL_EXECUTED ok), the session completed with an error
-	// outcome.
+	// Completed proposals are preserved in the session event stream: the
+	// first step completed (TOOL_EXECUTED ok), the session completed with an
+	// error outcome.
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatalf("read event log %s: %v", logPath, err)
@@ -148,7 +158,7 @@ func TestRunSignalCancelStopsLoopWithNamedError(t *testing.T) {
 		}
 	}
 	if !sawCompletedStep {
-		t.Errorf("the completed step was lost from the event stream (completed progress is never discarded):\n%s", data)
+		t.Errorf("the completed proposal was lost from the event stream (completed progress is never discarded):\n%s", data)
 	}
 	if !sawErrorCompletion {
 		t.Errorf("the event stream lacks an error SESSION_COMPLETED:\n%s", data)

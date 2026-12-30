@@ -39,7 +39,7 @@ func TestPromptRejectsInvalidSessionIDBeforeRunning(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.CommandProvider{},
+		Provider: &serveConversationProvider{replies: []string{"stub: {{prompt}}"}},
 		Resolver: "faust",
 		FaustBin: f.Bin(),
 	})
@@ -208,7 +208,7 @@ func TestServeSessionDirOptionPersistsByDefault(t *testing.T) {
 	h, err := New(Options{
 		Dist:       t.TempDir(),
 		Repo:       fixtureRepo,
-		Provider:   agent.StubProvider{},
+		Provider:   &serveConversationProvider{replies: []string{"stub: {{prompt}}"}},
 		Resolver:   "stub",
 		SessionDir: stateDir,
 	})
@@ -234,13 +234,20 @@ func TestServeSessionDirOptionPersistsByDefault(t *testing.T) {
 // --- E1-d: continuing a session preserves the prior conversation ---
 
 // newSessionDirHandler builds a stub-wiring handler with the SessionDir
-// option declared (the CLI's resolved session state directory).
+// option declared (the CLI's resolved session state directory). The
+// conversation stand-in proposes two commands and then answers the prompt
+// echoed back, so the continued run's record carries its own executed
+// proposals and the response carries the new prompt.
 func newSessionDirHandler(t *testing.T, stateDir string) http.Handler {
 	t.Helper()
 	h, err := New(Options{
-		Dist:       t.TempDir(),
-		Repo:       fixtureRepo,
-		Provider:   agent.StubProvider{},
+		Dist: t.TempDir(),
+		Repo: fixtureRepo,
+		Provider: &serveConversationProvider{replies: []string{
+			"PROPOSE CMD: step one",
+			"PROPOSE CMD: step two",
+			"stub: {{prompt}}",
+		}},
 		Resolver:   "stub",
 		SessionDir: stateDir,
 	})
@@ -307,9 +314,13 @@ func TestPromptContinuesCompletedSessionPreservingContext(t *testing.T) {
 			t.Errorf("record prompt lacks the prior context %q:\n%s", want, got.Prompt)
 		}
 	}
-	// The record is the new run's own: completed, with the new run's plan.
-	if got.Status != session.StatusCompleted || got.LastCompleted != 2 || len(got.Results) != 3 {
-		t.Errorf("record = %+v, want the new run completed with its own 3 steps", got)
+	// The record is the new run's own: completed, with the new run's own
+	// executed proposals as its plan.
+	if got.Status != session.StatusCompleted || got.LastCompleted != 1 || len(got.Results) != 2 {
+		t.Errorf("record = %+v, want the new run completed with its own 2 executed proposals", got)
+	}
+	if len(got.Plan) != 2 || got.Plan[0] != "step one" || got.Plan[1] != "step two" {
+		t.Errorf("record plan = %q, want the new run's own 2 proposals", got.Plan)
 	}
 	if got.SessionID != "sess-cont" {
 		t.Errorf("record session id = %q, want the continued session id", got.SessionID)

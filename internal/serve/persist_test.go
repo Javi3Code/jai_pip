@@ -29,7 +29,21 @@ import (
 func TestServePersistsSessionStateUnderCancelHandle(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv("PIP_SESSION_DIR", stateDir)
-	h := newTestHandler(t, t.TempDir())
+	// The stand-in proposes two commands before answering: the record
+	// carries those executed proposals as its plan.
+	h, err := New(Options{
+		Dist: t.TempDir(),
+		Repo: fixtureRepo,
+		Provider: &serveConversationProvider{replies: []string{
+			"PROPOSE CMD: step one",
+			"PROPOSE CMD: step two",
+			"stub: {{prompt}}",
+		}},
+		Resolver: "stub",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 
 	rec := postPrompt(t, h, `{"prompt":"p","session":"sess-persist"}`)
 	if rec.Code != http.StatusOK {
@@ -55,14 +69,14 @@ func TestServePersistsSessionStateUnderCancelHandle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got.Status != session.StatusCompleted || got.LastCompleted != 2 || len(got.Results) != 3 {
-		t.Errorf("record = %+v, want completed/2/3 results (StubProvider has 3 steps)", got)
+	if got.Status != session.StatusCompleted || got.LastCompleted != 1 || len(got.Results) != 2 {
+		t.Errorf("record = %+v, want completed/1/2 results (the stand-in proposes 2 commands)", got)
 	}
 	if got.SessionID != "sess-persist" || got.Repo != fixtureRepo || got.Prompt != "p" {
 		t.Errorf("record identity wrong: %+v", got)
 	}
-	if len(got.Plan) != 3 {
-		t.Errorf("record plan = %q, want the 3 plan steps", got.Plan)
+	if len(got.Plan) != 2 || got.Plan[0] != "step one" || got.Plan[1] != "step two" {
+		t.Errorf("record plan = %q, want the 2 executed proposals", got.Plan)
 	}
 }
 

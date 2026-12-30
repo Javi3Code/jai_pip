@@ -245,14 +245,14 @@ func TestPackagedBinaryRunsHermetic(t *testing.T) {
 	beforeFake := snapshotTree(t, fakeDir)
 
 	exit, stdout, stderr := runPackaged(t, bin, cwd, home, tmp, fakeDir,
-		[]string{"PIP_EXEC_SANDBOX=0"}, // explicit opt-out: the fixture command runs through the local shell
-		"-prompt", "p", "-repo", repo, "-resolver", "faust", "-provider", "commands", "-faust-bin", fakeBin)
+		[]string{"PIP_EXEC_SANDBOX=0"}, // explicit opt-out: the proposed command runs through the local shell
+		"-prompt", "p", "-repo", repo, "-resolver", "faust", "-provider", "echo", "-faust-bin", fakeBin)
 
 	if exit != 0 {
 		t.Fatalf("exit code = %d, want 0 (stdout: %s, stderr: %s)", exit, stdout, stderr)
 	}
-	if !strings.Contains(stdout, "PIP report") || !strings.Contains(stdout, "status: ok") {
-		t.Errorf("stdout does not carry the report:\n%s", stdout)
+	if !strings.Contains(stdout, "echo: p") {
+		t.Errorf("stdout does not carry the model's answer:\n%s", stdout)
 	}
 	// The contract really resolved through the fake faust harness.
 	calls, err := os.ReadFile(filepath.Join(fakeDir, "calls.log"))
@@ -319,11 +319,11 @@ func TestPackagedBinaryScrubbedEnvReadsNoHiddenState(t *testing.T) {
 	}
 	beforeRepo := snapshotTree(t, repo)
 	exit, stdout, stderr := runPackaged(t, bin, cwd, home, tmp, fakeDir, hostile,
-		"-prompt", "p", "-repo", repo, "-resolver", "faust", "-provider", "commands", "-faust-bin", fakeBin)
+		"-prompt", "p", "-repo", repo, "-resolver", "faust", "-provider", "echo", "-faust-bin", fakeBin)
 	if exit != 0 {
 		t.Fatalf("hostile-env run exit code = %d, want 0 (stdout: %s, stderr: %s)", exit, stdout, stderr)
 	}
-	if !strings.Contains(stdout, "status: ok") {
+	if !strings.Contains(stdout, "echo: p") {
 		t.Errorf("hostile-env run did not complete:\n%s", stdout)
 	}
 	if diffs := diffSnapshots(beforeRepo, snapshotTree(t, repo)); len(diffs) > 0 {
@@ -337,7 +337,7 @@ func TestPackagedBinaryScrubbedEnvReadsNoHiddenState(t *testing.T) {
 	// binary from hidden host state — it fails honestly with exit 2
 	// naming the unrunnable binary.
 	exit, _, stderr = runPackaged(t, bin, cwd, home, tmp, fakeDir, nil,
-		"-prompt", "p", "-repo", repo, "-resolver", "faust", "-provider", "commands")
+		"-prompt", "p", "-repo", repo, "-resolver", "faust", "-provider", "echo")
 	if exit != 2 {
 		t.Fatalf("no-faust-bin run exit code = %d, want 2 (stderr: %s)", exit, stderr)
 	}

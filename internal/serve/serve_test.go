@@ -63,14 +63,16 @@ func decodePrompt(t *testing.T, rec *httptest.ResponseRecorder) apiResponse {
 	return pr
 }
 
-// newTestHandler builds a handler for the stub wiring (deterministic stub
-// provider + stub resolver) against the fixture repo.
+// newTestHandler builds a handler for the stub wiring (deterministic
+// conversation stand-in + stub resolver) against the fixture repo. The
+// stand-in answers the prompt echoed back (the conversational turn's
+// answer), so the served response carries the owner's prompt.
 func newTestHandler(t *testing.T, dist string) http.Handler {
 	t.Helper()
 	h, err := New(Options{
 		Dist:     dist,
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"stub: {{prompt}}"}},
 		Resolver: "stub",
 	})
 	if err != nil {
@@ -80,8 +82,10 @@ func newTestHandler(t *testing.T, dist string) http.Handler {
 }
 
 // TestPromptHappyPathStubWiring pins the happy path at the HTTP level:
-// a typed prompt reaches the mini loop (stub wiring) and the loop's report
-// comes back as {"ok": true, "response": ..., "exitCode": 0} with HTTP 200.
+// a typed prompt reaches the conversational turn (stub wiring) and the
+// model's answer comes back as {"ok": true, "response": ..., "exitCode":
+// 0} with HTTP 200 — the response string is the answer, never the
+// deterministic report.
 func TestPromptHappyPathStubWiring(t *testing.T) {
 	h := newTestHandler(t, t.TempDir())
 	rec := postPrompt(t, h, `{"prompt":"add a greeting"}`)
@@ -98,30 +102,29 @@ func TestPromptHappyPathStubWiring(t *testing.T) {
 	if pr.ExitCode != 0 {
 		t.Errorf("exitCode = %d, want 0", pr.ExitCode)
 	}
-	if !strings.Contains(pr.Response, "PIP report") {
-		t.Errorf("response does not carry the loop report:\n%s", pr.Response)
-	}
-	if !strings.Contains(pr.Response, "add a greeting") {
-		t.Errorf("response does not carry the prompt:\n%s", pr.Response)
-	}
-	if !strings.Contains(pr.Response, "provider: stub") {
-		t.Errorf("response does not name the stub provider:\n%s", pr.Response)
+	if pr.Response != "stub: add a greeting" {
+		t.Errorf("response = %q, want the model's answer %q (not the deterministic report)", pr.Response, "stub: add a greeting")
 	}
 }
 
-// TestPromptHappyPathFaustWiringWithFakeFaust pins the production wiring at
-// the HTTP level: the declared commands provider + faust resolver runs the
-// loop through the fake jai_faust harness — the contract resolves through
-// `show`, the plan step is the declared command, and every command line
-// passes the guard gate (`guard --stage pre-tool` is recorded).
+// TestPromptHappyPathFaustWiringWithFakeFaust pins the production wiring
+// at the HTTP level: the conversational turn through the faust resolver —
+// the contract resolves through `show`, the model proposes a command, the
+// command line passes the guard gate (`guard --stage pre-tool` is
+// recorded) and runs through the gated executor, the honest observation
+// rides back to the model, and the answer comes back as the response.
 func TestPromptHappyPathFaustWiringWithFakeFaust(t *testing.T) {
-	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the fixture command runs through the local shell
+	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the proposed command runs through the local shell
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"fixture-repo","purpose":"fixture","commands":{"greet":{"cmd":"echo hello-from-fixture","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
+	p := &serveConversationProvider{replies: []string{
+		"PROPOSE CMD: echo hello-from-fixture",
+		"The command said hello-from-fixture; all good.",
+	}}
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.CommandProvider{},
+		Provider: p,
 		Resolver: "faust",
 		FaustBin: f.Bin(),
 	})
@@ -137,10 +140,7 @@ func TestPromptHappyPathFaustWiringWithFakeFaust(t *testing.T) {
 		t.Fatalf("ok = %v, exitCode = %d, want true/0 (error: %q)", pr.OK, pr.ExitCode, pr.Error)
 	}
 	if !strings.Contains(pr.Response, "hello-from-fixture") {
-		t.Errorf("response does not carry the gated command output:\n%s", pr.Response)
-	}
-	if !strings.Contains(pr.Response, "provider: commands") {
-		t.Errorf("response does not name the commands provider:\n%s", pr.Response)
+		t.Errorf("response does not carry the model's answer naming the command output:\n%s", pr.Response)
 	}
 	// The guard gate really ran: the fake faust recorded the verdict call.
 	calls := f.Calls(t)
@@ -153,6 +153,16 @@ func TestPromptHappyPathFaustWiringWithFakeFaust(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the guard gate never ran; faust calls:\n%s", strings.Join(calls, "\n"))
+	}
+	// The command really ran through the gated seam and its observation
+	// rode back to the model: the second conversation carries the honest
+	// observation of the executed proposal.
+	if len(p.conversations) != 2 || len(p.conversations[1]) != 3 {
+		t.Fatalf("conversations = %+v, want the proposal then the observation fed back", p.conversations)
+	}
+	obs := p.conversations[1][2]
+	if obs.Role != "observation" || !strings.Contains(obs.Text, "hello-from-fixture") {
+		t.Errorf("observation does not carry the gated command output:\n%+v", obs)
 	}
 }
 
@@ -444,31 +454,42 @@ func (a *serveKeyedMemoryAdapter) Context(_ context.Context, query string, _ int
 // serveProbeProvider pins the cross-request memory-context leak rule at
 // the serve seam: one shared provider instance serves every concurrent
 // request (the `pip serve` wiring), and it records the memory context
-// observed at every Plan/Act call — through the request's own per-call
+// observed at every Converse call — through the request's own per-call
 // context — keyed by the request's prompt. Its barriers force the maximal
 // overlap: every request completes its retrieval and its context is in
-// flight BEFORE any provider call reads one. Run under `go test -race`,
+// flight BEFORE any model call reads one. Run under `go test -race`,
 // the probe also catches any unsynchronized concurrent mutation of the
 // shared provider state.
 type serveProbeProvider struct {
 	mu       sync.Mutex
-	observed map[string][]string // prompt -> memory contexts observed (Plan and Act)
-	inPlan   chan string         // barrier: a request entered Plan (carries its prompt)
-	release  chan struct{}       // closed by the test once every request reached Plan
+	observed map[string][]string // prompt -> memory contexts observed (Converse)
+	inPlan   chan string         // barrier: a request entered Converse (carries its prompt)
+	release  chan struct{}       // closed by the test once every request reached Converse
 }
 
 func (p *serveProbeProvider) Name() string { return "serve-probe" }
 
 func (p *serveProbeProvider) Plan(ctx context.Context, prompt string, _ agent.Contract) ([]string, error) {
-	p.inPlan <- prompt
-	<-p.release
-	p.observe(prompt, agent.MemoryContext(ctx))
-	return []string{"step one"}, nil
+	return nil, fmt.Errorf("serve-probe: not a plan provider")
 }
 
 func (p *serveProbeProvider) Act(ctx context.Context, prompt string, step string) (string, error) {
 	p.observe(prompt, agent.MemoryContext(ctx))
 	return "done: " + step, nil
+}
+
+func (p *serveProbeProvider) Converse(ctx context.Context, system string, messages []agent.Message) (string, error) {
+	prompt := ""
+	for _, m := range messages {
+		if m.Role == "user" {
+			prompt = m.Text
+			break
+		}
+	}
+	p.inPlan <- prompt
+	<-p.release
+	p.observe(prompt, agent.MemoryContext(ctx))
+	return "done: " + prompt, nil
 }
 
 func (p *serveProbeProvider) observe(prompt, seen string) {
@@ -513,7 +534,7 @@ func TestServeConcurrentPromptRequestsKeepMemoryContextPerRequest(t *testing.T) 
 			recs[i] = rec
 		}(i)
 	}
-	// Wait until every concurrent request reached Plan: every retrieval
+	// Wait until every concurrent request reached Converse: every retrieval
 	// completed and every context reached the shared provider.
 	arrivals := make(map[string]bool, serveProbeRequests)
 	for i := 0; i < serveProbeRequests; i++ {
@@ -521,12 +542,12 @@ func TestServeConcurrentPromptRequestsKeepMemoryContextPerRequest(t *testing.T) 
 		case got := <-p.inPlan:
 			arrivals[got] = true
 		case <-time.After(30 * time.Second):
-			t.Fatalf("only %d of %d concurrent requests reached Plan", i, serveProbeRequests)
+			t.Fatalf("only %d of %d concurrent requests reached Converse", i, serveProbeRequests)
 		}
 	}
 	for i := 0; i < serveProbeRequests; i++ {
 		if !arrivals[fmt.Sprintf("concurrent prompt %d", i)] {
-			t.Fatalf("request %d never reached Plan", i)
+			t.Fatalf("request %d never reached Converse", i)
 		}
 	}
 	close(p.release)

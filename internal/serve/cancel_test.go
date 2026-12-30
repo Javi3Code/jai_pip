@@ -12,6 +12,7 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,10 +22,11 @@ import (
 	"github.com/Javi3Code/jai_pip/internal/agent"
 )
 
-// blockingProvider blocks every Act until the run context is cancelled or
-// release closes — the fake step analogue of a running command that ctx
-// kills. It signals the step it entered on entered (buffered, never blocks
-// the loop).
+// blockingProvider blocks every Converse call until the run context is
+// cancelled or release closes — the fake model-call analogue of a running
+// command that ctx kills (the conversational turn blocks on the model
+// call, the harness seam's front door). It signals the prompt it entered
+// on entered (buffered, never blocks the loop).
 type blockingProvider struct {
 	entered chan string
 	release chan struct{}
@@ -33,19 +35,30 @@ type blockingProvider struct {
 func (p *blockingProvider) Name() string { return "blocking" }
 
 func (p *blockingProvider) Plan(ctx context.Context, prompt string, c agent.Contract) ([]string, error) {
-	return []string{"step one", "step two"}, nil
+	return nil, fmt.Errorf("blocking provider is not a plan provider")
 }
 
 func (p *blockingProvider) Act(ctx context.Context, prompt string, step string) (string, error) {
+	return "done: " + step, nil
+}
+
+func (p *blockingProvider) Converse(ctx context.Context, system string, messages []agent.Message) (string, error) {
+	prompt := ""
+	for _, m := range messages {
+		if m.Role == "user" {
+			prompt = m.Text
+			break
+		}
+	}
 	select {
-	case p.entered <- step:
+	case p.entered <- prompt:
 	default:
 	}
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-p.release:
-		return "done: " + step, nil
+		return "done: " + prompt, nil
 	}
 }
 
@@ -76,8 +89,8 @@ func decodeCancel(t *testing.T, rec *httptest.ResponseRecorder) cancelResult {
 	return cr
 }
 
-// newBlockingHandler builds a stub-wiring handler whose provider blocks
-// every step until released or cancelled.
+// newBlockingHandler builds a stub-wiring handler whose model calls
+// block until released or cancelled.
 func newBlockingHandler(t *testing.T, p *blockingProvider) http.Handler {
 	t.Helper()
 	h, err := New(Options{
@@ -103,7 +116,8 @@ func TestServeCancelCancelsRunningRun(t *testing.T) {
 	defer close(p.release)
 	h := newBlockingHandler(t, p)
 
-	// Start a run under a declared session id; it blocks on its first step.
+	// Start a run under a declared session id; it blocks on its first
+	// model call.
 	type promptResult struct{ rec *httptest.ResponseRecorder }
 	promptDone := make(chan promptResult, 1)
 	go func() {
@@ -115,12 +129,12 @@ func TestServeCancelCancelsRunningRun(t *testing.T) {
 		promptDone <- promptResult{rec}
 	}()
 	select {
-	case step := <-p.entered:
-		if step != "step one" {
-			t.Fatalf("the run entered step %q, want step one", step)
+	case prompt := <-p.entered:
+		if prompt != "p" {
+			t.Fatalf("the run entered the model call for prompt %q, want %q", prompt, "p")
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("the run never started its first step")
+		t.Fatal("the run never started its first model call")
 	}
 
 	// Cancel the running run: an honest success, the exact frozen envelope.
@@ -257,7 +271,7 @@ func TestServePromptSessionBusyIsHonest(t *testing.T) {
 	select {
 	case <-p.entered:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the first run never started its first step")
+		t.Fatal("the first run never started its first model call")
 	}
 
 	// The same session id declared by a second concurrent run: refused

@@ -221,6 +221,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -462,8 +463,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// the run shells out to omlx-client (failing honestly with exit 2
 		// when it is unavailable), and other connectors bring their own
 		// execution behavior. Kept for tests that need a faust-free contract
-		// source.
-		rep, err = agent.RunEventsPersisted(ctx, *prompt, *repo, p, agent.StubResolver{}, em, st, sessionID, resolved.Memory, tv)
+		// source. The conversational turn (T1c, S1): the connector is driven
+		// as a normal agent through the ConversationProvider seam and the
+		// answer is the response.
+		rep, err = agent.RunConversationalEventsPersisted(ctx, *prompt, *repo, p, agent.StubResolver{}, em, st, sessionID, resolved.Memory, tv)
 	case "faust":
 		// Production wiring: faust-backed contract resolver, and every
 		// command line the loop executes passes the guard gate first. The
@@ -488,14 +491,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Inner:  inner,
 			Events: em,
 		}
-		rep, err = agent.RunGatedEventsPersisted(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, resolved.Memory, tv)
+		rep, err = agent.RunGatedConversationalEventsPersisted(ctx, *prompt, *repo, p, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, resolved.Memory, tv)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pip: %v\n", err)
 		return 2
 	}
-	fmt.Fprint(stdout, rep.Render())
+	// The response the user reads is the model's answer (T1c, S1): the
+	// conversational turn ends on the reply without a proposal, and that
+	// answer is printed — never the deterministic report. The exit codes
+	// stay exactly as they are (0 ok, 1 usage, 2 loop failure).
+	writeAnswer(stdout, rep.Answer)
 	return 0
+}
+
+// writeAnswer writes the model's answer to the given writer with exactly
+// one trailing newline (an empty answer writes nothing — the honest none
+// state of a reply that carried no text).
+func writeAnswer(w io.Writer, answer string) {
+	if answer == "" {
+		return
+	}
+	if !strings.HasSuffix(answer, "\n") {
+		answer += "\n"
+	}
+	fmt.Fprint(w, answer)
 }
 
 // runServe runs the `pip serve` subcommand: the browser prompt shell bridge.

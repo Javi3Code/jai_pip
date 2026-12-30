@@ -19,17 +19,19 @@ const fixtureRepo = "../../internal/agent/testdata/fixture-repo"
 const fakeOmlxScriptRel = "../../internal/provider/testdata/fake_omlx_client.sh"
 const fakeRhizScriptRel = "../../internal/memory/testdata/fake_rhiz.sh"
 
+// TestRunSuccess pins the conversational contract at the CLI level (T1c,
+// S1): `pip -prompt` runs the normal-agent turn and stdout is the model's
+// answer — the deterministic report is gone from the response surface.
+// The echo connector answers the prompt echoed back, so the exact stdout
+// is the answer plus its trailing newline.
 func TestRunSuccess(t *testing.T) {
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "PIP report") {
-		t.Errorf("stdout does not contain the report:\n%s", out.String())
-	}
-	if !strings.Contains(out.String(), "add a greeting") {
-		t.Errorf("stdout does not contain the prompt:\n%s", out.String())
+	if out.String() != "echo: add a greeting\n" {
+		t.Errorf("stdout = %q, want the model's answer %q (not the deterministic report)", out.String(), "echo: add a greeting\n")
 	}
 }
 
@@ -67,15 +69,15 @@ func TestRunLoopFailureOnMissingRepo(t *testing.T) {
 }
 
 // TestRunDeterministicStdout pins the CLI-level determinism contract: same
-// input must produce byte-identical stdout.
+// input must produce byte-identical stdout (the model's answer).
 func TestRunDeterministicStdout(t *testing.T) {
 	var out1, err1 bytes.Buffer
-	code1 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out1, &err1)
+	code1 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo"}, &out1, &err1)
 	if code1 != 0 {
 		t.Fatalf("first run exit code = %d, want 0 (stderr: %s)", code1, err1.String())
 	}
 	var out2, err2 bytes.Buffer
-	code2 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out2, &err2)
+	code2 := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo"}, &out2, &err2)
 	if code2 != 0 {
 		t.Fatalf("second run exit code = %d, want 0 (stderr: %s)", code2, err2.String())
 	}
@@ -110,19 +112,45 @@ func set(t *testing.T, dir, cmd, stdout string, exit int) {
 	}
 }
 
+// TestRunFaustResolverEndToEnd pins the production wiring end to end at
+// the CLI level: the default connector + faust resolver + guard gate —
+// the conversational turn resolves the contract through `show`, the model
+// proposes a command, every command line passes the guard gate
+// (`guard --stage pre-tool` runs) and executes through the gated executor,
+// the observation rides back to the model, and the answer is the response.
 func TestRunFaustResolverEndToEnd(t *testing.T) {
-	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the fixture command runs through the local shell
+	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the proposed command runs through the local shell
 	bin := fakeFaust(t)
+	fakeOmlxSeqOnPath(t,
+		"PROPOSE CMD: echo hello-from-fixture",
+		"The command said hello-from-fixture; all good.",
+	)
+	t.Setenv("PIP_PROVIDER", "")
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", bin, "-provider", "commands"}, &out, &errBuf)
+	// No -resolver flag: the faust wiring is the production default.
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-faust-bin", bin}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
 	if !strings.Contains(out.String(), "hello-from-fixture") {
-		t.Errorf("stdout does not contain the gated command output:\n%s", out.String())
+		t.Errorf("stdout does not carry the model's answer naming the command output:\n%s", out.String())
 	}
-	if !strings.Contains(out.String(), "provider: commands") {
-		t.Errorf("stdout does not name the command provider:\n%s", out.String())
+	// The guard gate really ran: the fake faust recorded the verdict call.
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_FAUST_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read faust calls.log: %v", err)
+	}
+	if !strings.Contains(string(data), "guard --stage pre-tool") {
+		t.Errorf("the guard gate never ran; faust calls:\n%s", data)
+	}
+	// The transport served the conversational turn and the honest
+	// observation rode back to the model (the second chat call carries it).
+	omlxLog, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read omlx calls.log: %v", err)
+	}
+	if !strings.Contains(string(omlxLog), "exited 0") || !strings.Contains(string(omlxLog), "hello-from-fixture") {
+		t.Errorf("the observation of the gated command never rode back to the model:\n%s", omlxLog)
 	}
 }
 
@@ -179,6 +207,36 @@ func fakeOmlxClientOnPath(t *testing.T, chatOut string, chatExit int, chatErr st
 	}
 }
 
+// fakeOmlxSeqOnPath installs the fake omlx-client answering the given
+// chat envelopes in order — the conversational turn calls the transport
+// once per step (proposal, observation, answer) — at the front of PATH;
+// invocations beyond the scripted envelopes repeat the last one. The fake
+// directory is prepended (it wins) and the rest of PATH stays intact.
+func fakeOmlxSeqOnPath(t *testing.T, texts ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("FAKE_OMLX_DIR", dir)
+	src, err := filepath.Abs(fakeOmlxScriptRel)
+	if err != nil {
+		t.Fatalf("resolve fake omlx-client script: %v", err)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read fake omlx-client script: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "omlx-client"), data, 0o755); err != nil {
+		t.Fatalf("write fake omlx-client: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for i, text := range texts {
+		env := fmt.Sprintf(`{"model":"fake-model","text":%q,"usage":{"completion_tokens":9}}`, text)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("chat.seq.%d", i+1)), []byte(env), 0o644); err != nil {
+			t.Fatalf("write chat.seq.%d: %v", i+1, err)
+		}
+	}
+	set(t, dir, "chat", "", 0)
+}
+
 // TestRunDefaultConnectorMissingOmlxClient pins the honesty rule: with
 // nothing declared, the default connector name jai_inference resolves to
 // the jai-inference omlx-client transport; when omlx-client is missing the
@@ -226,11 +284,12 @@ func TestRunDefaultConnectorOmlxClientUnavailableUnderFaust(t *testing.T) {
 }
 
 func TestRunFaustBinEnvVar(t *testing.T) {
-	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the fixture command runs through the local shell
 	bin := fakeFaust(t)
 	t.Setenv("PIP_FAUST_BIN", bin)
+	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"done","usage":{"completion_tokens":9}}`, 0, "")
+	t.Setenv("PIP_PROVIDER", "")
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-provider", "commands"}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -264,49 +323,90 @@ func TestRunFaustBinFlagOverridesEnv(t *testing.T) {
 	}
 }
 
+// TestRunGuardDenyBlocksCommand pins the guard-deny contract under the
+// conversational turn: the denied command never runs (the gate blocks it
+// — the harness boundary is unchanged), and the denial rides back to the
+// model as an honest observation instead of aborting the run (S3): the
+// turn ends on the model's answer.
 func TestRunGuardDenyBlocksCommand(t *testing.T) {
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"fixture-repo","commands":{"mark":{"cmd":"touch pip-deny-marker","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
 	f.Set(t, "guard", fausttest.GuardDoc("deny", 5), 5)
+	fakeOmlxSeqOnPath(t,
+		"PROPOSE CMD: touch pip-deny-marker",
+		"Understood — the guard denied it, so I will not run it.",
+	)
+	t.Setenv("PIP_PROVIDER", "")
 
 	repo := t.TempDir()
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands"}, &out, &errBuf)
-	if code != 2 {
-		t.Fatalf("exit code = %d, want 2 (loop failure on deny; stderr: %s)", code, errBuf.String())
+	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin()}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 — a denial is an observation, never an abort (S3) (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "denied") {
-		t.Errorf("stderr does not name the deny:\n%s", errBuf.String())
+	if !strings.Contains(out.String(), "guard denied it") {
+		t.Errorf("stdout does not carry the model's answer after the denial:\n%s", out.String())
 	}
 	if _, statErr := os.Stat(filepath.Join(repo, "pip-deny-marker")); !os.IsNotExist(statErr) {
 		t.Fatalf("denied command ran anyway: marker exists (stat err: %v)", statErr)
 	}
+	// The guard gate really ran: the verdict call is recorded.
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_FAUST_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read faust calls.log: %v", err)
+	}
+	if !strings.Contains(string(data), "guard --stage pre-tool") {
+		t.Errorf("the guard gate never ran; faust calls:\n%s", data)
+	}
 }
 
-// TestRunGuardNotOkEnvelopeFailsClosed pins the envelope ok check at the
-// CLI level: a guard response with exit 0 but envelope ok=false fails the
-// loop with
-// exit 2, naming the guard — the command never runs.
-func TestRunGuardNotOkEnvelopeFailsClosed(t *testing.T) {
+// TestRunGuardNotOkEnvelopeBlocksCommand pins the envelope ok check at the
+// CLI level under the conversational turn: a guard response with exit 0
+// but envelope ok=false blocks the command (the command never runs) — and
+// the failure rides back to the model as an honest observation naming the
+// guard (S3): the turn ends on the model's answer, and the event stream
+// records the failed proposal.
+func TestRunGuardNotOkEnvelopeBlocksCommand(t *testing.T) {
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"fixture-repo","commands":{"mark":{"cmd":"touch pip-notok-marker","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
 	doc := `{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool","decision":"allow","violations":[],"limits":[],"next":[],"provenance":"declared"},"warnings":[],"error":{"code":"guard_violations","message":"inconsistent envelope","retryable":false},"meta":{"exit_code":0},"next":[]}`
 	f.Set(t, "guard", doc, 0)
+	fakeOmlxSeqOnPath(t,
+		"PROPOSE CMD: touch pip-notok-marker",
+		"The guard envelope was not ok; noted.",
+	)
+	t.Setenv("PIP_PROVIDER", "")
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	t.Setenv("PIP_EVENT_LOG", logPath)
+	t.Setenv("PIP_EVENTS", "")
 
 	repo := t.TempDir()
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands"}, &out, &errBuf)
-	if code != 2 {
-		t.Fatalf("exit code = %d, want 2 (loop failure on not-ok guard envelope; stderr: %s)", code, errBuf.String())
-	}
-	if !strings.Contains(errBuf.String(), "guard") {
-		t.Errorf("stderr does not name the guard:\n%s", errBuf.String())
+	code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin()}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 — the failure is an observation, never an abort (S3) (stderr: %s)", code, errBuf.String())
 	}
 	if _, statErr := os.Stat(filepath.Join(repo, "pip-notok-marker")); !os.IsNotExist(statErr) {
 		t.Fatalf("command ran despite the not-ok guard envelope: marker exists (stat err: %v)", statErr)
 	}
-	if out.Len() != 0 {
-		t.Errorf("stdout not empty on loop failure: %q", out.String())
+	if !strings.Contains(out.String(), "guard envelope was not ok") {
+		t.Errorf("stdout does not carry the model's answer after the failed gate:\n%s", out.String())
+	}
+	// The event stream records the failed proposal, naming the guard.
+	sawGuardError := false
+	for _, ev := range parseEventLog(t, logPath) {
+		if ev.Event != "TOOL_EXECUTED" {
+			continue
+		}
+		if ev.Data["outcome"] == "error" {
+			detail, _ := ev.Data["error"].(string)
+			if strings.Contains(detail, "guard") {
+				sawGuardError = true
+			}
+		}
+	}
+	if !sawGuardError {
+		t.Error("the event stream lacks a TOOL_EXECUTED error naming the guard")
 	}
 }
 
@@ -398,32 +498,30 @@ func TestRunConfigSubcommandUsageErrors(t *testing.T) {
 
 // TestRunDeclaredConnectorSwapChangesProvider proves the connector-swap exit
 // criterion at the CLI level: declaring connector A vs connector B changes the
-// provider in the report with NO code change in the loop — the same loop
-// code runs both times; only the declared connector differs.
+// model's answer with NO code change in the loop — the same loop code runs
+// both times; only the declared connector differs.
 func TestRunDeclaredConnectorSwapChangesProvider(t *testing.T) {
+	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"answer from inference","usage":{"completion_tokens":9}}`, 0, "")
 	var outA, errA bytes.Buffer
-	codeA := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &outA, &errA)
+	codeA := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo"}, &outA, &errA)
 	if codeA != 0 {
-		t.Fatalf("stub run exit code = %d, want 0 (stderr: %s)", codeA, errA.String())
+		t.Fatalf("echo run exit code = %d, want 0 (stderr: %s)", codeA, errA.String())
 	}
-	if !strings.Contains(outA.String(), "provider: stub") {
-		t.Errorf("stub run does not report the stub provider:\n%s", outA.String())
+	if outA.String() != "echo: add a greeting\n" {
+		t.Errorf("echo run answer = %q, want the echo connector's answer", outA.String())
 	}
 
 	var outB, errB bytes.Buffer
-	codeB := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo"}, &outB, &errB)
+	codeB := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub"}, &outB, &errB)
 	if codeB != 0 {
-		t.Fatalf("echo run exit code = %d, want 0 (stderr: %s)", codeB, errB.String())
+		t.Fatalf("inference run exit code = %d, want 0 (stderr: %s)", codeB, errB.String())
 	}
-	if !strings.Contains(outB.String(), "provider: echo") {
-		t.Errorf("echo run does not report the echo provider:\n%s", outB.String())
+	if !strings.Contains(outB.String(), "answer from inference") {
+		t.Errorf("inference run does not carry the jai_inference transport's answer:\n%s", outB.String())
 	}
 
 	if outA.String() == outB.String() {
-		t.Errorf("swapping the declared connector did not change the report:\n%s", outA.String())
-	}
-	if !strings.Contains(outB.String(), "PIP report") {
-		t.Errorf("echo run does not contain the report:\n%s", outB.String())
+		t.Errorf("swapping the declared connector did not change the answer:\n%s", outA.String())
 	}
 }
 
@@ -431,7 +529,7 @@ func TestRunDeclaredConnectorSwapChangesProvider(t *testing.T) {
 // behavior of the default declared run: with nothing declared, the default
 // connector name jai_inference resolves to the jai-inference omlx-client
 // transport, so the default run completes through the fake omlx-client and
-// the report names the provider.
+// the answer on stdout is the transport's reply.
 func TestRunDefaultConnectorUsesJaiInferenceTransport(t *testing.T) {
 	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"do the thing\nverify it","usage":{"completion_tokens":9}}`, 0, "")
 	t.Setenv("PIP_PROVIDER", "")
@@ -440,11 +538,16 @@ func TestRunDefaultConnectorUsesJaiInferenceTransport(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "provider: jai_inference") {
-		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
-	}
 	if !strings.Contains(out.String(), "do the thing") {
-		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
+		t.Errorf("stdout does not contain the answer from the transport:\n%s", out.String())
+	}
+	// The transport really served the turn: the fake recorded the chat call.
+	omlxLog, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("the run never reached the jai_inference transport (calls.log: %v)", err)
+	}
+	if !strings.Contains(string(omlxLog), "chat") {
+		t.Errorf("the transport never served a chat call:\n%s", omlxLog)
 	}
 }
 
@@ -472,13 +575,17 @@ func TestRunEmptyProviderFlagIsUsageError(t *testing.T) {
 // TestRunDefaultConnectorSuccessUnderFaustWiring pins the production-wiring
 // success path: the combination production actually uses — default
 // connector + faust resolver + guard gate — succeeds end to end at the CLI
-// level. The fake omlx-client's reply becomes the plan; every plan step
-// passes the guard gate (`guard --stage pre-tool` runs) and executes
-// through the gated executor.
+// level. The fake omlx-client proposes a command; the proposal passes the
+// guard gate (`guard --stage pre-tool` runs) and executes through the gated
+// executor, the observation rides back to the model, and the model's final
+// answer is the response.
 func TestRunDefaultConnectorSuccessUnderFaustWiring(t *testing.T) {
-	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the plan steps run through the local shell
+	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the proposed command runs through the local shell
 	bin := fakeFaust(t)
-	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"echo hello-from-omlx","usage":{"completion_tokens":9}}`, 0, "")
+	fakeOmlxSeqOnPath(t,
+		"PROPOSE CMD: echo hello-from-omlx",
+		"done — the command said hello-from-omlx.",
+	)
 	t.Setenv("PIP_PROVIDER", "")
 	var out, errBuf bytes.Buffer
 	// No -resolver flag: the faust wiring is the production default.
@@ -486,14 +593,8 @@ func TestRunDefaultConnectorSuccessUnderFaustWiring(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "provider: jai_inference") {
-		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
-	}
-	if !strings.Contains(out.String(), "echo hello-from-omlx") {
-		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
-	}
-	if !strings.Contains(out.String(), "hello-from-omlx") {
-		t.Errorf("stdout does not contain the gated command output:\n%s", out.String())
+	if !strings.Contains(out.String(), "done") {
+		t.Errorf("stdout does not carry the model's final answer:\n%s", out.String())
 	}
 	// The guard gate really ran: the fake faust recorded the verdict call.
 	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_FAUST_DIR"), "calls.log"))
@@ -502,6 +603,15 @@ func TestRunDefaultConnectorSuccessUnderFaustWiring(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "guard --stage pre-tool") {
 		t.Errorf("the guard gate never ran; faust calls:\n%s", data)
+	}
+	// The gated command's observation rode back to the model through the
+	// transport (the second chat call carries the honest observation).
+	omlxLog, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_OMLX_DIR"), "calls.log"))
+	if err != nil {
+		t.Fatalf("read omlx calls.log: %v", err)
+	}
+	if !strings.Contains(string(omlxLog), "hello-from-omlx") {
+		t.Errorf("the gated command never reached the transport's conversation:\n%s", omlxLog)
 	}
 }
 
@@ -514,22 +624,28 @@ func TestRunProviderEnvVar(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "provider: echo") {
-		t.Errorf("stdout does not report the env-declared provider:\n%s", out.String())
+	if out.String() != "echo: p\n" {
+		t.Errorf("stdout = %q, want the env-declared echo connector's answer", out.String())
 	}
 }
 
 // TestRunProviderFlagOverridesEnv pins the precedence: the -provider flag
-// beats env PIP_PROVIDER.
+// beats env PIP_PROVIDER. With the env declaring the echo connector and the
+// flag declaring jai_inference (served by the fake transport), the run must
+// answer through the flag's connector — proving the flag won, not the env.
 func TestRunProviderFlagOverridesEnv(t *testing.T) {
 	t.Setenv("PIP_PROVIDER", "echo")
+	fakeOmlxClientOnPath(t, `{"model":"fake-model","text":"flag wins","usage":{"completion_tokens":9}}`, 0, "")
 	var out, errBuf bytes.Buffer
-	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "p", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "jai_inference"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "provider: stub") {
-		t.Errorf("flag did not override env:\n%s", out.String())
+	if !strings.Contains(out.String(), "flag wins") {
+		t.Errorf("stdout does not carry the flag connector's answer — the flag did not override PIP_PROVIDER:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "echo: p") {
+		t.Errorf("stdout carries the env connector's answer:\n%s", out.String())
 	}
 }
 
@@ -632,11 +748,8 @@ func TestRunDeclaredAdapterSetDoesNotChangeTheLoop(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "provider: jai_inference") {
-		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
-	}
 	if !strings.Contains(out.String(), "do the thing") {
-		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
+		t.Errorf("stdout does not carry the answer from the transport:\n%s", out.String())
 	}
 }
 
@@ -683,11 +796,8 @@ func TestRunDeclaredMemoryBackendPlugsInByDeclarationAlone(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 — the declared non-default memory backend must resolve (stderr: %s)", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "provider: jai_inference") {
-		t.Errorf("stdout does not report the jai_inference provider:\n%s", out.String())
-	}
 	if !strings.Contains(out.String(), "do the thing") {
-		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
+		t.Errorf("stdout does not carry the answer from the transport:\n%s", out.String())
 	}
 }
 
@@ -722,7 +832,7 @@ func TestRunInvokesTheDeclaredMemoryBackend(t *testing.T) {
 		t.Errorf("the run invoked the memory backend with %d call(s), want exactly one documented retrieval %q:\n%s", len(lines), wantCall, data)
 	}
 	if !strings.Contains(out.String(), "do the thing") {
-		t.Errorf("stdout does not contain the plan step from the transport:\n%s", out.String())
+		t.Errorf("stdout does not carry the answer from the transport:\n%s", out.String())
 	}
 }
 
@@ -881,10 +991,12 @@ func TestRunServeInvalidVoiceTimeoutIsUsageError(t *testing.T) {
 }
 
 // TestRunDeclaredCwdEscapingRepoFailsClosed pins the fail-closed cwd boundary
-// at the CLI level: a declared command whose cwd escapes the repo root —
-// relative ("../…") or absolute outside — fails the loop with exit 2 and the
-// named boundary error (naming the repo root and the offending cwd), and the
-// command never executes (no marker anywhere the command could have landed).
+// at the CLI level under the conversational turn: a proposed command whose
+// declared cwd escapes the repo root — relative ("../…") or absolute outside
+// — never executes (no marker anywhere the command could have landed), the
+// boundary failure rides back to the model as an honest observation naming
+// the boundary (S3 — the run does not abort), and the turn ends on the
+// model's answer.
 func TestRunDeclaredCwdEscapingRepoFailsClosed(t *testing.T) {
 	// The shell executor owns the declared-cwd boundary semantics this
 	// test pins: explicit opt-out of the default sandbox.
@@ -913,19 +1025,22 @@ func TestRunDeclaredCwdEscapingRepoFailsClosed(t *testing.T) {
 			f.Set(t, "show", fausttest.EnvDoc("show", true, fmt.Sprintf(
 				`{"name":"fixture-repo","commands":{"mark":{"cmd":"touch %s","cwd":%q,"timeout_s":30,"env":{}}}}`,
 				tc.marker, tc.declared), 0), 0)
+			fakeOmlxSeqOnPath(t,
+				"PROPOSE CMD: touch "+tc.marker,
+				"The declared cwd escapes the repo root; noted.",
+			)
+			t.Setenv("PIP_PROVIDER", "")
+			logPath := filepath.Join(t.TempDir(), "events.jsonl")
+			t.Setenv("PIP_EVENT_LOG", logPath)
+			t.Setenv("PIP_EVENTS", "")
 
 			var out, errBuf bytes.Buffer
-			code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin(), "-provider", "commands"}, &out, &errBuf)
-			if code != 2 {
-				t.Fatalf("exit code = %d, want 2 (fail-closed cwd boundary; stderr: %s)", code, errBuf.String())
+			code := run([]string{"-prompt", "p", "-repo", repo, "-faust-bin", f.Bin()}, &out, &errBuf)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0 — the boundary failure is an observation, never an abort (S3) (stderr: %s)", code, errBuf.String())
 			}
-			for _, want := range []string{"escapes the repo root", tc.declared, repo} {
-				if !strings.Contains(errBuf.String(), want) {
-					t.Errorf("stderr does not contain %q:\n%s", want, errBuf.String())
-				}
-			}
-			if out.Len() != 0 {
-				t.Errorf("stdout not empty on loop failure: %q", out.String())
+			if !strings.Contains(out.String(), "escapes the repo root") {
+				t.Errorf("stdout does not carry the model's answer after the boundary observation:\n%s", out.String())
 			}
 			// No execution: the marker must not appear wherever the command
 			// could have landed (the escape dir, the repo, or their parent).
@@ -933,6 +1048,21 @@ func TestRunDeclaredCwdEscapingRepoFailsClosed(t *testing.T) {
 				if _, statErr := os.Stat(filepath.Join(dir, tc.marker)); !os.IsNotExist(statErr) {
 					t.Fatalf("escaping command ran anyway: marker %q exists (stat err: %v)", filepath.Join(dir, tc.marker), statErr)
 				}
+			}
+			// The event stream records the failed proposal, naming the
+			// boundary and the declared cwd.
+			sawBoundaryError := false
+			for _, ev := range parseEventLog(t, logPath) {
+				if ev.Event != "TOOL_EXECUTED" || ev.Data["outcome"] != "error" {
+					continue
+				}
+				detail, _ := ev.Data["error"].(string)
+				if strings.Contains(detail, "escapes the repo root") && strings.Contains(detail, tc.declared) {
+					sawBoundaryError = true
+				}
+			}
+			if !sawBoundaryError {
+				t.Error("the event stream lacks a TOOL_EXECUTED error naming the cwd boundary")
 			}
 		})
 	}

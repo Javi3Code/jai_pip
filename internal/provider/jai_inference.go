@@ -226,9 +226,22 @@ func (p *JaiInferenceProvider) Chat(ctx context.Context, system string, messages
 // whole conversation; Converse delegates to Chat, which carries the
 // conversation over the documented `omlx-client chat --system <system>
 // --envelope <prompt>` surface. The loop's turns map one-to-one onto the
-// transport Message turns. Every failure names the transport, exactly like
-// Chat.
+// transport Message turns. The machine preset (PIP-13, S2) rides into the
+// conversation the same way it rides into the plan/act prompts — as the
+// delimited "User reflection" data block folded into the system prompt —
+// so an instanced preset takes effect on the conversational turn without a
+// restart (R4-002/S4) and no preset instanced keeps the prompts
+// byte-identical; a corrupt or unreadable preset fails with the store's
+// named error, never a silent skip. Every failure names the transport,
+// exactly like Chat.
 func (p *JaiInferenceProvider) Converse(ctx context.Context, system string, messages []agent.Message) (string, error) {
+	reflection, err := p.userReflectionBlock()
+	if err != nil {
+		return "", err
+	}
+	if reflection != "" {
+		system += reflection
+	}
 	turns := make([]Message, len(messages))
 	for i, m := range messages {
 		turns[i] = Message{Role: m.Role, Text: m.Text}

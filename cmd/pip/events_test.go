@@ -20,7 +20,7 @@ func TestRunWritesEventLogFileWhenPIPEventLogSet(t *testing.T) {
 
 	var out, errBuf strings.Builder
 	_ = errBuf
-	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}
@@ -59,9 +59,9 @@ func TestRunWritesEventLogFileWhenPIPEventLogSet(t *testing.T) {
 			t.Errorf("event log lacks %s:\n%s", want, data)
 		}
 	}
-	// The report on stdout is unchanged by the event stream.
-	if !strings.Contains(out.String(), "PIP report") || !strings.Contains(out.String(), "status: ok") {
-		t.Errorf("stdout does not carry the report:\n%s", out.String())
+	// The answer on stdout is unchanged by the event stream.
+	if !strings.Contains(out.String(), "echo: add a greeting") {
+		t.Errorf("stdout does not carry the model's answer:\n%s", out.String())
 	}
 }
 
@@ -73,7 +73,7 @@ func TestRunSilentWithoutEventEnv(t *testing.T) {
 	t.Setenv("PIP_EVENTS", "")
 
 	var out, errBuf strings.Builder
-	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub"}, &out, &errBuf)
+	code := run([]string{"-prompt", "add a greeting", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
 	}

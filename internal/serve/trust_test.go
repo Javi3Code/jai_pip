@@ -61,7 +61,7 @@ func TestServeWiresTrustAdapterIntoTheLoop(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"stub: {{prompt}}"}},
 		Resolver: "stub",
 		Trust:    a,
 	})

@@ -904,9 +904,13 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// The response string is the model's answer (T1c, S1): the conversational
+	// turn ends on the reply without a proposal, and that answer is what the
+	// user reads — never the deterministic report. The frozen envelope shape
+	// and its status codes stay exactly as they are.
 	writeJSON(w, http.StatusOK, promptResponse{
 		OK:       true,
-		Response: rep.Render(),
+		Response: rep.Answer,
 		Session:  sessionID,
 		ExitCode: 0,
 	})
@@ -1187,10 +1191,14 @@ func (s *Server) handleGadgets(w http.ResponseWriter, r *http.Request) {
 	writeGadgets(w, http.StatusOK, gadgetsResponse{OK: true, Gadgets: &connectors, ExitCode: 0})
 }
 
-// runLoop runs the mini loop once with the prompt, through the same code
-// path as `pip -prompt`: the declared connector fills the Provider seam;
-// the faust wiring resolves the contract through jai_faust and gates every
-// command line through the guard gate, the stub wiring keeps the
+// runLoop runs the conversational turn once with the prompt, through the
+// same code path as `pip -prompt` (T1c, S1): the declared connector fills
+// the Provider seam and is driven as a normal agent — the loop calls the
+// model through the ConversationProvider seam per step, only an explicitly
+// proposed command reaches the harness seam, and the reply without a
+// proposal is the answer (Report.Answer, the response the user reads).
+// The faust wiring resolves the contract through jai_faust and gates every
+// proposed command through the guard gate; the stub wiring keeps the
 // deterministic stub resolver for tests.
 //
 // The inner executor of the gated wiring is the jai_sandbox CLI boundary
@@ -1233,7 +1241,7 @@ func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *sess
 	tv := agent.TrustVerify{Adapter: s.opts.Trust, Manifest: os.Getenv(trust.ManifestEnvVar)}
 	switch s.opts.Resolver {
 	case "stub":
-		return agent.RunEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID, s.opts.Memory, tv)
+		return agent.RunConversationalEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.StubResolver{}, em, st, sessionID, s.opts.Memory, tv)
 	default: // "faust": production wiring
 		client := &faust.Client{Bin: s.opts.FaustBin}
 		// The inner executor is the jai_sandbox CLI boundary
@@ -1255,6 +1263,6 @@ func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *sess
 			Inner:  inner,
 			Events: em,
 		}
-		return agent.RunGatedEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, s.opts.Memory, tv)
+		return agent.RunGatedConversationalEventsPersisted(ctx, prompt, s.opts.Repo, s.opts.Provider, agent.FaustResolver{Client: client}, guarded, em, st, sessionID, s.opts.Memory, tv)
 	}
 }

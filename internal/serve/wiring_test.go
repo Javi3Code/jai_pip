@@ -67,13 +67,15 @@ func declareSandboxCLI(t *testing.T, mode string) string {
 }
 
 // newFaustHandler builds a faust-wiring handler against the fixture repo
-// with the fake jai_faust harness serving the canned responses.
-func newFaustHandler(t *testing.T, f *fausttest.Dir) http.Handler {
+// with the fake jai_faust harness serving the canned responses. The
+// provider is the conversational stand-in: the loop drives it through the
+// ConversationProvider seam.
+func newFaustHandler(t *testing.T, f *fausttest.Dir, p agent.Provider) http.Handler {
 	t.Helper()
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.CommandProvider{},
+		Provider: p,
 		Resolver: "faust",
 		FaustBin: f.Bin(),
 	})
@@ -96,7 +98,7 @@ func markerCommand(t *testing.T) (string, string) {
 // TestServeHonorsSandboxExecDeclaration pins the serve wiring of the
 // isolated-execution default: with PIP_EXEC_SANDBOX unset (the sandbox is
 // on by default) the gated wiring's inner executor is the jai_sandbox CLI
-// boundary — the declared command crosses the boundary as one isolated
+// boundary — a proposed command crosses the boundary as one isolated
 // exec (`exec [--timeout-ms N] -- sh -c <cmdline>`, NEVER --allow:
 // deny-by-default egress), the fake CLI's success is the step's outcome, and
 // the command never runs through the local shell (the marker file stays
@@ -108,7 +110,10 @@ func TestServeHonorsSandboxExecDeclaration(t *testing.T) {
 	capture := declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "") // unset: the sandbox is the default
 
-	h := newFaustHandler(t, f)
+	h := newFaustHandler(t, f, &serveConversationProvider{replies: []string{
+		"PROPOSE CMD: touch '" + marker + "'",
+		"stub: done",
+	}})
 	rec := postPrompt(t, h, `{"prompt":"do it"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
@@ -118,9 +123,9 @@ func TestServeHonorsSandboxExecDeclaration(t *testing.T) {
 		t.Fatalf("ok = %v, exitCode = %d, want true/0 (error: %q)", pr.OK, pr.ExitCode, pr.Error)
 	}
 	// The command ran through the sandbox boundary, not the local shell:
-	// the marker the declared command would create locally is absent.
+	// the marker the proposed command would create locally is absent.
 	if _, err := os.Stat(marker); err == nil {
-		t.Error("the declared command ran through the local shell despite the sandbox default (marker file exists)")
+		t.Error("the proposed command ran through the local shell despite the sandbox default (marker file exists)")
 	}
 	// The invocation carried the command: exec --timeout-ms 30000 --
 	// sh -c <cmdline> (the fixture declares timeout_s: 30), and no
@@ -144,8 +149,9 @@ func TestServeHonorsSandboxExecDeclaration(t *testing.T) {
 // TestServeGuardDenyPrecedesSandbox pins the PDP ordering in the serve
 // wiring: the faust guard verdict still precedes execution — a deny blocks
 // the command before the sandbox boundary is reached (no captured argv, no
-// local execution), and the loop failure is served honestly (502, exitCode
-// 2, the guard error).
+// local execution) — and the denial rides back to the model as an honest
+// observation (S3): the run does not abort, the model answers, and the
+// answer is the response.
 func TestServeGuardDenyPrecedesSandbox(t *testing.T) {
 	showDoc, marker := markerCommand(t)
 	f, _ := fausttest.New(t)
@@ -154,17 +160,20 @@ func TestServeGuardDenyPrecedesSandbox(t *testing.T) {
 	capture := declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "") // unset: the sandbox is the default
 
-	h := newFaustHandler(t, f)
+	h := newFaustHandler(t, f, &serveConversationProvider{replies: []string{
+		"PROPOSE CMD: touch '" + marker + "'",
+		"Understood — the guard denied it, so I will not run it.",
+	}})
 	rec := postPrompt(t, h, `{"prompt":"do it"}`)
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want 502 (body: %s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 — a denial is an observation, never an abort (S3) (body: %s)", rec.Code, rec.Body.String())
 	}
 	pr := decodePrompt(t, rec)
-	if pr.OK || pr.ExitCode != 2 {
-		t.Errorf("ok = %v, exitCode = %d, want false/2 (error: %q)", pr.OK, pr.ExitCode, pr.Error)
+	if !pr.OK || pr.ExitCode != 0 {
+		t.Errorf("ok = %v, exitCode = %d, want true/0 (error: %q)", pr.OK, pr.ExitCode, pr.Error)
 	}
-	if !strings.Contains(pr.Error, "guard denied") {
-		t.Errorf("error does not name the guard deny: %q", pr.Error)
+	if pr.Response != "Understood — the guard denied it, so I will not run it." {
+		t.Errorf("response = %q, want the model's answer after the denial", pr.Response)
 	}
 	if _, err := os.Stat(capture); err == nil {
 		t.Error("the sandbox boundary was reached despite the guard deny (capture file written)")
@@ -172,13 +181,23 @@ func TestServeGuardDenyPrecedesSandbox(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the command ran despite the guard deny (marker file exists)")
 	}
+	// The guard gate really ran: the verdict call is recorded.
+	found := false
+	for _, c := range f.Calls(t) {
+		if strings.Contains(c, "guard --stage pre-tool") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the guard gate never ran; faust calls:\n%s", strings.Join(f.Calls(t), "\n"))
+	}
 }
 
 // TestServeSandboxOptOutRunsLocalShell pins the explicit opt-out at the
 // serve seam: with PIP_EXEC_SANDBOX=0 the gated wiring falls back to the
-// local shell executor — the declared command runs locally (the marker file
-// exists) and the sandbox boundary is never reached (no captured argv). The
-// opt-out is explicit: it is the only way off the sandbox.
+// local shell executor — the proposed command runs locally (the marker
+// file exists) and the sandbox boundary is never reached (no captured
+// argv). The opt-out is explicit: it is the only way off the sandbox.
 func TestServeSandboxOptOutRunsLocalShell(t *testing.T) {
 	showDoc, marker := markerCommand(t)
 	f, _ := fausttest.New(t)
@@ -186,7 +205,10 @@ func TestServeSandboxOptOutRunsLocalShell(t *testing.T) {
 	capture := declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "0")
 
-	h := newFaustHandler(t, f)
+	h := newFaustHandler(t, f, &serveConversationProvider{replies: []string{
+		"PROPOSE CMD: touch '" + marker + "'",
+		"stub: done",
+	}})
 	rec := postPrompt(t, h, `{"prompt":"do it"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
@@ -196,7 +218,7 @@ func TestServeSandboxOptOutRunsLocalShell(t *testing.T) {
 		t.Fatalf("ok = %v, exitCode = %d, want true/0 (error: %q)", pr.OK, pr.ExitCode, pr.Error)
 	}
 	if _, err := os.Stat(marker); err != nil {
-		t.Errorf("the declared command did not run through the local shell despite PIP_EXEC_SANDBOX=0 (marker missing): %v", err)
+		t.Errorf("the proposed command did not run through the local shell despite PIP_EXEC_SANDBOX=0 (marker missing): %v", err)
 	}
 	if _, err := os.Stat(capture); err == nil {
 		t.Error("the sandbox boundary was reached despite the explicit opt-out (capture file written)")
@@ -215,7 +237,7 @@ func TestServeInvalidSandboxExecConfigFailsHonest(t *testing.T) {
 	declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "maybe")
 
-	h := newFaustHandler(t, f)
+	h := newFaustHandler(t, f, &serveConversationProvider{replies: []string{"stub: {{prompt}}"}})
 	rec := postPrompt(t, h, `{"prompt":"do it"}`)
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502 (body: %s)", rec.Code, rec.Body.String())
@@ -249,7 +271,10 @@ func TestServeWritesEventLogFileWhenPIPEventLogSet(t *testing.T) {
 	t.Setenv(agent.SandboxExecEnvVar, "0") // explicit opt-out: the fixture command runs through the local shell
 	f, _ := fausttest.New(t)
 	f.Set(t, "show", fausttest.EnvDoc("show", true, `{"name":"fixture-repo","purpose":"fixture","commands":{"greet":{"cmd":"echo hello-from-fixture","cwd":"","timeout_s":30,"env":{}}}}`, 0), 0)
-	h := newFaustHandler(t, f)
+	h := newFaustHandler(t, f, &serveConversationProvider{replies: []string{
+		"PROPOSE CMD: echo hello-from-fixture",
+		"stub: done",
+	}})
 
 	rec := postPrompt(t, h, `{"prompt":"do it"}`)
 	if rec.Code != http.StatusOK {
@@ -259,8 +284,8 @@ func TestServeWritesEventLogFileWhenPIPEventLogSet(t *testing.T) {
 	if !pr.OK || pr.ExitCode != 0 {
 		t.Fatalf("ok = %v, exitCode = %d, want true/0 (error: %q)", pr.OK, pr.ExitCode, pr.Error)
 	}
-	if !strings.Contains(pr.Response, "hello-from-fixture") {
-		t.Errorf("response does not carry the gated command output:\n%s", pr.Response)
+	if pr.Response != "stub: done" {
+		t.Errorf("response = %q, want the model's answer (not the gated command output)", pr.Response)
 	}
 
 	data, err := os.ReadFile(logPath)
@@ -300,7 +325,7 @@ func TestServeWritesEventLogFileWhenPIPEventLogSet(t *testing.T) {
 		seen[ev.Event] = true
 	}
 	for _, want := range []string{
-		"SESSION_STARTED", "CONTEXT_RESOLVED", "MEMORY_RETRIEVED", "PLAN_CREATED",
+		"SESSION_STARTED", "CONTEXT_RESOLVED", "MEMORY_RETRIEVED",
 		"TOOL_PROPOSED", "GUARD_ALLOWED", "TOOL_EXECUTED", "RESULT_VERIFIED", "SESSION_COMPLETED",
 	} {
 		if !seen[want] {
@@ -312,7 +337,7 @@ func TestServeWritesEventLogFileWhenPIPEventLogSet(t *testing.T) {
 // TestServeBrokenEventSinkDoesNotFailRun pins S3's neutrality at the serve
 // seam: an unopenable PIP_EVENT_LOG path is a broken sink — counted and
 // ignored — the run succeeds exactly as it would without the declaration,
-// and the response carries the loop's report.
+// and the response carries the model's answer.
 func TestServeBrokenEventSinkDoesNotFailRun(t *testing.T) {
 	t.Setenv("PIP_EVENT_LOG", filepath.Join(t.TempDir(), "no-such-dir", "events.jsonl"))
 	t.Setenv("PIP_EVENTS", "")
@@ -325,7 +350,7 @@ func TestServeBrokenEventSinkDoesNotFailRun(t *testing.T) {
 	if !pr.OK || pr.ExitCode != 0 {
 		t.Fatalf("ok = %v, exitCode = %d, want true/0 (error: %q)", pr.OK, pr.ExitCode, pr.Error)
 	}
-	if !strings.Contains(pr.Response, "PIP report") {
-		t.Errorf("response does not carry the loop report:\n%s", pr.Response)
+	if !strings.Contains(pr.Response, "stub: add a greeting") {
+		t.Errorf("response does not carry the model's answer:\n%s", pr.Response)
 	}
 }

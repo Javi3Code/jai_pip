@@ -152,6 +152,11 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 	system := conversationSystemPrompt(contract, memoryContext)
 	messages := []Message{{Role: "user", Text: prompt}}
 	declaredByCmd := declaredCommandsByCmd(contract)
+	// completed counts the executed proposals that completed — the record's
+	// completed count. The record keeps the completed steps only: a failed
+	// proposal is not completed progress (a resumed run re-runs it),
+	// exactly like the plan/act turn's step boundary.
+	completed := 0
 	for {
 		// Cancellation at a turn boundary: stop before the next model call.
 		// The executed proposals are preserved and the turn fails with the
@@ -163,7 +168,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"duration_ms": durationMS(loopStart),
 				"error":       ErrCancelled.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, len(rep.Plan)-1, append([]string(nil), rep.Results...), session.StatusCancelled))
+			persistState(st, stateRecord(sessionID, rep, completed-1, append([]string(nil), rep.Results[:completed]...), session.StatusCancelled))
 			return rep, fmt.Errorf("chat: %w", ErrCancelled)
 		}
 		reply, err := cp.Converse(callCtx, system, messages)
@@ -181,7 +186,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			if errors.Is(err, ErrCancelled) {
 				status = session.StatusCancelled
 			}
-			persistState(st, stateRecord(sessionID, rep, len(rep.Plan)-1, append([]string(nil), rep.Results...), status))
+			persistState(st, stateRecord(sessionID, rep, completed-1, append([]string(nil), rep.Results[:completed]...), status))
 			return rep, fmt.Errorf("chat: %w", err)
 		}
 		// The model's reply rides into the conversation verbatim (proposal
@@ -206,7 +211,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"steps":       len(rep.Plan),
 				"duration_ms": durationMS(loopStart),
 			})
-			persistState(st, stateRecord(sessionID, rep, len(rep.Plan)-1, append([]string(nil), rep.Results...), session.StatusCompleted))
+			persistState(st, stateRecord(sessionID, rep, completed-1, append([]string(nil), rep.Results[:completed]...), session.StatusCompleted))
 			return rep, nil
 		}
 		// S3: the loop is bounded — when the bound is reached and the model
@@ -220,7 +225,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"duration_ms": durationMS(loopStart),
 				"error":       err.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, len(rep.Plan)-1, append([]string(nil), rep.Results...), session.StatusFailed))
+			persistState(st, stateRecord(sessionID, rep, completed-1, append([]string(nil), rep.Results[:completed]...), session.StatusFailed))
 			return rep, err
 		}
 		// S3: the proposed command executes through the existing act seam,
@@ -253,11 +258,21 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			if errors.Is(err, ErrCancelled) {
 				status = session.StatusCancelled
 			}
-			persistState(st, stateRecord(sessionID, rep, len(rep.Plan)-1, append([]string(nil), rep.Results...), status))
+			// The record keeps the completed steps only: the failed proposal is
+			// not completed progress — a resumed run re-runs it — and the
+			// failed observation rides in the report, never in the record.
+			persistState(st, stateRecord(sessionID, rep, completed-1, append([]string(nil), rep.Results[:completed]...), status))
 			if errors.Is(err, ErrCancelled) {
 				// A cancelled turn kills the current command through ctx:
 				// the run fails with the named error, like the plan/act
-				// turn's step boundary.
+				// turn's step boundary — the terminal SESSION_COMPLETED
+				// (error outcome, the named error) closes the stream.
+				em.Emit(events.SessionCompleted, map[string]any{
+					"outcome":     "error",
+					"steps":       len(rep.Plan),
+					"duration_ms": durationMS(loopStart),
+					"error":       err.Error(),
+				})
 				return rep, fmt.Errorf("act %q: %w", prop.Command, err)
 			}
 			continue
@@ -270,11 +285,12 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 		})
 		rep.Plan = append(rep.Plan, prop.Command)
 		rep.Results = append(rep.Results, fmt.Sprintf("%s => %s", prop.Command, out))
+		completed++
 		// The honest observation — stdout/stderr and the exit — rides back
 		// to the model, and the model is called again.
 		messages = append(messages, Message{Role: "observation", Text: observationText(prop.Command, out, nil)})
 		rep.Model = observedModel(p)
-		persistState(st, stateRecord(sessionID, rep, len(rep.Plan)-1, append([]string(nil), rep.Results...), session.StatusRunning))
+		persistState(st, stateRecord(sessionID, rep, completed-1, append([]string(nil), rep.Results[:completed]...), session.StatusRunning))
 	}
 }
 

@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/Javi3Code/jai_pip/internal/agent"
 )
 
 // staticServeMemoryAdapter is a deterministic stand-in memory backend: it
@@ -42,7 +40,7 @@ func TestServeWiresMemoryAdapterIntoTheLoop(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"stub: {{prompt}}"}},
 		Resolver: "stub",
 		Memory:   &staticServeMemoryAdapter{doc: doc},
 	})
