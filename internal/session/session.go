@@ -133,6 +133,15 @@ type Card struct {
 	// Reason names the guard rule on a denial, the failure on a failed card
 	// or why an outcome is unverified; empty for a verified execution.
 	Reason string `json:"reason"`
+	// Uncertain marks a denial the guard could not judge safely (wave 7,
+	// S3): a fail-closed / unjudgeable rule or an unclassifiable verdict.
+	// Additive and omitempty: absent on every plain denial and every other
+	// card, so the persisted record shape stays byte-identical without it.
+	Uncertain bool `json:"uncertain,omitempty"`
+	// Question names what the owner can do for an uncertain denial
+	// (reformulate the command or run it themselves); present only when
+	// Uncertain is true.
+	Question string `json:"question,omitempty"`
 }
 
 // Message is one turn of the conversation persisted in a session record

@@ -33,6 +33,7 @@ import (
 
 	"github.com/Javi3Code/jai_pip/internal/events"
 	"github.com/Javi3Code/jai_pip/internal/memory"
+	"github.com/Javi3Code/jai_pip/internal/redact"
 	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
@@ -449,7 +450,16 @@ func toSessionMessages(msgs []Message) []session.Message {
 	}
 	out := make([]session.Message, len(msgs))
 	for i, m := range msgs {
-		out[i] = session.Message{Role: m.Role, Text: m.Text}
+		text := m.Text
+		// Audit redaction (wave 7, S2): the observation text stored in the
+		// session record is redacted before it is persisted, with the
+		// visible marker. The live conversation (model history) keeps its
+		// text — the model needs the real observation — and user/assistant
+		// turns are not rewritten.
+		if m.Role == "observation" {
+			text, _ = redact.Redact(text)
+		}
+		out[i] = session.Message{Role: m.Role, Text: text}
 	}
 	return out
 }

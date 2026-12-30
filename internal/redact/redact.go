@@ -1,0 +1,126 @@
+// Package redact is PIP's pure credential-redaction pass (wave 7, S2):
+// what PIP persists or emits about what it did never carries credentials,
+// and a redaction is visible, never silent.
+//
+// Redact rewrites the pinned credential shapes to [REDACTED]:
+//
+//   - Bearer <token>
+//   - sk-… / sk_live_… style keys
+//   - ghp_ / gho_ / github_pat_ tokens
+//   - AKIA… AWS access keys
+//   - KEY= / PASSWORD= / TOKEN= / SECRET= / API_KEY= assignments (the key is
+//     kept and only the value is redacted)
+//   - PEM private-key blocks (BEGIN … PRIVATE KEY … END … PRIVATE KEY)
+//
+// Non-secret text is returned byte-identical: no rewrite, no marker. When
+// at least one secret was redacted the result ends with the visible marker
+// " … [N secret(s) redacted]" naming the honest count. The function is pure
+// and deterministic and never touches the network, disk or process state.
+package redact
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+var (
+	pemBlockRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+
+	// Assignments keep the key and redact the value. The key is an env-style
+	// name ending in KEY/PASSWORD/TOKEN/SECRET (with optional UPPER_ prefixes
+	// such as API_KEY or GITHUB_TOKEN) followed by "=". A Bearer value is
+	// consumed whole so its token cannot survive as a trailing word.
+	assignmentRe = regexp.MustCompile(`(?i)\b((?:[A-Za-z0-9]+_)*(?:API_KEY|KEY|PASSWORD|TOKEN|SECRET))(\s*=\s*)((?i:Bearer\s+)?(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+))`)
+
+	bearerRe = regexp.MustCompile(`\bBearer\s+(\[REDACTED\]|[A-Za-z0-9._~+/=-]{4,})`)
+	skKeyRe  = regexp.MustCompile(`\bsk[-_][A-Za-z0-9_-]{4,}`)
+	ghTokRe  = regexp.MustCompile(`\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{4,}`)
+	awsKeyRe = regexp.MustCompile(`\bAKIA[0-9A-Z]{8,}\b`)
+
+	redactedPlaceholder = "[REDACTED]"
+)
+
+// Redact rewrites every credential shape in s to [REDACTED] and returns the
+// redacted text plus the number of secrets redacted. Text without any
+// credential is returned byte-identical with count 0 and no marker; when
+// count > 0 the result ends with the visible marker
+// " … [N secret(s) redacted]".
+func Redact(s string) (string, int) {
+	out := s
+	count := 0
+
+	// PEM blocks first: the whole block is one secret and its body may
+	// contain text that resembles other shapes.
+	out, n := replaceMatches(pemBlockRe, out, func(string) (string, bool) {
+		return redactedPlaceholder, true
+	})
+	count += n
+
+	// Assignments before loose token patterns so an assignment's value is
+	// redacted as one secret (the key is kept). An already-redacted value
+	// is left untouched.
+	out, n = replaceMatches(assignmentRe, out, func(match string) (string, bool) {
+		sub := assignmentRe.FindStringSubmatch(match)
+		if len(sub) < 4 {
+			return match, false
+		}
+		key, sep, value := sub[1], sub[2], sub[3]
+		trimmed := strings.Trim(value, "\"'")
+		if trimmed == redactedPlaceholder {
+			return match, false
+		}
+		return key + sep + redactedPlaceholder, true
+	})
+	count += n
+
+	// Bearer tokens: keep the scheme word, redact the token.
+	out, n = replaceMatches(bearerRe, out, func(match string) (string, bool) {
+		sub := bearerRe.FindStringSubmatch(match)
+		if len(sub) < 2 || sub[1] == redactedPlaceholder {
+			return match, false
+		}
+		return "Bearer " + redactedPlaceholder, true
+	})
+	count += n
+
+	for _, re := range []*regexp.Regexp{skKeyRe, ghTokRe, awsKeyRe} {
+		out, n = replaceMatches(re, out, func(string) (string, bool) {
+			return redactedPlaceholder, true
+		})
+		count += n
+	}
+
+	if count > 0 {
+		out += fmt.Sprintf(" … [%d secret(s) redacted]", count)
+	}
+	return out, count
+}
+
+// replaceMatches replaces every match of re in s with the result of fn;
+// fn reports whether the match was really a secret (false leaves the match
+// verbatim and uncounted). It returns the rewritten text and the count.
+func replaceMatches(re *regexp.Regexp, s string, fn func(match string) (string, bool)) (string, int) {
+	matches := re.FindAllStringIndex(s, -1)
+	if len(matches) == 0 {
+		return s, 0
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	count := 0
+	for _, loc := range matches {
+		b.WriteString(s[last:loc[0]])
+		match := s[loc[0]:loc[1]]
+		repl, ok := fn(match)
+		if ok {
+			b.WriteString(repl)
+			count++
+		} else {
+			b.WriteString(match)
+		}
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String(), count
+}

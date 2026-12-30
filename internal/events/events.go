@@ -29,6 +29,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/Javi3Code/jai_pip/internal/redact"
 )
 
 // The required event vocabulary (S1). The writer may add events, but these
@@ -116,7 +118,7 @@ func NewSessionID() string {
 func FromEnv(session string) *Emitter {
 	e := &Emitter{session: session, core: &emitterCore{now: time.Now}}
 	if path := os.Getenv("PIP_EVENT_LOG"); path != "" {
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
 			// Broken sink: counted and ignored — emission never fails a run.
 			e.core.mu.Lock()
@@ -183,12 +185,17 @@ func (e *Emitter) Emit(name string, data map[string]any) {
 	e.core.seq++
 	seq := e.core.seq
 	ts := e.core.now().Format(time.RFC3339Nano)
+	// Audit redaction (wave 7, S2): every persisted/emitted string of the
+	// event line is redacted before it is marshalled, so the line stays
+	// valid JSON and a redaction carries its visible marker inside the
+	// redacted string value.
+	session, _ := redact.Redact(e.session)
 	line, err := json.Marshal(Event{
 		Event:   name,
-		Session: e.session,
+		Session: session,
 		Ts:      ts,
 		Seq:     seq,
-		Data:    data,
+		Data:    redactData(data),
 	})
 	if err != nil {
 		// Unmarshalable payload: counted and ignored, never fatal.
@@ -212,4 +219,61 @@ func (e *Emitter) Failures() int64 {
 	e.core.mu.Lock()
 	defer e.core.mu.Unlock()
 	return e.core.failures
+}
+
+// redactValue recursively redacts every string in an event data payload
+// without mutating the caller's map or slices. Non-string values pass
+// through unchanged; string values are run through the pure redaction pass
+// (non-secret text is byte-identical, a redacted value ends with the
+// visible marker).
+func redactData(data map[string]any) map[string]any {
+	if data == nil {
+		return nil
+	}
+	out := make(map[string]any, len(data))
+	for k, item := range data {
+		out[k] = redactValue(item)
+	}
+	return out
+}
+
+func redactValue(v any) any {
+	switch val := v.(type) {
+	case string:
+		out, _ := redact.Redact(val)
+		return out
+	case map[string]any:
+		return redactData(val)
+	case map[string]string:
+		if val == nil {
+			return val
+		}
+		out := make(map[string]string, len(val))
+		for k, item := range val {
+			red, _ := redact.Redact(item)
+			out[k] = red
+		}
+		return out
+	case []any:
+		if val == nil {
+			return val
+		}
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = redactValue(item)
+		}
+		return out
+	case []string:
+		if val == nil {
+			return val
+		}
+		out := make([]string, len(val))
+		for i, item := range val {
+			red, _ := redact.Redact(item)
+			out[i] = red
+		}
+		return out
+	default:
+		return v
+	}
 }

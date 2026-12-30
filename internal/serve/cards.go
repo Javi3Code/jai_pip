@@ -32,6 +32,12 @@ type turnCard struct {
 	ExitCode *int   `json:"exitCode,omitempty"`
 	Output   string `json:"output"`
 	Reason   string `json:"reason"`
+	// Uncertain and Question are the additive optional ask-don't-guess
+	// fields (wave 7, S3): pointer-omitempty so they never appear as null
+	// and stay absent when the card is not uncertain — the frozen wave-6
+	// envelopes stay byte-identical without them.
+	Uncertain *bool   `json:"uncertain,omitempty"`
+	Question  *string `json:"question,omitempty"`
 }
 
 // copyIntPtr copies an optional integer so the wire shape never aliases the
@@ -44,6 +50,22 @@ func copyIntPtr(p *int) *int {
 	return &n
 }
 
+// uncertainFields renders the additive optional uncertain/question wire
+// fields: both nil (absent) unless the card is uncertain, in which case
+// uncertain is true and question carries what the owner can do.
+func uncertainFields(uncertain bool, question string) (*bool, *string) {
+	if !uncertain {
+		return nil, nil
+	}
+	u := true
+	var q *string
+	if question != "" {
+		s := question
+		q = &s
+	}
+	return &u, q
+}
+
 // turnCardsFromAgent renders a turn's cards from the loop's report. An
 // empty slice renders nil: the additive "cards" key is absent (never
 // cards:null) and the frozen envelope stays byte-identical.
@@ -53,13 +75,16 @@ func turnCardsFromAgent(cards []agent.TurnCard) *[]turnCard {
 	}
 	out := make([]turnCard, len(cards))
 	for i, c := range cards {
+		uncertain, question := uncertainFields(c.Uncertain, c.Question)
 		out[i] = turnCard{
-			Command:  c.Command,
-			Phase:    c.Phase,
-			Verified: c.Verified,
-			ExitCode: copyIntPtr(c.ExitCode),
-			Output:   c.Output,
-			Reason:   c.Reason,
+			Command:   c.Command,
+			Phase:     c.Phase,
+			Verified:  c.Verified,
+			ExitCode:  copyIntPtr(c.ExitCode),
+			Output:    c.Output,
+			Reason:    c.Reason,
+			Uncertain: uncertain,
+			Question:  question,
 		}
 	}
 	return &out
@@ -75,13 +100,16 @@ func turnCardsFromRecord(cards []session.Card) *[]turnCard {
 	}
 	out := make([]turnCard, len(cards))
 	for i, c := range cards {
+		uncertain, question := uncertainFields(c.Uncertain, c.Question)
 		out[i] = turnCard{
-			Command:  c.Command,
-			Phase:    c.Phase,
-			Verified: c.Verified,
-			ExitCode: copyIntPtr(c.ExitCode),
-			Output:   c.Output,
-			Reason:   c.Reason,
+			Command:   c.Command,
+			Phase:     c.Phase,
+			Verified:  c.Verified,
+			ExitCode:  copyIntPtr(c.ExitCode),
+			Output:    c.Output,
+			Reason:    c.Reason,
+			Uncertain: uncertain,
+			Question:  question,
 		}
 	}
 	return &out

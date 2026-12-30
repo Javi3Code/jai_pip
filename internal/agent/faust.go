@@ -670,7 +670,7 @@ func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 			"reason":      reason,
 			"duration_ms": durationMS(guardStart),
 		})
-		recordGuardDenied(ctx, guardDenialReason(verdict), false)
+		recordGuardDenied(ctx, guardDenialReason(verdict), guardVerdictUncertain(verdict))
 		return "", fmt.Errorf("guard denied %q: %s", cmdline, reason)
 	}
 	g.Events.Emit(events.GuardAllowed, map[string]any{

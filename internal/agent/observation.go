@@ -37,6 +37,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Javi3Code/jai_pip/internal/faust"
+	"github.com/Javi3Code/jai_pip/internal/redact"
 	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
@@ -84,6 +85,16 @@ type TurnCard struct {
 	// Reason names the guard rule on a denial, the failure on a failed card
 	// or why an outcome is unverified; empty for a verified execution.
 	Reason string
+	// Uncertain marks a denial the guard could not judge safely (a
+	// fail-closed / unjudgeable rule, or a verdict the pipeline could not
+	// classify): the proposal is denied and never executed or verified, and
+	// Question names what the owner can do. A plain named-rule denial keeps
+	// Uncertain false with no Question.
+	Uncertain bool
+	// Question names what the owner can do for an uncertain denial
+	// (reformulate the command or run it themselves); empty when Uncertain
+	// is false.
+	Question string
 }
 
 // guardOutcome is the guard verdict recorded for one step.
@@ -167,11 +178,14 @@ func recordGuardAllowed(ctx context.Context) {
 }
 
 // recordGuardDenied records the guard's deny verdict (or its fail-closed
-// error) for this step, with the reason naming the rule.
-func recordGuardDenied(ctx context.Context, reason string, failedClosed bool) {
+// error) for this step, with the reason naming the rule. uncertain marks a
+// fail-closed / unjudgeable rule or an unclassifiable verdict, which the
+// card renders as an uncertain question for the owner; a plain named-rule
+// denial stays certain.
+func recordGuardDenied(ctx context.Context, reason string, uncertain bool) {
 	if obs := stepObservationFrom(ctx); obs != nil {
 		obs.mu.Lock()
-		if failedClosed {
+		if uncertain {
 			obs.guard = guardFailed
 		} else {
 			obs.guard = guardDenied
@@ -229,16 +243,39 @@ func exitCodePtr(code int) *int { return &code }
 //     guarded and nothing really ran — and failed when the seam errored;
 //   - a nil observation (the proposal never reached the act seam) is
 //     proposed/verified:false.
-func buildTurnCard(cmd string, snap observationSnapshot, actOut string, actErr error) TurnCard {
-	card := TurnCard{Command: cmd}
+func buildTurnCard(cmd string, snap observationSnapshot, actOut string, actErr error) (card TurnCard) {
+	card = TurnCard{Command: cmd}
+	// Audit redaction (wave 7, S2): the card output is redacted before it
+	// is stored (this covers both the live report card and the persisted
+	// session card, which is copied from it), with the visible marker; a
+	// non-secret output is byte-identical.
+	defer func() {
+		if card.Output != "" {
+			card.Output, _ = redact.Redact(card.Output)
+		}
+	}()
 	switch snap.guard {
-	case guardDenied, guardFailed:
+	case guardDenied:
 		card.Phase = CardPhaseDenied
 		card.Verified = false
 		card.Reason = snap.guardReason
 		if card.Reason == "" {
 			card.Reason = fmt.Sprintf("guard did not allow the command (%s)", cmd)
 		}
+		return card
+	case guardFailed:
+		card.Phase = CardPhaseDenied
+		card.Verified = false
+		card.Reason = snap.guardReason
+		if card.Reason == "" {
+			card.Reason = fmt.Sprintf("guard did not allow the command (%s)", cmd)
+		}
+		// Ask, don't guess (wave 7, S3): a fail-closed / unjudgeable rule or
+		// an unclassifiable verdict is never a plain denial — the owner is
+		// asked what to do. The proposal never executed and is never
+		// verified.
+		card.Uncertain = true
+		card.Question = uncertainQuestion(cmd)
 		return card
 	case guardAllowed:
 		res := snap.exec
@@ -326,13 +363,64 @@ func toSessionCard(c TurnCard) session.Card {
 		code = exitCodePtr(*c.ExitCode)
 	}
 	return session.Card{
-		Command:  c.Command,
-		Phase:    c.Phase,
-		Verified: c.Verified,
-		ExitCode: code,
-		Output:   c.Output,
-		Reason:   c.Reason,
+		Command:   c.Command,
+		Phase:     c.Phase,
+		Verified:  c.Verified,
+		ExitCode:  code,
+		Output:    c.Output,
+		Reason:    c.Reason,
+		Uncertain: c.Uncertain,
+		Question:  c.Question,
 	}
+}
+
+// uncertainQuestion names what the owner can do when the guard could not
+// judge a proposed command safely: reformulate it or run it themselves. It
+// is only attached to an uncertain denial, never to a plain named-rule
+// denial.
+func uncertainQuestion(cmd string) string {
+	return fmt.Sprintf("The guard could not judge %q safely. Could you reformulate the command or run it yourself?", cmd)
+}
+
+// guardVerdictUncertain classifies a deny verdict (wave 7, S3): a named
+// unjudgeable rule, a fail-closed rule, or a verdict the pipeline cannot
+// classify is uncertain; a plain named deny rule is not. A verdict whose
+// decision is neither allow nor deny can never be classified into the plain
+// denial path, and a deny verdict with no named rule is likewise
+// unclassifiable — both ask the owner instead of pretending it was a plain
+// rule denial.
+func guardVerdictUncertain(v faust.GuardVerdict) bool {
+	switch v.Decision {
+	case "allow":
+		return false
+	case "deny":
+		named := false
+		for _, viol := range v.Violations {
+			if ruleIsUncertain(viol.Rule) || ruleIsUncertain(viol.Code) {
+				return true
+			}
+			if strings.TrimSpace(viol.Rule) != "" {
+				named = true
+			}
+		}
+		return !named
+	default:
+		return true
+	}
+}
+
+// ruleIsUncertain reports whether a guard rule/code identifies a
+// fail-closed or unjudgeable refusal (the faust lexical gate names its
+// unjudgeable rules unjudgeable_*).
+func ruleIsUncertain(rule string) bool {
+	r := strings.ToLower(strings.TrimSpace(rule))
+	if r == "" {
+		return false
+	}
+	return strings.Contains(r, "unjudgeable") ||
+		strings.Contains(r, "fail_closed") ||
+		strings.Contains(r, "fail-closed") ||
+		strings.Contains(r, "failclosed")
 }
 
 // guardDenialReason renders a guard verdict's denial reason so it names the
