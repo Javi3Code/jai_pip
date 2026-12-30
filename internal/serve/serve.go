@@ -34,6 +34,12 @@
 // "session" field is omitempty), a broken state sink is counted and
 // ignored — persistence never fails a run.
 //
+// Every JSON request body on the mutating routes (/api/prompt, /api/cancel,
+// /api/sessions/discard and /api/model) is size-capped with
+// http.MaxBytesReader at maxJSONBodyBytes (1048576 bytes / 1 MiB): an
+// oversized body answers HTTP 400 with an honest error naming the cap and
+// exitCode 1, and changes nothing — never an unbounded ingestion.
+//
 // The API contract (frozen — do not diverge):
 //
 //	POST /api/prompt, Content-Type application/json, body {"prompt": "<text>"}
@@ -264,9 +270,26 @@ type runEntry struct {
 // a run marks itself finished when it answers, and /api/cancel cancels the
 // running run under a session id — unknown and finished sessions answer
 // honestly with named errors, never a fake success.
+// maxFinishedRuns bounds how many finished-session entries the run registry
+// keeps for the honest 409 "session already finished" cancellation answer
+// (F12): older finished entries are evicted, so the registry cannot grow
+// without bound across a long-lived server. Running entries are never
+// evicted; the finished window is FIFO by finish time.
+const maxFinishedRuns = 64
+
+// runRegistry tracks the runs in flight, keyed by session id: the
+// cancellation surface of the serve bridge. Registration is per request;
+// a run marks itself finished when it answers, and /api/cancel cancels the
+// running run under a session id — unknown and finished sessions answer
+// honestly with named errors, never a fake success. Finished entries are
+// kept only for a bounded recent window (maxFinishedRuns) and evicted in
+// finish order (F12).
 type runRegistry struct {
 	mu   sync.Mutex
 	runs map[string]*runEntry
+	// finished holds the session ids whose runs finished, oldest first,
+	// bounded by maxFinishedRuns after each eviction (F12).
+	finished []string
 }
 
 func newRunRegistry() *runRegistry {
@@ -282,17 +305,48 @@ func (r *runRegistry) register(session string, cancel context.CancelFunc) error 
 	if e, ok := r.runs[session]; ok && e.status == runRunning {
 		return fmt.Errorf("prompt request: %w %q", ErrSessionBusy, session)
 	}
+	if e, ok := r.runs[session]; ok && e.status == runFinished {
+		r.removeFinishedLocked(session)
+	}
 	r.runs[session] = &runEntry{cancel: cancel, status: runRunning}
 	return nil
 }
 
-// finish marks the session's run finished: the entry stays (a finished
-// session answers honestly to a later cancel) but is no longer cancellable.
+// removeFinishedLocked drops session from the finished queue (its entry is
+// being replaced by a new running run).
+func (r *runRegistry) removeFinishedLocked(session string) {
+	for i, id := range r.finished {
+		if id == session {
+			r.finished = append(r.finished[:i], r.finished[i+1:]...)
+			return
+		}
+	}
+}
+
+// finish marks the session's run finished: the entry stays for the bounded
+// recent window (a finished session answers honestly to a later cancel) but
+// is no longer cancellable; older finished entries are evicted (F12).
 func (r *runRegistry) finish(session string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e, ok := r.runs[session]; ok {
-		e.status = runFinished
+		if e.status != runFinished {
+			e.status = runFinished
+			r.finished = append(r.finished, session)
+		}
+		r.evictFinishedLocked()
+	}
+}
+
+// evictFinishedLocked removes the oldest finished entries until at most
+// maxFinishedRuns remain. Running entries are never evicted.
+func (r *runRegistry) evictFinishedLocked() {
+	for len(r.finished) > maxFinishedRuns {
+		id := r.finished[0]
+		r.finished = r.finished[1:]
+		if e, ok := r.runs[id]; ok && e.status == runFinished {
+			delete(r.runs, id)
+		}
 	}
 }
 
@@ -323,6 +377,21 @@ func (r *runRegistry) running(session string) bool {
 	defer r.mu.Unlock()
 	e, ok := r.runs[session]
 	return ok && e.status == runRunning
+}
+
+// discard runs fn (the session's record delete) under the registry lock when
+// session has no run in flight (F14): the running-check and the delete are
+// atomic with respect to run registration — a new run for the session cannot
+// register between the check and the delete, and a session with a live run
+// is refused with ErrSessionRunning without invoking fn.
+func (r *runRegistry) discard(session string, fn func() error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.runs[session]; ok && e.status == runRunning {
+		return fmt.Errorf("discard: %w %q: cancel it first (POST /api/cancel), then discard",
+			ErrSessionRunning, session)
+	}
+	return fn()
 }
 
 // DefaultAddr is the default listen address: loopback only.
@@ -392,6 +461,13 @@ const maxTTSBodyBytes = 32 << 20
 // maxSTTUploadBytes bounds the accepted wav capture (and the forwarded
 // multipart body): a browser capture is a few MB at most.
 const maxSTTUploadBytes = 64 << 20
+
+// maxJSONBodyBytes bounds the JSON request bodies of /api/prompt,
+// /api/cancel, /api/sessions/discard and /api/model (1 MiB = 1048576
+// bytes): the declared payloads are small JSON objects; a body beyond the
+// cap is rejected honestly with HTTP 400 and exitCode 1 (F13) instead of
+// being ingested without bound.
+const maxJSONBodyBytes = 1 << 20
 
 // Options configures the serve handler.
 type Options struct {
@@ -471,6 +547,14 @@ type Server struct {
 	// one opened sink and sequence counter, and Close closes the sink at
 	// shutdown.
 	events *events.Emitter
+
+	// storeMu guards storeFailures: the session state sink failures counted
+	// across the per-request stores (F10), surfaced on stderr at Close.
+	storeMu       sync.Mutex
+	storeFailures int64
+	// reportOnce makes Close report the sink failures exactly once (Close is
+	// idempotent).
+	reportOnce sync.Once
 }
 
 // New builds the serve handler. It validates the wiring at construction
@@ -551,9 +635,72 @@ func New(opts Options) (http.Handler, error) {
 }
 
 // Close releases the resources the server holds: the shared event emitter's
-// opened sink (F3). It is safe to call more than once.
+// opened sink (F3). It is safe to call more than once. At shutdown it also
+// surfaces the counted broken-sink failures on stderr (F10): one honest line
+// per sink with its failure count, only when > 0.
 func (s *Server) Close() error {
-	return s.events.Close()
+	err := s.events.Close()
+	s.reportOnce.Do(s.reportSinkFailures)
+	return err
+}
+
+// failureWord pluralizes the sink failure count honestly.
+func failureWord(n int64) string {
+	if n == 1 {
+		return "failure"
+	}
+	return "failures"
+}
+
+// reportSinkFailures writes the F10 shutdown summary to the configured
+// stderr: one honest line per sink whose failure count is > 0, naming the
+// count and the sink. Healthy sinks stay silent.
+func (s *Server) reportSinkFailures() {
+	w := s.opts.Stderr
+	if w == nil {
+		w = os.Stderr
+	}
+	if n := s.events.Failures(); n > 0 {
+		fmt.Fprintf(w, "pip serve: warning: event sink recorded %d %s — emission never fails a run\n", n, failureWord(n))
+	}
+	s.storeMu.Lock()
+	n := s.storeFailures
+	s.storeMu.Unlock()
+	if n > 0 {
+		fmt.Fprintf(w, "pip serve: warning: session state sink recorded %d %s — persistence never fails a run\n", n, failureWord(n))
+	}
+}
+
+// noteStoreFailures accumulates the failure count of one request's session
+// state store for the shutdown report (F10).
+func (s *Server) noteStoreFailures(n int64) {
+	if n <= 0 {
+		return
+	}
+	s.storeMu.Lock()
+	s.storeFailures += n
+	s.storeMu.Unlock()
+}
+
+// decodeJSONBody caps r.Body with http.MaxBytesReader at maxJSONBodyBytes
+// (F13) and decodes one JSON value into dst. tooLarge is true when the body
+// exceeded the cap; the caller answers 400 with the honest error and
+// exitCode 1. Reading the whole capped body first guarantees any oversized
+// body — even one wrapping a valid JSON prefix — is rejected.
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) (tooLarge bool, err error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return true, err
+		}
+		return false, err
+	}
+	if err := json.NewDecoder(bytes.NewReader(data)).Decode(dst); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // ServeHTTP routes the exposed surfaces: POST /api/prompt runs the mini
@@ -912,9 +1059,13 @@ func isWav(data []byte) bool {
 // with the frozen JSON contract.
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	var req promptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if tooLarge, err := decodeJSONBody(w, r, &req); err != nil {
+		msg := "prompt request: malformed JSON body: " + err.Error()
+		if tooLarge {
+			msg = fmt.Sprintf("prompt request: request body exceeds the %d byte limit", maxJSONBodyBytes)
+		}
 		writeJSON(w, http.StatusBadRequest, promptResponse{
-			Error:    "prompt request: malformed JSON body: " + err.Error(),
+			Error:    msg,
 			ExitCode: 1,
 		})
 		return
@@ -968,6 +1119,10 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// counted and ignored — persistence never fails a run and the frozen
 	// response shapes stay exact.
 	st := s.store()
+	// F10: accumulate this request store's sink failures for the shutdown
+	// report; persistence stays behavior-neutral (a broken sink never fails
+	// the request).
+	defer func() { s.noteStoreFailures(st.Failures()) }()
 
 	// Continuing a session (T2, S4): the conversation continuation lives
 	// in the session record's persisted messages — the conversational turn
@@ -1051,9 +1206,13 @@ func writeCancel(w http.ResponseWriter, status int, body cancelResponse) {
 // honestly with named errors — never a fake success.
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	var req cancelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if tooLarge, err := decodeJSONBody(w, r, &req); err != nil {
+		msg := "cancel request: malformed JSON body: " + err.Error()
+		if tooLarge {
+			msg = fmt.Sprintf("cancel request: request body exceeds the %d byte limit", maxJSONBodyBytes)
+		}
 		writeCancel(w, http.StatusBadRequest, cancelResponse{
-			Error:    "cancel request: malformed JSON body: " + err.Error(),
+			Error:    msg,
 			ExitCode: 1,
 		})
 		return
@@ -1184,9 +1343,13 @@ func writeDiscard(w http.ResponseWriter, status int, body discardResponse) {
 // never a fake success.
 func (s *Server) handleSessionDiscard(w http.ResponseWriter, r *http.Request) {
 	var req discardRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if tooLarge, err := decodeJSONBody(w, r, &req); err != nil {
+		msg := "discard request: malformed JSON body: " + err.Error()
+		if tooLarge {
+			msg = fmt.Sprintf("discard request: request body exceeds the %d byte limit", maxJSONBodyBytes)
+		}
 		writeDiscard(w, http.StatusBadRequest, discardResponse{
-			Error:    "discard request: malformed JSON body: " + err.Error(),
+			Error:    msg,
 			ExitCode: 1,
 		})
 		return
@@ -1198,20 +1361,19 @@ func (s *Server) handleSessionDiscard(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if s.runs.running(req.Session) {
-		writeDiscard(w, http.StatusConflict, discardResponse{
-			Error: fmt.Sprintf("discard: %v %q: cancel it first (POST /api/cancel), then discard",
-				ErrSessionRunning, req.Session),
-			ExitCode: 1,
-		})
-		return
-	}
+	// F14: the running-check and the record delete are one atomic registry
+	// section — a live run's record is never deleted under it and a new run
+	// cannot register between the check and the delete.
 	st := s.store()
-	if err := st.Discard(req.Session); err != nil {
-		// Honest named outcomes: invalid id (400), unknown session or
-		// disabled store (404, the message names the real condition) —
-		// never a fake success.
+	if err := s.runs.discard(req.Session, func() error {
+		return st.Discard(req.Session)
+	}); err != nil {
+		// Honest named outcomes: running (409), invalid id (400), unknown
+		// session or disabled store (404, the message names the real
+		// condition) — never a fake success.
 		switch {
+		case errors.Is(err, ErrSessionRunning):
+			writeDiscard(w, http.StatusConflict, discardResponse{Error: err.Error(), ExitCode: 1})
 		case errors.Is(err, session.ErrInvalidSessionID):
 			writeDiscard(w, http.StatusBadRequest, discardResponse{Error: err.Error(), ExitCode: 1})
 		case errors.Is(err, session.ErrUnknownSession), errors.Is(err, session.ErrStoreDisabled):

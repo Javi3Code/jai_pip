@@ -368,6 +368,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "(-stt-url, default http://127.0.0.1:8082; see `pip serve -h`).")
 		fmt.Fprintln(stderr, "POST /api/tts bridges response text to the host's omlx TTS upstream")
 		fmt.Fprintln(stderr, "(-tts-url, default http://127.0.0.1:8082; see `pip serve -h`).")
+		fmt.Fprintln(stderr, "JSON request bodies on the serve routes /api/prompt, /api/cancel,")
+		fmt.Fprintln(stderr, "/api/sessions/discard and /api/model are size-capped at 1048576 bytes")
+		fmt.Fprintln(stderr, "(1 MiB) with http.MaxBytesReader: an oversized body answers 400 with an")
+		fmt.Fprintln(stderr, "honest error and exitCode 1, never an unbounded ingestion.")
 		fmt.Fprintln(stderr, "The model selector surface: GET /api/models lists the chat-capable models")
 		fmt.Fprintln(stderr, "the local endpoint really serves (omlx-client models --json, fail-closed);")
 		fmt.Fprintln(stderr, "POST /api/model validates a switch against that live catalogue and persists")
@@ -475,6 +479,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// broken sink is counted and ignored — persistence never fails a run.
 	// The session id is the handle `pip resume` takes.
 	st := session.FromEnv()
+	// F10: a broken event or session sink is counted and ignored during the
+	// run; at process exit the failure count is surfaced on stderr — one
+	// honest line per sink, only when > 0.
+	defer func() {
+		reportSinkFailures(stderr, "pip", em.Failures(), st.Failures())
+	}()
 	if st.Enabled() {
 		fmt.Fprintf(stderr, "pip: session %s (state: %s)\n", sessionID, st.Dir())
 	}
@@ -531,6 +541,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// failureWord pluralizes a sink failure count honestly.
+func failureWord(n int64) string {
+	if n == 1 {
+		return "failure"
+	}
+	return "failures"
+}
+
+// reportSinkFailures surfaces the F10 broken-sink failure counts on stderr
+// at process exit: one honest line per sink whose count is > 0, naming the
+// count and the sink. Healthy sinks stay silent.
+func reportSinkFailures(w io.Writer, tag string, eventFailures, sessionFailures int64) {
+	if w == nil {
+		return
+	}
+	if eventFailures > 0 {
+		fmt.Fprintf(w, "%s: warning: event sink recorded %d %s — emission never fails a run\n", tag, eventFailures, failureWord(eventFailures))
+	}
+	if sessionFailures > 0 {
+		fmt.Fprintf(w, "%s: warning: session state sink recorded %d %s — persistence never fails a run\n", tag, sessionFailures, failureWord(sessionFailures))
+	}
+}
+
 // writeAnswer writes the model's answer to the given writer with exactly
 // one trailing newline (an empty answer writes nothing — the honest none
 // state of a reply that carried no text).
@@ -583,6 +616,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "success or {\"ok\": false, \"error\": ..., \"exitCode\": n} on failure — the")
 		fmt.Fprintln(stderr, "loop's honest error (exit 2 naming the failing component), never a silent")
 		fmt.Fprintln(stderr, "fallback.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "The JSON request bodies of POST /api/prompt, /api/cancel, /api/sessions/discard")
+		fmt.Fprintln(stderr, "and /api/model are size-capped at 1048576 bytes (1 MiB) with http.MaxBytesReader:")
+		fmt.Fprintln(stderr, "an oversized body answers 400 with an honest error and exitCode 1, never an")
+		fmt.Fprintln(stderr, "unbounded ingestion.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Isolated execution is the DEFAULT with the faust resolver: every command")
 		fmt.Fprintln(stderr, "the guard allows runs through the jai_sandbox CLI boundary (the")
@@ -945,6 +983,11 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	// The resumed run's events carry the resumed record's session id (F2).
 	em := events.FromEnv(rec.SessionID)
 	defer em.Close()
+	// F10: surface broken-sink failure counts on stderr at process exit,
+	// only when > 0.
+	defer func() {
+		reportSinkFailures(stderr, "pip", em.Failures(), st.Failures())
+	}()
 	var rep agent.Report
 	switch *resolver {
 	case "stub":

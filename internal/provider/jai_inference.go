@@ -98,14 +98,18 @@ type JaiInferenceProvider struct {
 	// from request handlers.
 	PresetPath string
 
-	// modelMu guards lastModel: `pip serve` keeps one provider across
-	// concurrent requests, so the observed model identity is captured and
-	// read under this mutex — never a data race between request handlers.
+	// modelMu guards lastModel: the direct-call accessor Model() reads the
+	// model identity observed in the most recent reply envelope when the
+	// provider is called outside a run (no per-call observation sink). `pip
+	// serve` runs carry the model through the per-call context seam (F11)
+	// and never mutate this shared field.
 	modelMu sync.Mutex
 	// lastModel is the model identity observed in the most recent reply
 	// envelope (S3): what actually served the calls, never a guessed or
 	// configured value. Empty is the honest none state — no reply has
-	// carried a model identity (or none was observed yet).
+	// carried a model identity (or none was observed yet). Only direct
+	// callers without a per-call sink update it; run attribution uses the
+	// run's own observation sink (F11).
 	lastModel string
 
 	// selectedMu guards selectedModel: the declared model selection passed to
@@ -164,11 +168,20 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 // Name implements agent.Provider.
 func (p *JaiInferenceProvider) Name() string { return DefaultName }
 
+// ObservesModelPerCall implements agent.PerCallModelReporter (F11): the
+// provider reports each observed reply model into the run's per-call
+// observation sink (agent.ObserveModel), so concurrent runs sharing one
+// provider instance each read only their own reply — never another run's
+// model from shared provider state.
+func (p *JaiInferenceProvider) ObservesModelPerCall() {}
+
 // Model implements agent.ModelReporter (S3): the model identity observed
-// in the most recent reply envelope — the model that actually served the
-// calls, never a guessed or configured value. Empty is the honest none
-// state: no observed reply carried a model identity, or none was observed
-// yet — never a fake value.
+// in the most recent reply envelope for direct callers outside a run — the
+// model that actually served the calls, never a guessed or configured
+// value. Empty is the honest none state: no observed reply carried a model
+// identity, or none was observed yet — never a fake value. Loop runs read
+// their own reply through the per-call observation sink (F11), never this
+// shared accessor.
 func (p *JaiInferenceProvider) Model() string {
 	p.modelMu.Lock()
 	defer p.modelMu.Unlock()
@@ -376,10 +389,15 @@ func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string, extraArg
 		}
 		return "", fmt.Errorf("jai_inference: omlx-client chat: malformed envelope: %v (stdout: %q)", err, raw)
 	}
-	// Model identity (S3): capture the model the reply envelope actually
-	// carried — observed, never guessed (the provider never sends a model:
-	// the server default decides, and the envelope reports what served).
-	p.setObservedModel(env.Model)
+	// Model identity (S3/F11): capture the model the reply envelope actually
+	// carried — observed, never guessed. When the call carries the run's
+	// per-call observation sink (every loop/serve call), record it there and
+	// leave shared provider state untouched, so concurrent runs each read
+	// only their own reply. A direct caller outside a run keeps the shared
+	// accessor updated as before.
+	if !agent.ObserveModel(ctx, env.Model) {
+		p.setObservedModel(env.Model)
+	}
 	return strings.TrimSpace(env.Text), nil
 }
 

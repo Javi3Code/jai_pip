@@ -118,6 +118,10 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 	// mutated per run (`pip serve` keeps one provider across concurrent
 	// requests).
 	resumeCtx := WithMemoryContext(ctx, memoryContext)
+	// Per-call model observation (F11), mirroring the fresh run: the resumed
+	// run's observed model rides through its own context sink, never shared
+	// provider state.
+	resumeCtx = WithModelObservation(resumeCtx)
 	// The plan is rehydrated from the record, not re-planned: a resumed run
 	// continues the plan the session declared. A record whose indices do not
 	// line up with its plan fails honestly — never a silently wrong resume.
@@ -223,7 +227,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 		// re-run actually observed, never a guessed or configured value. A
 		// provider without a model concept (or the gated wiring's nil
 		// provider) exposes none and the report carries no model.
-		rep.Model = observedModel(p)
+		rep.Model = observedModel(resumeCtx, p)
 		persistState(st, stateRecord(rec.SessionID, rep, i, append([]string(nil), results...), rec.Messages, session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{

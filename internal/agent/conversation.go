@@ -138,7 +138,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			"duration_ms": durationMS(loopStart),
 			"error":       err.Error(),
 		})
-		return Report{Provider: p.Name(), Model: observedModel(p)}, err
+		return Report{Provider: p.Name(), Model: observedModel(callCtx, p)}, err
 	}
 	rep := Report{
 		Provider: p.Name(),
@@ -149,7 +149,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 	// Model identity (S3): the report carries the model the provider
 	// actually observed in its transport replies — honestly, never a
 	// guessed or configured value.
-	rep.Model = observedModel(p)
+	rep.Model = observedModel(callCtx, p)
 	// The durable session state record (S3): written before the first model
 	// call and at every proposal boundary, so a cancelled or crashed turn
 	// leaves a resumable record. Default off (nil store) is a no-op.
@@ -234,7 +234,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), status))
 			return rep, fmt.Errorf("chat: %w", err)
 		}
-		rep.Model = observedModel(p)
+		rep.Model = observedModel(callCtx, p)
 		// An empty model reply is an honest, named failure before the turn
 		// is appended (F1): never an empty assistant message in the live
 		// conversation or the durable record (the transport rejects those on
@@ -359,7 +359,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 		// The honest observation — stdout/stderr and the exit — rides back
 		// to the model, and the model is called again.
 		messages = append(messages, Message{Role: "observation", Text: observationText(prop.Command, out, nil)})
-		rep.Model = observedModel(p)
+		rep.Model = observedModel(callCtx, p)
 		persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusRunning))
 	}
 }

@@ -120,9 +120,13 @@ func writeModel(w http.ResponseWriter, status int, body modelResponse) {
 
 func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 	var req modelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if tooLarge, err := decodeJSONBody(w, r, &req); err != nil {
+		msg := "model request: malformed JSON body: " + err.Error()
+		if tooLarge {
+			msg = fmt.Sprintf("model request: request body exceeds the %d byte limit", maxJSONBodyBytes)
+		}
 		writeModel(w, http.StatusBadRequest, modelResponse{
-			Error:    "model request: malformed JSON body: " + err.Error(),
+			Error:    msg,
 			ExitCode: 1,
 		})
 		return

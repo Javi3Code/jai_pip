@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Javi3Code/jai_pip/internal/events"
@@ -128,6 +129,49 @@ func MemoryContext(ctx context.Context) string {
 	return s
 }
 
+// modelObservationKey is the private context key carrying a run's per-call
+// model observation sink (F11).
+type modelObservationKey struct{}
+
+// modelObservation is one run's observed model identity, reported by the
+// provider through the per-call context seam (ObserveModel) instead of a
+// shared provider field. It is safe for concurrent use.
+type modelObservation struct {
+	mu    sync.Mutex
+	model string
+	seen  bool
+}
+
+// WithModelObservation returns a context carrying a fresh per-run model
+// observation sink (F11). The loop injects it into the per-call context of
+// every provider call of the run, so a provider reports its observed reply
+// model through ObserveModel and each run reads only its own reply — never
+// another concurrent run's model from shared provider state.
+func WithModelObservation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, modelObservationKey{}, &modelObservation{})
+}
+
+// ObserveModel records the model identity observed in one reply envelope
+// into the per-call observation sink carried by ctx (F11). It reports
+// whether a sink was present: false keeps a direct provider caller on its
+// own accessor. The empty string is recorded honestly (seen) — a reply
+// envelope without a model resets this run's observed identity to empty,
+// never a stale value from an earlier reply.
+func ObserveModel(ctx context.Context, model string) bool {
+	if ctx == nil {
+		return false
+	}
+	obs, ok := ctx.Value(modelObservationKey{}).(*modelObservation)
+	if !ok || obs == nil {
+		return false
+	}
+	obs.mu.Lock()
+	obs.model = strings.TrimSpace(model)
+	obs.seen = true
+	obs.mu.Unlock()
+	return true
+}
+
 // TrustVerify carries the loop's trust verification declaration (S4): the
 // resolved trust/provenance adapter and the manifest file the run verifies
 // the working repo against. The wiring layer builds it from the declared
@@ -179,9 +223,37 @@ type ModelReporter interface {
 	Model() string
 }
 
-// observedModel returns the model identity the provider observed in its
-// transport replies (empty when the provider exposes no model concept).
-func observedModel(p Provider) string {
+// PerCallModelReporter marks a provider whose observed model identity
+// travels through the per-call context seam (ObserveModel) instead of
+// shared provider state (F11). The loop trusts only the run's own
+// observation sink for such a provider: before this run observed a reply
+// the honest state is empty, never another concurrent run's model from a
+// shared accessor.
+type PerCallModelReporter interface {
+	ModelReporter
+	ObservesModelPerCall()
+}
+
+// observedModel returns the model identity observed for this run: the
+// per-call observation sink carried by ctx when this run observed a reply
+// (F11), or the provider's ModelReporter seam for providers without the
+// per-call observation. A PerCallModelReporter that has not yet observed a
+// reply in this run exposes the honest empty state — never another run's
+// model from shared provider state.
+func observedModel(ctx context.Context, p Provider) string {
+	if ctx != nil {
+		if obs, ok := ctx.Value(modelObservationKey{}).(*modelObservation); ok && obs != nil {
+			obs.mu.Lock()
+			model, seen := obs.model, obs.seen
+			obs.mu.Unlock()
+			if seen {
+				return model
+			}
+		}
+	}
+	if _, ok := p.(PerCallModelReporter); ok {
+		return ""
+	}
 	if mr, ok := p.(ModelReporter); ok {
 		return mr.Model()
 	}
@@ -399,6 +471,11 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	// the handlers and leak one request's memory context into another
 	// request's prompts.
 	callCtx := WithMemoryContext(ctx, memoryContext)
+	// Per-call model observation (F11): the run's own observed model rides
+	// back from each provider call through this context sink — the same
+	// per-call pattern as the memory context above — so concurrent runs on
+	// one shared provider each read only their own reply.
+	callCtx = WithModelObservation(callCtx)
 	// The conversational turn (T1b, S1/S2/S3): when the wiring declares
 	// the normal-agent turn, the loop drives the model through the
 	// ConversationProvider seam and parses the reply ONLY with
@@ -426,7 +503,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		// report (honest, never guessed); a provider without a model concept
 		// (or that observed none) carries the honest empty state. The error
 		// text and the exit code stay exactly as before.
-		return Report{Provider: p.Name(), Model: observedModel(p)}, fmt.Errorf("plan: %w", err)
+		return Report{Provider: p.Name(), Model: observedModel(callCtx, p)}, fmt.Errorf("plan: %w", err)
 	}
 	em.Emit(events.PlanCreated, map[string]any{
 		"outcome":     "ok",
@@ -444,7 +521,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	// actually observed in its transport replies — honestly, never a
 	// guessed or configured value. A provider without a model concept
 	// exposes none and the report carries no model.
-	rep.Model = observedModel(p)
+	rep.Model = observedModel(callCtx, p)
 	// The durable session state record (S3): written before the first step
 	// and after every completed step, so a cancelled or crashed run leaves
 	// a resumable record. A resolve/plan failure leaves no record: there is
@@ -522,8 +599,8 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		rep.Results = append(rep.Results, fmt.Sprintf("%s => %s", step, out))
 		// Model identity (S3): re-read after every completed step — a later
 		// reply envelope is the most recent observation, and the report
-		// reflects the replies actually observed.
-		rep.Model = observedModel(p)
+		// reflects the replies actually observed in this run (F11).
+		rep.Model = observedModel(callCtx, p)
 		persistState(st, stateRecord(sessionID, rep, i, append([]string(nil), rep.Results...), nil, session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{
