@@ -58,6 +58,65 @@ from [`design/pip-chat-surface/`](design/pip-chat-surface/) and the living 3D
 design direction is
 [`design/pip-mascot-3d/01-living-ball.html`](design/pip-mascot-3d/01-living-ball.html).
 
+Since wave 4 (commits `f761bc7`, `b3dc909`; `odd/tasks/pip-mascot-polish.md`)
+the surface carries a real type system pinned to a pure contract.
+`web/src/surface/typography.ts` (no DOM, no React, no side effects) is the
+single source of truth: a six-step size scale `TYPE_SCALE` (micro 9.5 px,
+label 10.5, body 12, emphasis 13, title 15, display 19), six named roles
+`TYPE_ROLES` (display, body, label, mono, meta, code — each with its scale
+token, family, weight, leading and tracking) and the three font stacks
+`TYPOGRAPHY` (system display cut, system UI sans, true monospace), exposed
+as the `--pip-font-*`, `--pip-leading-*` and `--pip-tracking-*` CSS custom
+properties in `web/src/index.css` through `cssTokenValues()`. The unit test
+`web/src/surface/typography.test.ts` pins the `:root` tokens against the
+module verbatim so the surface cannot drift back to ad-hoc sizes. The
+instrument band, pills, model panel and ledger are refined with the radius
+and spacing tokens and inset-only elevation — `--pip-shadow-panel`,
+`--pip-shadow-glow`, `--pip-shadow-pill`, `--pip-shadow-pill-hover` and
+`--pip-shadow-inset-ring` are inner strokes and highlights only, with no
+outer glow or shadow that could bleed over the mascot's pixels — and the
+line iconography is unified to one stroke weight (1.8,
+`stroke="currentColor"`, round caps, `fill="none"`).
+The mascot gained material and lighting polish tuned from `MATERIALS` in
+`web/src/mascot/contract.ts`: a soft studio environment (`RoomEnvironment`
+image-based lighting in `web/src/mascot/Stage.tsx`, muted by
+`environmentIntensity`), a clearcoat shell for the body and visor, and a
+soft additive eye bloom limited to the two eyes (a sprite inside each eye
+group, never a halo on another part). The ledger head states what the agent
+is doing: the `.prompt-head-state` chip carries the same named
+`data-mascot-state` the mascot announces, beside the `local` live dot.
+
+**The zampa effect (wave 4, S2).** When PIP sends a prompt the pet window
+itself shrinks in 10 small visible monotonic steps (`ZAMPA.steps`, 0.7 s) to
+a 0.48 scale (`ZAMPA.minScale`) anchored on the ball, while the mouth opens
+exaggeratedly wide (`ZAMPA.mouthOpenWide` = 3.6) and the prompt ledger is
+drawn into the mouth and swallowed; the window then restores to its exact
+pre-effect bounds. The pure state machine is `web/src/mascot/zampa.ts`
+(`createZampaState`, `startZampa`, `stepZampa`, `zampaPose`; phases `idle` |
+`shrink` | `swallow` | `restore` | `notice` | `done`), with the pure
+position helpers `zampaBallCentre`, `zampaBallShift`, `zampaMouthPoint` and
+`zampaAnchor`; `web/src/App.tsx` steps it every animation frame and drives
+the DOM imperatively (`data-zampa-*` markers and the `--zampa-front`,
+`--zampa-dx`, `--zampa-dy`, `--zampa-swallow` custom properties) so the
+60 fps pose never re-renders the canvas. In the desktop pet window the
+shrink goes through the validated Electron resize channel:
+`web/electron/petResize.cjs` (`validateResizePayload`,
+`createResizeController`, `boundsFor`) accepts only `{phase:'begin'}`,
+`{phase:'step', scale}` and `{phase:'end', anchor?}` payloads, refuses a
+second effect while one is active, keeps the anchor fixed on the desktop
+and adopts any user move or resize mid-effect as the new restore target;
+`main.cjs` wires it to the `pet:resize` IPC handler and `preload.cjs`
+exposes it to the page as `pipPet.resize`. The window shrinks about its own
+centre while the stage, pinned to the base viewport, drifts the ball toward
+the window centre (`zampaBallShift`, monotonic, full centring at the small
+final size) so the whole mascot clear box stays inside the window at every
+step and is never clipped by an edge. The browser stage has no bridge and
+runs the same effect as a CSS `scale()` transform anchored on the ball
+centre. With `prefers-reduced-motion` there is no resize and no scale
+motion: the machine enters `notice` for `ZAMPA.reducedNoticeSeconds` and the
+surface shows the brief honest `.zampa-notice` («Zampa — el prompt se traga
+sin animación»).
+
 ## Connection to jai_faust
 
 PIP is a **consumer**. `jai_faust` is a separate repository and binary; PIP
@@ -454,7 +513,15 @@ event session id and one shared serve emitter closed at shutdown, the `pip
 resume -model` flag, corrupt-selection stderr warning, startup
 provider/sandbox validation, audio upstream 502s, visible sink failure
 counts, per-run observed model, bounded run registry, 1 MiB JSON body caps
-and atomic discard), the gadget SDK with
+and atomic discard), the wave-4 mascot, window and typography polish plus
+the zampa eating effect (commits `f761bc7`, `b3dc909`:
+`odd/tasks/pip-mascot-polish.md` — the pure `web/src/surface/typography.ts`
+contract pinned to the CSS tokens, inset-only elevation and unified stroke
+icons, studio-environment / clearcoat / eye-bloom mascot polish, the
+agent-state chip in the ledger head, the pure zampa machine
+`web/src/mascot/zampa.ts` with the ball-anchored 10-step window shrink to
+`0.48` through the validated `pet:resize` channel and its reduced-motion
+notice, and the per-step containment capture proof), the gadget SDK with
 faust-declared connectors, the declared adapter set (inference, memory,
 trust) with the trust chain running in the loop and exposed in the CLI
 (`pip trust record` / `pip trust verify`), the personality prompt and the
@@ -810,9 +877,27 @@ an arbitrary directory against a fixture repo with an empty PATH and only
 
 From `web/`, use `npm run build:pet` for a file-relative bundle, `npm run electron:build` to build and launch it, or `npm run test:pet` for the offline Electron pixel probe. The latter runs against an isolated profile, blocks requests to services and does not request microphone access. `npm run build` remains the web build. `web/electron/capture-pet.cjs` is the headless capture and geometry-metrics probe for wave 2: it renders the built pet page at 520×480 and the browser stage at 1280×800 offscreen, writes `design/pip-chat-surface/.screenshots/wave2-pet.png` and `wave2-browser.png`, and asserts on the rendered DOM rects that the orb clear box never intersects the band, ledger or model panel; `web/electron/presence.test.cjs` (run by `npm run test:pet`) imports the real `surface/layout.ts` module and asserts the wave-2 composition and the docked-ball hit testing.
 
+For wave 4 the capture probe also proves the zampa effect end to end: it
+wires the real `web/electron/petResize.cjs` controller over the capture
+window's `pet:resize` handler (never a fake), types and sends a prompt, and
+writes `design/pip-chat-surface/.screenshots/wave4-zampa-{1,2,3}.png` for the
+start, mid-shrink and swallowed frames. On top of the written frames it
+asserts the geometry the effect promises: at least 8 distinct strictly
+decreasing shrink scales down to a visibly small final size, a per-step
+probe sampling every shrink and swallow step with the per-step containment
+invariant (the mascot clear box stays inside the window bounds with a
+breathing margin at every sampled step; every resize step size is sampled),
+the rendered ball whole and unclipped on the real pixels of each captured
+frame, the monotonically shrinking window with the ball growing relative to
+the frame, the front end already pulled in mid-shrink and swallowed into the
+mouth (the prompt ledger collapsed), the exact pre-effect bounds restored
+after `end`, and the browser-stage CSS scale variant; the reduced-motion
+pass re-runs the send and asserts zero `pet:resize` calls, the window kept
+at 520×480, no stage transform and the honest `.zampa-notice` indicator.
+
 In desktop mode the mascot rests alone on transparent pixels. Pause on its body for 180 ms to reveal the controls, click the visor to write, or focus it with Tab and press Enter. To use the visor-only pointer variant instead, run `npm run electron:build -- --pip-controls=visor` from `web/`. This affects the local file-based shell, not the normal browser stage. See [the interaction trial](design/pip-mascot.md#desktop-presence-trial) for both tests.
 
-The pet's prompt reaches `pip serve` through the Electron main process: the renderer cannot POST same-origin over `file://`, so the prompt is routed by the main process to the serve base URL — env `PIP_SERVE_URL` over the default `http://127.0.0.1:8798` (`pip serve`'s default listen address; an unusable value falls back to the default). When nothing listens there the pet states it honestly, naming the URL and that `pip serve` is not running — never a fake answer. The ball rests at half its browser on-screen size and carries a quit control on it (`pipPet.quit`), and the gadget rack stays off the prompt panel.
+The pet's prompt reaches `pip serve` through the Electron main process: the renderer cannot POST same-origin over `file://`, so the prompt is routed by the main process to the serve base URL — env `PIP_SERVE_URL` over the default `http://127.0.0.1:8798` (`pip serve`'s default listen address; an unusable value falls back to the default). When nothing listens there the pet states it honestly, naming the URL and that `pip serve` is not running — never a fake answer. The ball rests at half its browser on-screen size and carries a quit control on it (`pipPet.quit`), and the gadget rack stays off the prompt panel. The same preload bridge carries `pipPet.resize` for the wave-4 zampa effect (the `pet:resize` IPC handler in `main.cjs`, validated by `petResize.cjs`): the renderer steps the pet window's bounds in small visible steps during a send and asks for the exact pre-effect bounds back afterwards.
 
 The desktop pet has its own packaging, separate from the CLI artifact above:
 

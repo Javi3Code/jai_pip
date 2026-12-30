@@ -783,6 +783,84 @@ commits `ea73219` (T1) and `cb8dd56` (T2), this entry documents the wave.
   refusing a live run (409 `ErrSessionRunning`) without deleting its record
   and preventing a new run from registering between check and delete.
 
+### Added — mascot, window and typography polish + the zampa eating effect, wave 4 (2026-12-30) — `odd/tasks/pip-mascot-polish.md`
+
+The owner's «sigue mejorando la mascota y las ventanas y los efectos …
+también en la fuente de la letra» and «la pantalla se redimensiona poco a
+poco … se la come el front» (S1–S3): the code landed in commits `f761bc7`
+(T1–T2) and `b3dc909` (S2 framing fix), this entry documents the wave.
+
+- **Type contract (`f761bc7`):** `web/src/surface/typography.ts` — a pure
+  module (no DOM, no React, no side effects) and the single source of truth
+  for the surface's fonts: the six-step scale `TYPE_SCALE` (micro 9.5,
+  label 10.5, body 12, emphasis 13, title 15, display 19 px), the six named
+  roles `TYPE_ROLES` (display, body, label, mono, meta, code — scale token,
+  family, weight, leading, tracking) and `TYPOGRAPHY` (system display cut,
+  system UI sans, true monospace); `cssTokenValues()` derives the
+  `--pip-font-*`, `--pip-leading-*` and `--pip-tracking-*` custom properties
+  `web/src/index.css` `:root` declares, and
+  `web/src/surface/typography.test.ts` pins the CSS tokens against the module
+  verbatim (no ad-hoc `font-size` sizes left).
+- **Refined surfaces and icons (`f761bc7`):** the instrument band, pills,
+  model panel and ledger restyled on the type/radius/spacing tokens with
+  **inset-only elevation** (`--pip-shadow-panel`, `--pip-shadow-glow`,
+  `--pip-shadow-pill`, `--pip-shadow-pill-hover`,
+  `--pip-shadow-inset-ring` — inner strokes and highlights only; no outer
+  glow/shadow may bleed over the mascot's pixels) and the line icons unified
+  to one stroke weight (1.8, `stroke="currentColor"`, round caps,
+  `fill="none"`).
+- **Mascot material and lighting polish (`f761bc7`):** `MATERIALS` in
+  `web/src/mascot/contract.ts` — a soft studio environment (three's
+  `RoomEnvironment` image-based lighting in `Stage.tsx`, scaled by
+  `environmentIntensity`), a clearcoat shell on the body and visor, and a
+  soft additive eye bloom limited to the two eyes (a sprite inside each eye
+  group, no halo on any other part).
+- **Agent-state chip (`f761bc7`):** the ledger head (`.prompt-head-state`)
+  states what the dot is doing — the same named `data-mascot-state` the
+  mascot announces — beside the `local` live dot.
+- **The zampa effect — pure state machine (`f761bc7`, `b3dc909`):**
+  `web/src/mascot/zampa.ts` (`createZampaState`, `startZampa`, `stepZampa`,
+  `zampaPose`; phases `idle` | `shrink` | `swallow` | `restore` | `notice` |
+  `done`; tunables in `ZAMPA`: 10 steps, 0.7 s shrink, 0.32 s swallow,
+  0.34 s / 6 steps restore, `minScale` 0.48, `mouthOpenWide` 3.6,
+  `reducedNoticeSeconds` 0.9). The shrink moves in small visible monotonic
+  steps anchored on the ball while the mouth opens exaggeratedly, the front
+  end (the prompt ledger) is drawn into the mouth and swallowed, then the
+  window restores to its normal size. Reduced motion enters `notice`
+  instead: no resize, no scale motion, the honest `.zampa-notice` («Zampa —
+  el prompt se traga sin animación»). `App.tsx` steps the machine every
+  animation frame and drives the DOM imperatively (`data-zampa-phase/step/
+  swallow/front/active/motion`, `--zampa-front`/`--zampa-dx`/`--zampa-dy`/
+  `--zampa-swallow`); the browser stage uses a CSS `scale()` anchored on the
+  ball centre.
+- **Validated Electron resize channel (`f761bc7`):**
+  `web/electron/petResize.cjs` (`validateResizePayload`,
+  `createResizeController`, `boundsFor`) — payloads are validated
+  (`{phase:'begin', anchor?}`, `{phase:'step', scale}` in [0.2, 1],
+  `{phase:'end'}`; anything else is an honest rejection, never a mutated
+  window), one effect at a time, the window shrinks/grows around the anchor,
+  the end restores the exact pre-effect bounds and never fights a user move
+  or resize (adopted as the new base). `main.cjs` wires it to the
+  `pet:resize` IPC handler and `preload.cjs` exposes `pipPet.resize`; unit
+  tests in `web/src/surface/petResize.test.ts`.
+- **Ball-whole framing fix (`b3dc909`):** the shrink is anchored on the ball
+  rather than the mouth, the pinned stage drifts toward the window centre
+  (`zampaBallShift`, monotonic, full centring at the final size), the final
+  scale was raised to 0.48 so the mascot clear box always fits, and the
+  whole prompt ledger collapses into the mouth;
+  `web/src/surface/zampaFraming.test.ts` proves the clear box stays inside
+  the window at every shrink, swallow and restore step with a breathing
+  margin and the exact base restored.
+- **Capture proof (`f761bc7`, `b3dc909`):** `web/electron/capture-pet.cjs`
+  wires the real resize controller over its `pet:resize` handler, writes
+  `design/pip-chat-surface/.screenshots/wave4-zampa-{1,2,3}.png`, samples
+  every shrink/swallow/restore step and asserts the per-step containment
+  invariant (clear box inside the window bounds at every sampled step, a real
+  margin, every resize step size sampled), the rendered ball whole and
+  unclipped on the captured pixels, the swallowed front end and the exact
+  restored bounds, plus the reduced-motion path (zero resize calls, the
+  notice).
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
