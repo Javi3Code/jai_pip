@@ -1,4 +1,14 @@
-import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 
 import { Mascot } from './mascot/Mascot.tsx';
@@ -58,6 +68,7 @@ import { requestSpeech } from './tts/client.ts';
 import { createUtteranceGuard } from './tts/guard.ts';
 import { playWav, type WavPlayback } from './tts/player.ts';
 import { initialSpeakingState, speakingReducer } from './tts/speaking.ts';
+import { rackArc, spokePath, surfaceLayout } from './surface/layout.ts';
 
 /**
  * The whole UI is the ball and its gadgets: a full-viewport canvas with the
@@ -919,10 +930,12 @@ export default function App() {
   }, [sessionStore.currentId, petTranscriptBridge]);
 
   // T3/S1: the chat log scrolls on its own and follows the newest message.
+  // Wave 2: it also re-follows when the radial model panel opens and the pet
+  // ledger yields room, so the newest turn is never left clipped.
   useEffect(() => {
     const el = chatLogRef.current;
     if (el !== null) el.scrollTop = el.scrollHeight;
-  }, [chat, state.status, state.open]);
+  }, [chat, state.status, state.open, models.open]);
 
   // Faust-declared gadget connectors (S2/T4): fetch GET /api/gadgets on boot
   // and mount the returned connectors through the public rack SDK — namespaced
@@ -1035,6 +1048,79 @@ export default function App() {
     .filter(Boolean)
     .join(' ');
 
+  // Wave 2 (odd/tasks/pip-visual-fusion.md, S1–S3): the 02 + 03 fusion
+  // geometry — the rack pills arc in the top instrument band around the orb
+  // and the model panel opens as a radial spoke from the orb. The pure solve
+  // lives in ./surface/layout.ts; the CSS reads `--rack-lift` and the inline
+  // panel rect, so the rendered surface tracks the real 520×480 pet frame.
+  const rackLifts = useMemo(() => rackArc(gadgets.length), [gadgets.length]);
+  const rackStyle = useCallback(
+    (index: number): CSSProperties =>
+      ({ '--rack-lift': `${rackLifts[index]?.lift ?? 0}px` }) as CSSProperties,
+    [rackLifts],
+  );
+  // The full surface solve: the mascot's form box + clear margin never
+  // intersects the instrument band, the ledger or the model panel — at rest
+  // and with the panel open, in the 520×480 pet window (mascot docked
+  // top-left, panel right, ledger bottom) and in the wide browser view (band
+  // + panel in the left rail, ledger in the right rail, orb between them).
+  const layout = useMemo(
+    () =>
+      surfaceLayout({
+        viewport,
+        desktopPet,
+        panel: desktopPet ? { width: 164, height: 134 } : { width: 258, height: 200 },
+      }),
+    [viewport, desktopPet],
+  );
+  const stageStyle = useMemo(
+    () =>
+      ({
+        '--pip-shift-x': `${layout.shift.x}px`,
+        '--pip-shift-y': `${layout.shift.y}px`,
+        '--pip-orb-left': `${layout.formClearBox.left}px`,
+        '--pip-orb-top': `${layout.formClearBox.top}px`,
+        '--pip-orb-right': `${layout.formClearBox.left + layout.formClearBox.width}px`,
+        '--pip-orb-bottom': `${layout.formClearBox.top + layout.formClearBox.height}px`,
+      }) as CSSProperties,
+    [layout],
+  );
+  // The band: inline geometry when it docks (pet top band / browser left
+  // rail); the narrow browser stack keeps its CSS top-centre docking.
+  const bandStyle: CSSProperties | undefined =
+    layout.mode === 'stack'
+      ? undefined
+      : {
+          left: layout.band.left,
+          top: layout.band.top,
+          width: layout.band.width,
+          height: layout.band.height,
+        };
+  // The ledger: pet bottom-docked below the orb's clear box; browser right
+  // rail beside the orb; narrow browser stack keeps the CSS bottom dock.
+  const ledgerStyle: CSSProperties | undefined =
+    layout.mode === 'pet'
+      ? {
+          top: layout.ledger.top,
+          bottom: 'auto',
+          left: layout.ledger.left,
+          right: viewport.width - layout.ledger.left - layout.ledger.width,
+          width: 'auto',
+          maxHeight: layout.ledger.maxHeight,
+          transform: 'none',
+        }
+      : layout.mode === 'rails'
+        ? {
+            top: layout.ledger.top,
+            bottom: 'auto',
+            left: layout.ledger.left,
+            right: 'auto',
+            width: layout.ledger.width,
+            maxHeight: layout.ledger.maxHeight,
+            transform: 'none',
+          }
+        : undefined;
+
   // T3/S1: the rows the chat renders — the conversation (with its honest
   // transcript-load error) plus the shell's inline error (submit/offline/STT
   // failure), which the old single `.prompt-response`/`.prompt-error` blocks
@@ -1048,6 +1134,8 @@ export default function App() {
   return (
     <div
       className="stage"
+      data-surface-layout={layout.mode}
+      style={stageStyle}
       data-mascot-state={mascotState}
       data-tools={state.open || selector.open || models.open || progressOpen || listeningPill || speakingPulse ||
         capture.status === 'capturing' || capture.status === 'delivering' || capture.status === 'error'
@@ -1105,11 +1193,37 @@ export default function App() {
           </svg>
         </button>
       )}
+      {/* Wave 2 (03 orbita radial, S2): the dashed orbit ring around the orb
+          and, while the model panel is open, the radial spoke from the orb's
+          edge to the panel's edge. Decorative only (aria-hidden, clicks pass
+          through) — the same math App.tsx uses to dock the panel. */}
+      <svg
+        className="orbit-ring"
+        viewBox={`0 0 ${viewport.width} ${viewport.height}`}
+        preserveAspectRatio="none"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <circle
+          cx={layout.ring.center.x}
+          cy={layout.ring.center.y}
+          r={layout.ring.radius}
+          className="orbit-ring-circle"
+        />
+        {models.open && (
+          <path className="orbit-spoke" d={spokePath(layout.spoke.from, layout.spoke.to)} />
+        )}
+      </svg>
       <Canvas
         shadows
         dpr={[1, 2]}
         camera={{ fov: CAMERA.fovDegrees }}
         gl={{ antialias: true }}
+        style={
+          layout.shift.x !== 0 || layout.shift.y !== 0
+            ? { transform: `translate(${layout.shift.x}px, ${layout.shift.y}px)` }
+            : undefined
+        }
       >
         <ResponsiveCamera distance={cameraDistance} />
         <Stage />
@@ -1147,34 +1261,18 @@ export default function App() {
           panel, no legend, no chrome. STT keeps its upper-right callout, TTS
           its upper-left pill; the copy gadget joins the same row at the
           upper middle. */}
-      <div className="pet-rack">
-      {gadgets.map((gadget) => {
+      <div className="pet-rack" style={bandStyle}>
+      {gadgets.map((gadget, index) => {
         if (gadget.id === 'stt') {
           return (
             <Fragment key={gadget.id}>
-              {/* Thin curved cyan leader line to the right ear cup (SVG,
-                  fixed overlay) — part of the STT callout visual. */}
-              <svg
-                className="stt-leader"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M 87 12 C 78 20, 74 38, 67 57"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  vectorEffect="non-scaling-stroke"
-                />
-              </svg>
-              {/* STT HUD callout pill (design/pip-mascot.md): floating
-                  glassy dark rounded pill with a light blue border at the
-                  upper right — 5-bar cyan waveform icon, "STT" label, cyan
-                  status dot. It is the only STT affordance on the surface. */}
+              {/* STT pill in the instrument band: 5-bar cyan waveform icon,
+                  label, session-link indicator and status dot — the only STT
+                  affordance on the surface. */}
               <button
                 type="button"
                 className={pillClass}
+                style={rackStyle(index)}
                 aria-label={sessionLink.label}
                 aria-pressed={listeningPill}
                 onClick={() => handleGadgetPress(gadget.id)}
@@ -1228,6 +1326,7 @@ export default function App() {
               key={gadget.id}
               type="button"
               className={ttsClass}
+              style={rackStyle(index)}
               aria-label="TTS mode"
               aria-pressed={speakingDots}
               onClick={() => handleGadgetPress(gadget.id)}
@@ -1260,6 +1359,7 @@ export default function App() {
               key={gadget.id}
               type="button"
               className="copy-gadget"
+              style={rackStyle(index)}
               aria-label="Copy last response"
               onClick={() => handleGadgetPress(gadget.id)}
             >
@@ -1293,6 +1393,7 @@ export default function App() {
               key={gadget.id}
               type="button"
               className="new-session-gadget"
+              style={rackStyle(index)}
               aria-label={gadget.label}
               title={gadget.label}
               onClick={() => handleGadgetPress(gadget.id)}
@@ -1318,6 +1419,7 @@ export default function App() {
               key={gadget.id}
               type="button"
               className="sessions-gadget"
+              style={rackStyle(index)}
               aria-label={`Sessions (${count})`}
               aria-expanded={selector.open}
               onClick={() => handleGadgetPress(gadget.id)}
@@ -1365,6 +1467,7 @@ export default function App() {
               <button
                 type="button"
                 className="progression-gadget"
+                style={rackStyle(index)}
                 aria-label={view.ariaLabel}
                 aria-expanded={progressOpen}
                 onClick={() => handleGadgetPress(gadget.id)}
@@ -1489,6 +1592,7 @@ export default function App() {
               key={gadget.id}
               type="button"
               className="models-gadget"
+              style={rackStyle(index)}
               aria-label={`Model — active: ${modelPillLabel(models.active)}`}
               aria-expanded={models.open}
               onClick={() => handleGadgetPress(gadget.id)}
@@ -1530,6 +1634,7 @@ export default function App() {
               key={gadget.id}
               type="button"
               className="skins-gadget"
+              style={rackStyle(index)}
               aria-label={`Skins — current: ${selected?.name ?? 'none'}; press to switch to the next unlocked skin`}
               onClick={() => handleGadgetPress(gadget.id)}
             >
@@ -1555,6 +1660,7 @@ export default function App() {
             key={gadget.id}
             type="button"
             className="generic-gadget"
+            style={rackStyle(index)}
             aria-label={pill.ariaLabel}
             aria-pressed={gadget.active !== undefined ? gadget.active : undefined}
             onClick={() => handleGadgetPress(gadget.id)}
@@ -1700,6 +1806,12 @@ export default function App() {
       {models.open && (
         <section
           className="model-panel"
+          style={{
+            left: layout.panel.left,
+            top: layout.panel.top,
+            width: layout.panel.width,
+            height: layout.panel.height,
+          }}
           aria-label="Model selector"
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
@@ -1780,7 +1892,39 @@ export default function App() {
           Shift+Enter newlines) and the cyan send arrow. The ball keeps its
           alive reaction while the panel is open; on send it eats the prompt. */}
       {state.open && (
-        <section id="prompt-panel" className="prompt-panel" aria-label="Prompt panel">
+        <section
+          id="prompt-panel"
+          className="prompt-panel"
+          style={ledgerStyle}
+          aria-label="Prompt panel"
+        >
+          {/* The ledger head (02 cabina de instrumentos): session + local status.
+              Hidden in the pet window's compact cap so the empty ledger never
+              grows into the ball's feet. */}
+          <div className="prompt-head">
+            <span className="prompt-head-title">
+              {sessionStore.currentId !== null
+                ? `Sesión ${sessionStore.currentId} · registro`
+                : 'Registro'}
+            </span>
+            <span className="prompt-head-status">
+              <span className="prompt-live-dot" aria-hidden="true" />local
+            </span>
+          </div>
+          {/* T3/S1: the whole conversation as a chat — user messages,
+              markdown assistant replies, structured observation rows and
+              inline errors — replacing the single plain-text response blob.
+              The log scrolls on its own and follows the newest message.
+              Wave 2 (02 cabina): the ledger sits above the prompt row. */}
+          {(chat.loading || visibleChatRows.length > 0) && (
+            <ChatLog rows={visibleChatRows} loading={chat.loading} logRef={chatLogRef} />
+          )}
+          {state.status === 'submitting' && (
+            <div className="prompt-busy" aria-live="polite">…</div>
+          )}
+          {state.speechError !== null && (
+            <div className="prompt-speech-error" aria-live="polite">{state.speechError}</div>
+          )}
           <div className="prompt-row">
             <svg className="prompt-sparkle" viewBox="0 0 24 24" aria-hidden="true">
               <path
@@ -1793,7 +1937,7 @@ export default function App() {
               className="prompt-input"
               value={state.draft}
               placeholder="Escribe tu prompt..."
-              rows={3}
+              rows={2}
               autoFocus
               disabled={state.status === 'submitting'}
               aria-label="Prompt"
@@ -1831,19 +1975,6 @@ export default function App() {
           >
             ×
           </button>
-          {state.status === 'submitting' && (
-            <div className="prompt-busy" aria-live="polite">…</div>
-          )}
-          {/* T3/S1: the whole conversation as a chat — user messages,
-              markdown assistant replies, structured observation rows and
-              inline errors — replacing the single plain-text response blob.
-              The log scrolls on its own and follows the newest message. */}
-          {(chat.loading || visibleChatRows.length > 0) && (
-            <ChatLog rows={visibleChatRows} loading={chat.loading} logRef={chatLogRef} />
-          )}
-          {state.speechError !== null && (
-            <div className="prompt-speech-error" aria-live="polite">{state.speechError}</div>
-          )}
         </section>
       )}
     </div>

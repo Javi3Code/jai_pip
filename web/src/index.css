@@ -1,6 +1,77 @@
-/* PIP's surface is ONLY the mascot: the canvas fills the viewport and there
- * is no page chrome, panel, legend or button (design/pip-mascot.md,
- * "The surface"). */
+/* ==========================================================================
+ * PIP web surface — wave 2, the 02 + 03 fusion
+ * (odd/tasks/pip-visual-fusion.md, S1–S3).
+ *
+ * Structure from `design/pip-chat-surface/02-cabina-instrumentos.html`: a
+ * dark instrument band on top (the mascot orb as focal point, the arc gadget
+ * rack and the model chip) and a full-width monospace ledger chat below.
+ * Composition from `design/pip-chat-surface/03-orbita-radial.html`: the orb
+ * circled by the dashed orbit ring, the rack arcing around it and the model
+ * panel opening as a radial spoke from the orb (the pure geometry lives in
+ * ./surface/layout.ts; App.tsx feeds `--rack-lift` and the panel rect here).
+ *
+ * The palette, type and spacing tokens below are derived from the two
+ * artboards (the project has no design/system.md). All text/background pairs
+ * used below clear WCAG AA; focus rings are visible and every animation is
+ * disabled under prefers-reduced-motion.
+ * ========================================================================== */
+
+:root {
+  /* Palette — 02 instrument cabin, with 03's mint/peach accents for the
+   * orbit ring and the radial spoke. */
+  --pip-bg: #0b1724;
+  --pip-surface: rgba(11, 22, 35, 0.96);
+  --pip-surface-2: #122539;
+  --pip-surface-3: #173149;
+  --pip-glass: rgba(11, 22, 35, 0.9);
+  --pip-line: rgba(111, 230, 255, 0.3);
+  --pip-line-strong: rgba(111, 230, 255, 0.65);
+  --pip-line-soft: rgba(151, 190, 214, 0.24);
+  --pip-pill-border: #3d6c80;
+  --pip-text: #eef4fb;
+  --pip-muted: #a9bdd1;
+  --pip-placeholder: #8fa8bd;
+  --pip-cyan: #6fe6ff;
+  --pip-cyan-deep: #0b3546;
+  --pip-mint: #9bf0d9;
+  --pip-mint-deep: #0e2a2c;
+  --pip-amber: #ffbf4d;
+  --pip-amber-bg: rgba(255, 191, 77, 0.12);
+  --pip-amber-text: #ffe2b3;
+  --pip-green: #9df2c0;
+  --pip-focus: #b7f6ff;
+  --pip-code-bg: #07131f;
+
+  /* Type */
+  --pip-font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --pip-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --pip-font-2xs: 9px;
+  --pip-font-xs: 10px;
+  --pip-font-sm: 11px;
+  --pip-font-md: 12px;
+  --pip-font-lg: 13px;
+
+  /* Spacing and radius */
+  --pip-space-1: 2px;
+  --pip-space-2: 4px;
+  --pip-space-3: 6px;
+  --pip-space-4: 8px;
+  --pip-space-5: 12px;
+  --pip-radius-sm: 6px;
+  --pip-radius-md: 10px;
+  --pip-radius-lg: 14px;
+  --pip-radius-pill: 999px;
+
+  /* Elevation: inset highlights only — NO outer glow/shadow may bleed over
+   * the mascot's pixels (S2 review follow-up). */
+  --pip-shadow-panel: inset 0 1px 0 rgba(111, 230, 255, 0.14);
+  --pip-shadow-glow: inset 0 0 0 1px rgba(111, 230, 255, 0.08);
+}
+
+* {
+  box-sizing: border-box;
+}
+
 html,
 body,
 #root {
@@ -10,113 +81,31 @@ body,
 
 body {
   overflow: hidden;
-  background: #0a0f1a; /* deep navy stage, matches PALETTE.backgroundNavy */
+  color: var(--pip-text);
+  font: var(--pip-font-md) / 1.4 var(--pip-font-sans);
+  /* The browser stage: 02's dark instrument cabin backdrop. */
+  background:
+    radial-gradient(380px 280px at 82% 10%, rgba(42, 104, 134, 0.42), transparent 72%),
+    radial-gradient(300px 240px at 8% 94%, rgba(20, 60, 78, 0.55), transparent 72%),
+    linear-gradient(165deg, #071018 0%, #0a1622 56%, #0d1c2b 100%);
 }
 
 /* Desktop-pet mode: the Electron shell's preload sets `data-desktop-pet` on
  * <html>. The window is transparent and only the mascot floats, so the page
- * background must not paint (S2). In a plain browser the attribute is absent
- * and the deep-navy stage above still renders. */
+ * background must not paint (S2). */
 html[data-desktop-pet] body {
   background: transparent;
+}
+
+:focus-visible {
+  outline: 3px solid var(--pip-focus);
+  outline-offset: 2px;
+  border-radius: 5px;
 }
 
 .stage {
   position: fixed;
   inset: 0;
-}
-
-.pet-rack { display: contents; }
-
-/* Keep keyboard navigation and active capture controls available. */
-html[data-desktop-pet]:not([data-pet-near]) .stage[data-tools="rest"]:not(:has(:focus-visible)) .pet-rack {
-  visibility: hidden;
-  opacity: 0;
-  transition: none;
-}
-
-/* Two compact rows leave the visor and bottom prompt unobstructed. */
-html[data-desktop-pet] .pet-rack {
-  position: fixed;
-  inset: 12px 12px auto;
-  z-index: 4;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 7px;
-  pointer-events: none;
-}
-html[data-desktop-pet] .pet-rack > button {
-  position: static;
-  transform: none;
-  padding: 0 12px;
-  height: 34px;
-  box-sizing: border-box;
-  background: rgba(11, 18, 30, 0.96);
-  border: 1px solid rgba(125, 225, 255, 0.48);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
-  pointer-events: auto;
-}
-html[data-desktop-pet] .pet-rack > button:is(:hover, :focus-visible) {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 1px;
-}
-html[data-desktop-pet] .pet-rack .stt-leader,
-html[data-desktop-pet] .pet-rack .progression-bar { display: none; }
-html[data-desktop-pet] .pet-rack > button { gap: 6px; }
-/* S4: the honest gadget failure lives at the gadget surface — inside the
- * rack it joins the rows as its own full-width status row (fixed-positioned
- * siblings are out of flow in the browser stage; here the rack is the flex
- * container and the pill is an in-flow item). */
-html[data-desktop-pet] .pet-rack .gadget-status {
-  position: static;
-  transform: none;
-  flex: 0 0 100%;
-  max-width: none;
-}
-html[data-desktop-pet] .prompt-panel {
-  bottom: 9px;
-  /* S4: the rack floats at the top of the window (two pill rows plus the
-   * gadget status row) and must NEVER cover the panel at any response
-   * length: the panel is capped below that band (border-box: the cap is
-   * the real on-screen height) and a long response scrolls inside its own
-   * box instead of growing up into the rack. */
-  box-sizing: border-box;
-  max-height: calc(100vh - 175px);
-  padding: 9px 14px;
-  background: rgba(11, 18, 30, 0.96);
-  border-color: rgba(125, 225, 255, 0.65);
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.2);
-  font: 14px/1.35 system-ui, sans-serif;
-}
-html[data-desktop-pet] .prompt-row { align-items: center; flex: none; }
-/* S4: the response is the flexible box — a long answer scrolls inside it,
- * the capped panel never grows into the rack (the input row stays fixed). */
-html[data-desktop-pet] .prompt-response { min-height: 0; overflow-y: auto; }
-/* T3/S1: the chat log is the flexible, self-scrolling box inside the capped
- * pet panel — a long conversation scrolls inside it and never grows the
- * panel into the rack band. */
-html[data-desktop-pet] .chat-log { min-height: 0; flex: 1 1 auto; max-height: none; gap: 0.35rem; }
-html[data-desktop-pet] .chat-row-assistant .md { font-size: 0.86rem; }
-html[data-desktop-pet] .md-code-body { font-size: 0.78rem; }
-html[data-desktop-pet] .prompt-input { height: 30px; padding: 3px; box-sizing: border-box; }
-html[data-desktop-pet] .session-selector { top: 96px; max-height: 55vh; }
-/* T4/S2: the model panel stays inside the pet window's capped band. */
-html[data-desktop-pet] .model-panel {
-  top: 96px;
-  left: 12px;
-  right: 12px;
-  width: auto;
-  max-height: 55vh;
-  background: rgba(11, 18, 30, 0.96);
-  border-color: rgba(125, 225, 255, 0.65);
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.2);
-  font: 14px/1.35 system-ui, sans-serif;
-}
-html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
-@media (prefers-reduced-motion: no-preference) {
-  html[data-desktop-pet] .pet-rack { transition: opacity 120ms ease-out; }
 }
 
 .stage canvas {
@@ -125,8 +114,7 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
 }
 
 /* Visually hidden but available to assistive technology: the live region that
- * announces the mascot's named state (the accessible twin of the
- * data-mascot-state attribute). No chrome is painted. */
+ * announces the mascot's named state. No chrome is painted. */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -139,336 +127,199 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
   border: 0;
 }
 
-/* Keyboard affordance for the visor press: a transparent focusable button
- * over the visor area. Pointer events pass through to the 3D canvas (press,
- * drag, pet untouched); only the focus ring is visible on keyboard focus. */
-.visor-control {
-  position: fixed;
-  left: 50%;
-  top: 54%;
-  transform: translate(-50%, -50%);
-  width: min(30vw, 22rem);
-  height: min(20vh, 9rem);
-  padding: 0;
-  border: none;
-  border-radius: 1rem;
-  background: transparent;
-  pointer-events: none;
-  cursor: pointer;
-}
+/* ==========================================================================
+ * 03 orbita radial — the orbit ring around the orb and the radial spoke
+ * from the orb to the open model panel. Decorative, pointer-transparent.
+ * ========================================================================== */
 
-.visor-control:focus {
-  outline: none;
-}
-
-.visor-control:focus-visible {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 4px;
-  box-shadow: 0 0 22px rgba(63, 217, 255, 0.45);
-}
-
-/* Desktop-pet quit control (S2): a small power button on the ball's lower
- * body, between the legs — visible without hover (the rest state hides the
- * rack, never this), keyboard reachable, above the stage. The browser stage
- * never renders it (App.tsx gates on data-desktop-pet). */
-.pet-quit {
-  position: fixed;
-  left: 50%;
-  top: 60%;
-  transform: translate(-50%, -50%);
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid rgba(125, 225, 255, 0.48);
-  background: rgba(11, 18, 30, 0.96);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
-  color: #7de1ff;
-  cursor: pointer;
-}
-.pet-quit:hover {
-  border-color: rgba(125, 225, 255, 0.8);
-  box-shadow: 0 0 10px rgba(63, 217, 255, 0.4);
-}
-.pet-quit:focus-visible {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 2px;
-}
-
-/* Prompt panel (design/pip-mascot.md, "Prompt panel"): the prompt-entry
- * surface beside the ball — a wide glassy rounded rectangle, deep blue
- * translucent, with a bright cyan glowing border and glow halo. Opened by
- * pressing the visor; the text is typed here, not in the mouth. On wide
- * windows it sits beside the ball; when there is no room beside it (narrow
- * windows, the 520px desktop-pet window) it adapts to the bottom of the
- * surface. No page chrome (surface rule). */
-.prompt-panel {
-  position: fixed;
-  top: 50%;
-  right: clamp(1rem, 4vw, 3.5rem);
-  transform: translateY(-50%);
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  width: min(26rem, 38vw);
-  padding: 0.85rem 0.95rem;
-  border-radius: 1.4rem;
-  background: linear-gradient(160deg, rgba(17, 36, 70, 0.62), rgba(9, 16, 34, 0.68));
-  border: 1px solid rgba(63, 217, 255, 0.85); /* bright cyan glowing border */
-  box-shadow:
-    0 0 34px rgba(63, 217, 255, 0.35), /* glow halo */
-    0 0 90px rgba(63, 217, 255, 0.16),
-    inset 0 0 18px rgba(63, 217, 255, 0.1);
-  backdrop-filter: blur(16px) saturate(1.25);
-  -webkit-backdrop-filter: blur(16px) saturate(1.25);
-}
-
-/* Adapt to the available space: no room beside the ball on narrow windows. */
-@media (max-width: 860px) {
-  .prompt-panel {
-    top: auto;
-    bottom: 5%;
-    right: 50%;
-    transform: translateX(50%);
-    width: min(26rem, 92vw);
-  }
-}
-
-.prompt-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-}
-
-/* 4-point sparkle icon at the left of the panel (contract). */
-.prompt-sparkle {
-  flex: none;
-  width: 1.1rem;
-  height: 1.1rem;
-  margin-top: 0.2rem;
-  color: #3fd9ff;
-  filter: drop-shadow(0 0 6px rgba(63, 217, 255, 0.8));
-}
-
-.prompt-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  resize: none;
-  background: transparent;
-  color: #f5f8fc;
-  caret-color: #3fd9ff;
-  font: inherit;
-  font-size: 1rem;
-  line-height: 1.4;
-  letter-spacing: 0.02em;
-}
-
-.prompt-input::placeholder {
-  color: rgba(245, 248, 252, 0.65);
-}
-
-.prompt-input:focus {
-  outline: none;
-}
-
-/* Visible focus (WCAG 2.4.7): a cyan ring on the typed surface and controls. */
-.prompt-input:focus-visible {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 3px;
-  border-radius: 0.5rem;
-}
-
-.prompt-send:focus-visible,
-.prompt-close:focus-visible {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 2px;
-}
-
-.prompt-send,
-.prompt-close {
-  flex: none;
-  width: 2.1rem;
-  height: 2.1rem;
-  border-radius: 50%;
-  border: 1px solid rgba(63, 217, 255, 0.5);
-  background: rgba(63, 217, 255, 0.12);
-  color: #3fd9ff;
-  font-size: 0.95rem;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.prompt-send svg {
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
-.prompt-send:hover:not(:disabled),
-.prompt-close:hover {
-  background: rgba(63, 217, 255, 0.28);
-  box-shadow: 0 0 12px rgba(63, 217, 255, 0.45);
-}
-
-.prompt-send:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-/* Close badge floating on the panel corner — an interaction with the panel,
- * not chrome around it. */
-.prompt-close {
-  position: absolute;
-  top: -0.55rem;
-  right: -0.55rem;
-  width: 1.7rem;
-  height: 1.7rem;
-  border-color: rgba(255, 185, 205, 0.5);
-  background: rgba(20, 26, 40, 0.85);
-  color: #ffb9cd;
-}
-
-.prompt-close:hover {
-  background: rgba(255, 185, 205, 0.25);
-  box-shadow: 0 0 12px rgba(255, 185, 205, 0.4);
-}
-
-.prompt-busy,
-.prompt-response,
-.prompt-error {
-  padding: 0 0.25rem;
-  font-size: 0.9rem;
-  line-height: 1.35;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.prompt-busy {
-  color: rgba(63, 217, 255, 0.8);
-}
-
-.prompt-response {
-  color: #f5f8fc;
-}
-
-.prompt-error {
-  color: #ffb9cd;
-}
-
-/* STT HUD callout pill (design/pip-mascot.md): a floating glassy dark
- * rounded pill with a light blue border at the upper right — cyan 5-bar
- * waveform icon, "STT" label in light sans-serif, small cyan status dot —
- * joined to the right ear cup by a thin curved cyan leader line. It is the
- * STT affordance; no other chrome (surface rule). */
-.stt-pill {
-  position: fixed;
-  top: 2rem;
-  right: 2.2rem;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.55); /* light blue border */
-  background: rgba(11, 14, 20, 0.55); /* glassy dark */
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  cursor: pointer;
-}
-
-.stt-pill:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
-}
-
-/* Waveform icon: exactly five cyan bars. */
-.stt-wave {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 14px;
-}
-
-.stt-wave > span {
-  width: 2px;
-  border-radius: 1px;
-  background: #3fd9ff;
-  box-shadow: 0 0 6px rgba(63, 217, 255, 0.7);
-}
-
-.stt-wave > span:nth-child(1) { height: 6px; }
-.stt-wave > span:nth-child(2) { height: 10px; }
-.stt-wave > span:nth-child(3) { height: 14px; }
-.stt-wave > span:nth-child(4) { height: 10px; }
-.stt-wave > span:nth-child(5) { height: 6px; }
-
-/* "STT" label in light sans-serif. */
-.stt-label {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.78rem;
-  letter-spacing: 0.14em;
-  color: rgba(245, 248, 252, 0.92);
-}
-
-/* Small cyan status dot: steady at rest, pulsing while listening. */
-.stt-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #3fd9ff;
-  box-shadow: 0 0 8px rgba(63, 217, 255, 0.8);
-}
-
-/* Session-link indicator (S4/B6): the headphones (cascos) are the STT gadget
- * and are linked to the session model — a small link glyph that lights cyan
- * when the voice input feeds the current session and stays dim when none is
- * held (speaking starts one). Static (no animation), so prefers-reduced-motion
- * is respected trivially; the accessible label on the pill carries the same
- * state for screen readers. */
-.stt-session-link {
-  display: flex;
-  align-items: center;
-  color: rgba(159, 199, 255, 0.3); /* dim: no session held yet */
-}
-
-.stt-session-link svg {
-  width: 13px;
-  height: 13px;
-}
-
-.stt-session-link-on {
-  color: #3fd9ff; /* lit: the voice input is linked to the current session */
-  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
-}
-
-/* Thin curved cyan leader line to the right ear cup (SVG, fixed overlay). */
-.stt-leader {
+.orbit-ring {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
   z-index: 1;
   pointer-events: none;
-  color: #3fd9ff;
-  opacity: 0.75;
 }
 
-/* Listening: waveform bars animate, status dot pulses (state table). */
+.orbit-ring-circle {
+  fill: none;
+  stroke: var(--pip-mint);
+  stroke-opacity: 0.42;
+  stroke-width: 1.4;
+  stroke-dasharray: 2 7;
+  stroke-linecap: round;
+}
+
+.orbit-spoke {
+  fill: none;
+  stroke: var(--pip-mint);
+  stroke-opacity: 0.8;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+/* ==========================================================================
+ * Instrument band: the arc gadget rack (02 structure, 03 arc composition).
+ * ========================================================================== */
+
+/* Browser stage: a dark instrument band docked at the top of the surface. */
+.pet-rack {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: var(--pip-space-3);
+  max-width: calc(100vw - 24px);
+  padding: 6px 10px;
+  border-radius: var(--pip-radius-lg);
+  background: var(--pip-surface);
+  border: 1px solid var(--pip-line);
+  /* No outer glow/shadow: nothing may bleed over the mascot's pixels. */
+  box-shadow: inset 0 1px 0 rgba(111, 230, 255, 0.14);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Every rack gadget is the same instrument pill; `--rack-lift` (computed by
+ * ./surface/layout.ts rackArc) droops the ends so the row arcs around the orb. */
+.pet-rack > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pip-space-2);
+  height: 30px;
+  min-width: 0;
+  padding: 0 9px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid var(--pip-pill-border);
+  background: var(--pip-surface-2);
+  color: var(--pip-text);
+  font: 600 var(--pip-font-xs) / 1 var(--pip-font-sans);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateY(calc(var(--rack-lift, 0px) * var(--rack-lift-scale, 1)));
+}
+
+.pet-rack > button:hover {
+  border-color: var(--pip-cyan);
+  background: var(--pip-surface-3);
+}
+
+.pet-rack > button:focus-visible {
+  outline: 3px solid var(--pip-focus);
+  outline-offset: 2px;
+}
+
+/* Icons across the rack: cyan line icons. */
+.tts-icon,
+.copy-icon,
+.sessions-icon,
+.models-icon,
+.progression-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--pip-cyan);
+}
+
+/* Labels across the rack. */
+.stt-label,
+.tts-label,
+.copy-label,
+.sessions-label,
+.models-label,
+.skins-label,
+.generic-gadget-label {
+  flex: none;
+  font-family: inherit;
+  font-weight: 600;
+  font-size: var(--pip-font-xs);
+  letter-spacing: 0.04em;
+  color: var(--pip-text);
+}
+
+/* Status dots: dim at rest, lit cyan when the gadget is active. */
+.stt-dot,
+.tts-dot,
+.copy-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: rgba(111, 230, 255, 0.3);
+}
+
+.tts-gadget-on .tts-dot {
+  background: var(--pip-cyan);
+  box-shadow: 0 0 8px rgba(111, 230, 255, 0.8);
+}
+
+.tts-gadget-on .tts-icon {
+  filter: drop-shadow(0 0 5px rgba(111, 230, 255, 0.7));
+}
+
+/* Copy gadget hover accent. */
+.copy-gadget:hover .copy-icon,
+.sessions-gadget:hover .sessions-icon,
+.models-gadget:hover .models-icon,
+.progression-gadget:hover .progression-icon,
+.generic-gadget:hover .generic-gadget-icon {
+  filter: drop-shadow(0 0 5px rgba(111, 230, 255, 0.7));
+}
+
+/* STT: five cyan waveform bars; listening animates them. */
+.stt-wave {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 13px;
+  flex: none;
+}
+
+.stt-wave > span {
+  width: 2px;
+  border-radius: 1px;
+  background: var(--pip-cyan);
+  box-shadow: 0 0 6px rgba(111, 230, 255, 0.7);
+}
+
+.stt-wave > span:nth-child(1) { height: 5px; }
+.stt-wave > span:nth-child(2) { height: 9px; }
+.stt-wave > span:nth-child(3) { height: 13px; }
+.stt-wave > span:nth-child(4) { height: 9px; }
+.stt-wave > span:nth-child(5) { height: 5px; }
+
+/* Session-link indicator (S4/B6): dim when no session is held, lit cyan
+ * when the voice input feeds the current session. Static. */
+.stt-session-link {
+  display: flex;
+  align-items: center;
+  flex: none;
+  color: rgba(159, 199, 255, 0.3);
+}
+
+.stt-session-link svg {
+  width: 12px;
+  height: 12px;
+}
+
+.stt-session-link-on {
+  color: var(--pip-cyan);
+  filter: drop-shadow(0 0 5px rgba(111, 230, 255, 0.7));
+}
+
+.stt-pill-listening {
+  border-color: var(--pip-cyan);
+  box-shadow: 0 0 12px rgba(111, 230, 255, 0.22);
+}
+
 @keyframes stt-bar-pulse {
   0%, 100% { transform: scaleY(0.35); }
   50% { transform: scaleY(1); }
@@ -489,101 +340,35 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
 }
 
 .stt-pill-listening .stt-dot {
+  background: var(--pip-cyan);
+  box-shadow: 0 0 8px rgba(111, 230, 255, 0.8);
   animation: stt-dot-pulse 1s ease-in-out infinite;
 }
 
-/* Capturing/delivering: dot steady and bright, bars held high. */
 .stt-pill-busy .stt-wave > span {
   transform: scaleY(0.8);
 }
 
 .stt-pill-busy .stt-dot {
-  box-shadow: 0 0 12px rgba(63, 217, 255, 1);
+  box-shadow: 0 0 12px rgba(111, 230, 255, 1);
 }
 
-/* Error: the HUD dot (and the pill border) shift to warning amber — the
- * mascot's cyan accents do the same in the scene. */
+/* Honest failure: the STT accents shift to warning amber. */
 .stt-pill-error {
-  border-color: rgba(255, 176, 32, 0.6);
+  border-color: rgba(255, 191, 77, 0.6);
 }
 
 .stt-pill-error .stt-dot {
-  background: #ffb020;
-  box-shadow: 0 0 8px rgba(255, 176, 32, 0.8);
+  background: var(--pip-amber);
+  box-shadow: 0 0 8px rgba(255, 191, 77, 0.8);
 }
 
 .stt-pill-error .stt-wave > span {
-  background: #ffb020;
-  box-shadow: 0 0 6px rgba(255, 176, 32, 0.7);
+  background: var(--pip-amber);
+  box-shadow: 0 0 6px rgba(255, 191, 77, 0.7);
 }
 
-/* TTS mode gadget (design/pip-mascot.md): the matching glassy charcoal pill
- * at the upper left — cyan speaker icon, "TTS" label, cyan active indicator.
- * One element, one press; no chrome (surface rule).
- * The indicator is dim at rest, lit when speak mode is on, and pulses while
- * the mascot is speaking (state table). */
-.tts-gadget {
-  position: fixed;
-  top: 2rem;
-  left: 2.2rem;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.55); /* light blue border */
-  background: rgba(11, 14, 20, 0.55); /* glassy dark */
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  cursor: pointer;
-}
-
-.tts-gadget:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
-}
-
-/* Speaker icon: dim charcoal-cyan at rest, cyan when speak mode is on. */
-.tts-icon {
-  width: 16px;
-  height: 16px;
-  color: rgba(159, 199, 255, 0.45);
-}
-
-.tts-gadget-on .tts-icon {
-  color: #3fd9ff;
-  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
-}
-
-/* "TTS" label in light sans-serif, matching the STT label. */
-.tts-label {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.78rem;
-  letter-spacing: 0.14em;
-  color: rgba(245, 248, 252, 0.92);
-}
-
-/* Active indicator: dim at rest, lit cyan when speak mode is on. */
-.tts-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: rgba(63, 217, 255, 0.25);
-}
-
-.tts-gadget-on .tts-dot {
-  background: #3fd9ff;
-  box-shadow: 0 0 8px rgba(63, 217, 255, 0.8);
-}
-
-/* Speaking: the indicator pulses with the utterance (state table). */
+/* TTS speaking: the indicator pulses with the utterance. */
 @keyframes tts-dot-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
@@ -593,215 +378,967 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
   animation: tts-dot-pulse 1s ease-in-out infinite;
 }
 
-/* Honest TTS failure: reported in the shell in warning amber while the
- * response text still renders silently — speech is additive. */
-.prompt-speech-error {
-  padding: 0 0.25rem;
-  font-size: 0.82rem;
-  line-height: 1.35;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: #ffb020;
+/* New-session "+" is the icon-only pill in the band. */
+.pet-rack > .new-session-gadget {
+  padding: 0 7px;
 }
 
-/* Copy gadget (design/pip-mascot.md): the third pill on the rack, upper
- * middle — the same glassy charcoal pill and palette as its siblings. One
- * element, one press; no chrome (surface rule). */
-.copy-gadget {
-  position: fixed;
-  top: 2rem;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.55); /* light blue border */
-  background: rgba(11, 14, 20, 0.55); /* glassy dark */
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  cursor: pointer;
+.new-session-gadget svg {
+  width: 13px;
+  height: 13px;
+  color: var(--pip-cyan);
 }
 
-.copy-gadget:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
+/* Badges and chips on the pills. */
+.sessions-count,
+.skins-count {
+  flex: none;
+  min-width: 16px;
+  padding: 1px 4px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid rgba(111, 230, 255, 0.45);
+  background: rgba(111, 230, 255, 0.12);
+  color: var(--pip-cyan);
+  font: 700 var(--pip-font-2xs) / 1.2 var(--pip-font-mono);
+  text-align: center;
 }
 
-/* Copy icon: light blue at rest, cyan glow on hover. */
-.copy-icon {
-  width: 16px;
-  height: 16px;
-  color: rgba(159, 199, 255, 0.75);
+.models-active {
+  flex: 0 1 auto;
+  max-width: 6.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: auto;
+  padding: 2px 5px;
+  border-radius: var(--pip-radius-pill);
+  background: var(--pip-cyan-deep);
+  border: 1px solid rgba(111, 230, 255, 0.6);
+  color: var(--pip-cyan);
+  font: 700 var(--pip-font-2xs) / 1 var(--pip-font-sans);
 }
 
-.copy-gadget:hover .copy-icon {
-  color: #3fd9ff;
-  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
+.models-gadget[aria-expanded='true'] {
+  border-color: var(--pip-cyan);
+  /* Inset-only: an outer glow from the pill would bleed past the band. */
+  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.35);
 }
 
-/* "COPY" label in light sans-serif, matching the STT/TTS labels. */
-.copy-label {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.78rem;
-  letter-spacing: 0.14em;
-  color: rgba(245, 248, 252, 0.92);
+/* Progression: the real level, XP bar and readout. */
+.progression-level {
+  flex: none;
+  font: 700 var(--pip-font-xs) / 1 var(--pip-font-mono);
+  color: var(--pip-cyan);
 }
 
-/* Status dot: dim at rest, like the TTS indicator. */
-.copy-dot {
-  width: 7px;
-  height: 7px;
+.progression-bar {
+  flex: none;
+  display: block;
+  width: 42px;
+  height: 5px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid rgba(111, 230, 255, 0.3);
+  background: rgba(111, 230, 255, 0.15);
+  overflow: hidden;
+}
+
+.progression-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--pip-radius-pill);
+  background: var(--pip-cyan);
+  box-shadow: 0 0 8px rgba(111, 230, 255, 0.8);
+}
+
+.progression-xp {
+  flex: none;
+  font: 400 var(--pip-font-2xs) / 1 var(--pip-font-mono);
+  color: var(--pip-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Skins swatch: the selected skin's accent colour (inline background). */
+.skins-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
-  background: rgba(63, 217, 255, 0.25);
+  border: 1px solid rgba(238, 244, 251, 0.4);
 }
 
-/* Honest gadget failure (S4): reported AT THE GADGET SURFACE — a warning
- * amber status pill floating under the rack pills, naming the failing
- * component. The message text is the gadget's honest report, unchanged —
- * never a silent fallback, never a fake success, and never a line inside
- * the prompt panel. App.tsx renders it with role="status" so screen readers
- * get the announcement too. Browser stage: the rack is display:contents,
- * so the pill is fixed under the top pills; desktop pet: it joins the rack
- * as its own status row (the pet override below). */
+/* Generic gadget (public SDK): icon glyph, label, optional active dot. */
+.generic-gadget-icon {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--pip-cyan);
+}
+
+.generic-gadget-active {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pip-cyan);
+  box-shadow: 0 0 8px rgba(111, 230, 255, 0.6);
+  animation: generic-gadget-active-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes generic-gadget-active-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* Honest gadget failure (S4): reported at the gadget surface, never inside
+ * the prompt panel. Amber instrument block under the band. */
 .gadget-status {
   position: fixed;
-  top: 5rem;
+  top: 72px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 2;
-  box-sizing: border-box;
+  z-index: 5;
   max-width: min(30rem, calc(100vw - 24px));
-  padding: 6px 12px;
-  border-radius: 1rem;
-  border: 1px solid rgba(255, 176, 32, 0.6);
-  background: rgba(11, 18, 30, 0.96);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
-  color: #ffb020;
-  font-size: 0.82rem;
-  line-height: 1.35;
+  padding: 5px 8px;
+  border-radius: var(--pip-radius-sm);
+  border: 1px solid rgba(255, 191, 77, 0.5);
+  background: var(--pip-amber-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--pip-amber-text);
+  font: var(--pip-font-xs) / 1.34 var(--pip-font-mono);
   white-space: pre-wrap;
   word-break: break-word;
   text-align: center;
 }
 
-/* Session gadgets (Slice B): the new-session "+" icon and the
- * active-sessions icon with its count badge — the same glassy charcoal pill
- * family as the STT/TTS/copy pills, stacked under the STT callout at the
- * upper right. One element, one press each; no chrome (surface rule). */
-.new-session-gadget {
+/* ---------- Desktop-pet band: compact two-row instrument grid ---------- */
+html[data-desktop-pet] .pet-rack {
+  --rack-lift-scale: 0.4;
+  top: 6px;
+  left: 12px;
+  right: 12px;
+  transform: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: auto;
+  align-items: center;
+  gap: 3px;
+  max-width: none;
+  padding: 3px;
+  border-radius: var(--pip-radius-md);
+}
+
+/* Keep keyboard navigation and active capture controls available: the band
+ * hides at rest in the pet window until hovered, focused or a tool is open. */
+html[data-desktop-pet]:not([data-pet-near]) .stage[data-tools='rest']:not(:has(:focus-visible)) .pet-rack {
+  visibility: hidden;
+  opacity: 0;
+  transition: none;
+}
+
+html[data-desktop-pet] .pet-rack > button {
+  width: 100%;
+  height: 25px;
+  padding: 0 5px;
+  gap: 3px;
+  font-size: var(--pip-font-2xs);
+}
+
+html[data-desktop-pet] .pet-rack > button svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Pet density: the progression readout keeps its honest aria-label; the bar
+ * and xp do not fit a 118px cell at 520×480. */
+html[data-desktop-pet] .progression-bar,
+html[data-desktop-pet] .progression-xp {
+  display: none;
+}
+
+/* Browser rails (wide viewport): the band and model panel dock in the left
+ * rail and the ledger in the right rail, so the orb box + margin never
+ * intersects a surface. */
+.stage[data-surface-layout='rails'] .pet-rack {
+  --rack-lift-scale: 0.5;
+  transform: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 28px;
+  align-items: center;
+  justify-content: initial;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 5px;
+  max-width: none;
+  border-radius: var(--pip-radius-lg);
+}
+
+.stage[data-surface-layout='rails'] .pet-rack > button {
+  width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  font-size: var(--pip-font-2xs);
+}
+
+.stage[data-surface-layout='rails'] .pet-rack > button svg {
+  width: 12px;
+  height: 12px;
+}
+
+.stage[data-surface-layout='rails'] .progression-bar,
+.stage[data-surface-layout='rails'] .progression-xp {
+  display: none;
+}
+
+.stage[data-surface-layout='rails'] .pet-rack .gadget-status {
+  position: static;
+  transform: none;
+  grid-column: 1 / -1;
+  max-width: none;
+  text-align: left;
+}
+
+.stage[data-surface-layout='rails'] .model-panel {
+  border-radius: var(--pip-radius-lg);
+}
+
+html[data-desktop-pet] .pet-rack .gadget-status {
+  position: static;
+  transform: none;
+  grid-column: 1 / -1;
+  max-width: none;
+  text-align: left;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-desktop-pet] .pet-rack {
+    transition: opacity 120ms ease-out;
+  }
+}
+
+/* ==========================================================================
+ * Prompt panel: the ledger (02 full-width monospace chat below the band).
+ * ========================================================================== */
+
+.prompt-panel {
   position: fixed;
-  top: 9.6rem;
-  right: 2.2rem;
-  z-index: 2;
-  width: 2.4rem;
-  height: 2.4rem;
+  top: 50%;
+  right: clamp(1rem, 3vw, 2.5rem);
+  transform: translateY(-50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pip-space-3);
+  width: min(28rem, 40vw);
+  max-height: min(70vh, 34rem);
+  padding: var(--pip-space-4) var(--pip-space-5) var(--pip-space-3);
+  border-radius: var(--pip-radius-lg);
+  background: var(--pip-surface);
+  border: 1px solid var(--pip-line);
+  /* No outer glow/shadow: nothing may bleed over the mascot's pixels. */
+  box-shadow: inset 0 1px 0 rgba(111, 230, 255, 0.14);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+}
+
+/* The ledger head: session identity + local status (02 panel head). */
+.prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pip-space-4);
+  padding-bottom: var(--pip-space-2);
+  border-bottom: 1px solid var(--pip-line-soft);
+  font: var(--pip-font-xs) / 1.2 var(--pip-font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--pip-cyan);
+}
+
+.prompt-head-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prompt-head-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--pip-muted);
+  letter-spacing: 0.06em;
+}
+
+.prompt-live-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  border: 1px solid rgba(159, 199, 255, 0.55);
-  background: rgba(11, 14, 20, 0.55);
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  color: rgba(159, 199, 255, 0.85);
+  background: var(--pip-green);
+}
+
+/* 02 cabina de instrumentos: the ledger is a full-width monospace register
+ * docked at the bottom, below the instrument band — never colliding with
+ * the model panel's radial spoke. */
+.prompt-panel {
+  position: fixed;
+  top: auto;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pip-space-3);
+  width: min(920px, calc(100vw - 24px));
+  max-height: min(42vh, 24rem);
+  padding: var(--pip-space-4) var(--pip-space-5) var(--pip-space-3);
+  border-radius: var(--pip-radius-lg);
+  background: var(--pip-surface);
+  border: 1px solid var(--pip-line);
+  box-shadow: var(--pip-shadow-panel);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+}
+
+/* The prompt row sits at the bottom of the ledger. */
+.prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: var(--pip-space-3);
+  border-top: 1px solid var(--pip-line-soft);
+}
+
+.prompt-sparkle {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--pip-cyan);
+}
+
+.prompt-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  resize: none;
+  background: transparent;
+  color: var(--pip-text);
+  caret-color: var(--pip-cyan);
+  font: var(--pip-font-sm) / 1.3 var(--pip-font-sans);
+  letter-spacing: 0.01em;
+}
+
+.prompt-input::placeholder {
+  color: var(--pip-placeholder);
+}
+
+.prompt-input:focus {
+  outline: none;
+}
+
+.prompt-input:focus-visible {
+  outline: 2px solid var(--pip-focus);
+  outline-offset: 1px;
+  border-radius: 5px;
+}
+
+.prompt-input:disabled {
+  opacity: 0.6;
+}
+
+.prompt-send,
+.prompt-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--pip-cyan);
+  background: rgba(111, 230, 255, 0.14);
+  color: var(--pip-cyan);
+  font-size: var(--pip-font-md);
+  line-height: 1;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.new-session-gadget:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  color: #3fd9ff;
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
+.prompt-send svg {
+  width: 12px;
+  height: 12px;
 }
 
-.new-session-gadget svg {
-  width: 1.15rem;
-  height: 1.15rem;
+.prompt-send:hover:not(:disabled),
+.prompt-close:hover {
+  background: rgba(111, 230, 255, 0.24);
 }
 
-.new-session-gadget:focus-visible,
-.sessions-gadget:focus-visible {
-  outline: 2px solid #3fd9ff;
+.prompt-send:focus-visible,
+.prompt-close:focus-visible {
+  outline: 2px solid var(--pip-focus);
   outline-offset: 2px;
 }
 
-.sessions-gadget {
-  position: fixed;
-  top: 5.6rem;
-  right: 2.2rem;
-  z-index: 2;
+.prompt-send:disabled {
+  border-color: #4b6175;
+  color: #71879c;
+  background: transparent;
+  cursor: default;
+}
+
+/* Close badge floating on the panel corner. */
+.prompt-close {
+  position: absolute;
+  top: -0.55rem;
+  right: -0.55rem;
+  border-color: #47657a;
+  background: #0e1e2f;
+  color: var(--pip-muted);
+  font-weight: 600;
+}
+
+.prompt-close:hover {
+  border-color: var(--pip-cyan);
+  color: var(--pip-text);
+  background: var(--pip-surface-3);
+}
+
+.prompt-busy,
+.prompt-error,
+.prompt-speech-error {
+  padding: 0 0.25rem;
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.prompt-busy {
+  color: var(--pip-muted);
+}
+
+.prompt-speech-error {
+  color: var(--pip-amber);
+}
+
+/* Desktop-pet prompt panel: full-width ledger docked at the bottom, capped
+ * below the band so a long conversation scrolls inside it and never grows
+ * into the rack (S3/S4). */
+html[data-desktop-pet] .prompt-panel {
+  top: auto;
+  left: 10px;
+  right: 10px;
+  bottom: 9px;
+  transform: none;
+  width: auto;
+  max-width: none;
+  box-sizing: border-box;
+  gap: 4px;
+  padding: 6px 9px;
+  border-radius: var(--pip-radius-md);
+}
+
+/* The pet cap is too tight for the ledger head: hide it so the empty prompt
+ * stays clear of the feet. */
+html[data-desktop-pet] .prompt-head {
+  display: none;
+}
+
+html[data-desktop-pet] .prompt-row {
+  padding-top: 4px;
+}
+
+html[data-desktop-pet] .prompt-input {
+  height: 26px;
+  padding: 2px;
+}
+
+html[data-desktop-pet] .prompt-close {
+  width: 22px;
+  height: 22px;
+  font-size: var(--pip-font-sm);
+}
+
+/* ==========================================================================
+ * Conversation ledger — rows, markdown and code blocks (02 register style).
+ * ========================================================================== */
+
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  white-space: normal;
+  padding-right: 3px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(111, 230, 255, 0.45) transparent;
+  font-size: var(--pip-font-sm);
+  line-height: 1.32;
+}
+
+.chat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--pip-font-sm);
+  line-height: 1.34;
+  word-break: break-word;
+}
+
+.chat-row-tag {
+  font: var(--pip-font-2xs) / 1.2 var(--pip-font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--pip-muted);
+}
+
+.chat-row-user {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  text-align: right;
+}
+
+.chat-row-user .chat-row-text {
+  margin: 0;
+  padding: 4px 9px;
+  border-radius: 9px 9px 2px 9px;
+  border: 1px solid rgba(111, 230, 255, 0.4);
+  background: rgba(111, 230, 255, 0.1);
+  color: var(--pip-text);
+  font-size: var(--pip-font-sm);
+  white-space: pre-wrap;
+}
+
+.chat-row-assistant {
+  color: var(--pip-text);
+}
+
+/* Observation rows: labelled monospace log entries; the guard verdict is the
+ * amber instrument block of 02. */
+.chat-row-observation {
+  padding: 5px 8px;
+  border-radius: 0 8px 8px 0;
+  border: 1px solid var(--pip-line-soft);
+  border-left: 3px solid var(--pip-cyan);
+  background: rgba(18, 37, 57, 0.6);
+}
+
+.chat-row-observation .chat-row-text {
+  margin: 0;
+  max-height: 12rem;
+  overflow-y: auto;
+  font: var(--pip-font-xs) / 1.34 var(--pip-font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--pip-text);
+}
+
+.chat-row-observation .chat-row-tag {
+  font-weight: 700;
+}
+
+.chat-observation-guard {
+  border-color: rgba(255, 191, 77, 0.3);
+  border-left-color: var(--pip-amber);
+  background: var(--pip-amber-bg);
+}
+
+.chat-observation-guard .chat-row-tag {
+  color: var(--pip-amber);
+}
+
+.chat-observation-guard .chat-row-text {
+  color: var(--pip-amber-text);
+}
+
+.chat-observation-proposal {
+  border-left-color: var(--pip-cyan);
+}
+
+.chat-observation-proposal .chat-row-tag {
+  color: var(--pip-cyan);
+}
+
+.chat-observation-sandbox {
+  border-left-color: var(--pip-green);
+}
+
+.chat-observation-sandbox .chat-row-tag {
+  color: var(--pip-green);
+}
+
+/* Inline error row: the honest failure inside the conversation. */
+.chat-row-error {
+  padding: 5px 8px;
+  border-radius: var(--pip-radius-sm);
+  border: 1px solid rgba(255, 191, 77, 0.5);
+  background: var(--pip-amber-bg);
+  color: var(--pip-amber-text);
+  font: var(--pip-font-xs) / 1.34 var(--pip-font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-row-loading {
+  color: var(--pip-muted);
+  font: var(--pip-font-xs) / 1.3 var(--pip-font-mono);
+}
+
+/* Markdown inside assistant replies. */
+.md {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--pip-font-sm);
+  line-height: 1.34;
+  color: var(--pip-text);
+}
+
+.md-heading {
+  margin: 0;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #ffffff;
+}
+
+.md-heading:is(h1) { font-size: var(--pip-font-lg); }
+.md-heading:is(h2) { font-size: var(--pip-font-md); }
+.md-heading:is(h3) { font-size: var(--pip-font-md); }
+.md-heading:is(h4, h5, h6) { font-size: var(--pip-font-sm); }
+
+.md-paragraph {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.md-list {
+  margin: 0;
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.md-inline-code {
+  padding: 0 3px;
+  border-radius: 3px;
+  border: 1px solid rgba(111, 230, 255, 0.24);
+  background: #0a1b29;
+  color: var(--pip-green);
+  font: var(--pip-font-xs) / 1.3 var(--pip-font-mono);
+}
+
+.md-link {
+  color: var(--pip-cyan);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md-code {
+  border-radius: var(--pip-radius-sm);
+  border: 1px solid rgba(111, 230, 255, 0.24);
+  background: var(--pip-code-bg);
+  overflow: hidden;
+}
+
+.md-code-head {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.55);
-  background: rgba(11, 14, 20, 0.55);
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  justify-content: space-between;
+  gap: var(--pip-space-3);
+  padding: 3px 5px 3px 7px;
+  border-bottom: 1px solid var(--pip-line-soft);
+}
+
+.md-code-lang {
+  font: var(--pip-font-2xs) / 1 var(--pip-font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #9ec6d6;
+}
+
+.md-code-copy {
+  position: relative;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(111, 230, 255, 0.5);
+  background: rgba(111, 230, 255, 0.1);
+  color: var(--pip-cyan);
+  font: var(--pip-font-2xs) / 1 var(--pip-font-sans);
   cursor: pointer;
 }
 
-.sessions-gadget:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
+.md-code-copy::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
 }
 
-/* Stacked-layers icon: light blue at rest, cyan glow on hover. */
-.sessions-icon {
-  width: 16px;
-  height: 16px;
-  color: rgba(159, 199, 255, 0.75);
+.md-code-copy:hover {
+  background: rgba(111, 230, 255, 0.22);
 }
 
-.sessions-gadget:hover .sessions-icon {
-  color: #3fd9ff;
-  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
+.md-code-copy:focus-visible {
+  outline: 2px solid var(--pip-focus);
+  outline-offset: 2px;
 }
 
-.sessions-label {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.78rem;
+.md-code-body {
+  margin: 0;
+  padding: 5px 7px;
+  overflow-x: auto;
+  font: var(--pip-font-xs) / 1.38 var(--pip-font-mono);
+  color: #dcecf4;
+  white-space: pre;
+}
+
+/* Pet ledger density (artboard 02 type scale: 10.5px chat, 9.5px code): the
+ * chat is the flexible box, scrolls inside the capped panel, and never grows
+ * the panel into the band or ball. */
+html[data-desktop-pet] .chat-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  gap: 3px;
+  font-size: 10.5px;
+}
+
+html[data-desktop-pet] .chat-row {
+  font-size: 10.5px;
+}
+
+html[data-desktop-pet] .chat-row-assistant .md {
+  font-size: 10.5px;
+  line-height: 1.32;
+}
+
+html[data-desktop-pet] .chat-row-user .chat-row-text {
+  padding: 2px 8px;
+  font-size: 10.5px;
+}
+
+html[data-desktop-pet] .chat-row-observation {
+  padding: 3px 7px;
+}
+
+html[data-desktop-pet] .chat-row-observation .chat-row-text {
+  font-size: 9.5px;
+  line-height: 1.34;
+}
+
+html[data-desktop-pet] .md-code-head {
+  padding: 1px 4px 1px 6px;
+}
+
+html[data-desktop-pet] .md-code-body {
+  padding: 3px 6px;
+  font-size: 9.5px;
+  line-height: 1.34;
+}
+
+/* ==========================================================================
+ * Model selector panel — docked by ./surface/layout.ts (the radial spoke).
+ * ========================================================================== */
+
+.model-panel {
+  position: fixed;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: var(--pip-radius-lg);
+  background: var(--pip-glass);
+  border: 1px solid var(--pip-line);
+  /* No outer glow/shadow: nothing may bleed over the mascot's pixels. */
+  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.08);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(111, 230, 255, 0.45) transparent;
+}
+
+.model-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pip-space-3);
+}
+
+.model-panel-title {
+  margin: 0;
+  font: 700 var(--pip-font-xs) / 1 var(--pip-font-mono);
   letter-spacing: 0.14em;
-  color: rgba(245, 248, 252, 0.92);
+  text-transform: uppercase;
+  color: var(--pip-cyan);
 }
 
-/* The count badge: the honest session count — "…" until a list has landed,
- * the length once it has. Never a fabricated count. */
-.sessions-count {
-  min-width: 1.35rem;
-  padding: 0.1rem 0.35rem;
-  border-radius: 999px;
-  border: 1px solid rgba(63, 217, 255, 0.45);
-  background: rgba(63, 217, 255, 0.12);
-  color: #3fd9ff;
-  font-size: 0.72rem;
-  font-weight: 500;
-  text-align: center;
+.model-panel-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid #47657a;
+  background: #0e1e2f;
+  color: var(--pip-muted);
+  font: 600 var(--pip-font-md) / 1 var(--pip-font-sans);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-/* Session selector (B4/B5): a simplified glassy panel at the upper left —
- * the same family as the prompt panel. Lists the durable sessions with their
- * state; completed sessions offer Continue / Discard. */
+.model-panel-close:hover {
+  border-color: var(--pip-cyan);
+  color: var(--pip-text);
+}
+
+.model-panel-close:focus-visible,
+.model-select:focus-visible {
+  outline: 2px solid var(--pip-focus);
+  outline-offset: 2px;
+}
+
+.model-panel-busy,
+.model-panel-empty {
+  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
+  color: var(--pip-muted);
+}
+
+.model-panel-note {
+  margin: 0;
+  font: var(--pip-font-2xs) / 1.3 var(--pip-font-mono);
+  color: var(--pip-muted);
+}
+
+.model-panel-note strong {
+  color: var(--pip-green);
+  font-weight: 600;
+}
+
+.model-panel-error {
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 191, 77, 0.5);
+  background: var(--pip-amber-bg);
+  color: var(--pip-amber-text);
+  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.model-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.model-entry {
+  border-radius: var(--pip-radius-md);
+  border: 1px solid #3a5569;
+  background: rgba(13, 27, 43, 0.85);
+}
+
+.model-entry-active {
+  border-color: var(--pip-cyan);
+  background: rgba(111, 230, 255, 0.11);
+  box-shadow: inset 0 0 0 1px rgba(111, 230, 255, 0.55);
+}
+
+.model-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--pip-radius-md);
+  background: transparent;
+  color: var(--pip-text);
+  font: 600 var(--pip-font-md) / 1.15 var(--pip-font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-select:hover:not(:disabled) {
+  background: rgba(111, 230, 255, 0.07);
+}
+
+.model-select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.model-id {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.model-type {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid #4a687c;
+  font: var(--pip-font-2xs) / 1.2 var(--pip-font-mono);
+  color: var(--pip-muted);
+  text-transform: lowercase;
+}
+
+.model-active-badge {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--pip-radius-pill);
+  background: var(--pip-cyan);
+  color: #052033;
+  font: 800 var(--pip-font-2xs) / 1 var(--pip-font-sans);
+  letter-spacing: 0.02em;
+}
+
+/* Pet model panel: 164px-wide spoke panel — compact type so both entries
+ * and their badges read without wrapping. */
+html[data-desktop-pet] .model-panel {
+  padding: 7px 8px;
+  gap: 4px;
+}
+
+html[data-desktop-pet] .model-select {
+  gap: 4px;
+  padding: 6px 6px;
+  font-size: var(--pip-font-xs);
+}
+
+html[data-desktop-pet] .model-type,
+html[data-desktop-pet] .model-active-badge {
+  font-size: 8px;
+  padding: 1px 4px;
+}
+
+/* ==========================================================================
+ * Session selector (B4/B5) — same glass instrument family.
+ * ========================================================================== */
+
 .session-selector {
   position: fixed;
   top: 5.6rem;
@@ -809,82 +1346,77 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
   z-index: 3;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: var(--pip-space-2);
   width: min(22rem, 92vw);
   max-height: 70vh;
   overflow-y: auto;
-  padding: 0.85rem 0.95rem;
-  border-radius: 1.4rem;
-  background: linear-gradient(160deg, rgba(17, 36, 70, 0.62), rgba(9, 16, 34, 0.68));
-  border: 1px solid rgba(63, 217, 255, 0.85);
-  box-shadow:
-    0 0 34px rgba(63, 217, 255, 0.35),
-    0 0 90px rgba(63, 217, 255, 0.16),
-    inset 0 0 18px rgba(63, 217, 255, 0.1);
-  backdrop-filter: blur(16px) saturate(1.25);
-  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  padding: var(--pip-space-4) var(--pip-space-5);
+  border-radius: var(--pip-radius-lg);
+  background: var(--pip-surface);
+  border: 1px solid var(--pip-line);
+  box-shadow: var(--pip-shadow-panel);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
 }
 
 .session-selector-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: var(--pip-space-4);
+  padding-bottom: var(--pip-space-2);
+  border-bottom: 1px solid var(--pip-line-soft);
 }
 
 .session-selector-title {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.85rem;
-  letter-spacing: 0.14em;
+  font: 700 var(--pip-font-xs) / 1.2 var(--pip-font-mono);
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: rgba(245, 248, 252, 0.92);
+  color: var(--pip-cyan);
 }
 
 .session-selector-close {
   flex: none;
-  width: 1.7rem;
-  height: 1.7rem;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 185, 205, 0.5);
-  background: rgba(20, 26, 40, 0.85);
-  color: #ffb9cd;
-  font-size: 0.95rem;
-  line-height: 1;
+  border: 1px solid #47657a;
+  background: #0e1e2f;
+  color: var(--pip-muted);
+  font: 600 var(--pip-font-md) / 1 var(--pip-font-sans);
   cursor: pointer;
 }
 
 .session-selector-close:hover {
-  background: rgba(255, 185, 205, 0.25);
-  box-shadow: 0 0 12px rgba(255, 185, 205, 0.4);
+  border-color: var(--pip-cyan);
+  color: var(--pip-text);
 }
 
 .session-selector-close:focus-visible,
 .session-action:focus-visible {
-  outline: 2px solid #3fd9ff;
+  outline: 2px solid var(--pip-focus);
   outline-offset: 2px;
 }
 
-.session-selector-busy,
-.session-selector-empty {
-  padding: 0 0.25rem;
-  font-size: 0.85rem;
-  line-height: 1.35;
-  color: rgba(63, 217, 255, 0.8);
+.session-selector-busy {
+  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
+  color: var(--pip-muted);
 }
 
 .session-selector-empty {
-  color: rgba(245, 248, 252, 0.65);
+  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
+  color: var(--pip-muted);
 }
 
-/* Honest errors (list failure, refused discard): warning amber, named. */
 .session-selector-error {
-  padding: 0 0.25rem;
-  font-size: 0.82rem;
-  line-height: 1.35;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 191, 77, 0.5);
+  background: var(--pip-amber-bg);
+  color: var(--pip-amber-text);
+  font: var(--pip-font-xs) / 1.35 var(--pip-font-mono);
   white-space: pre-wrap;
   word-break: break-word;
-  color: #ffb020;
 }
 
 .session-selector-list {
@@ -893,53 +1425,52 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 6px;
 }
 
 .session-entry {
   display: flex;
   align-items: flex-start;
-  gap: 0.55rem;
-  padding: 0.55rem 0.6rem;
-  border-radius: 0.9rem;
-  border: 1px solid rgba(159, 199, 255, 0.22);
-  background: rgba(11, 14, 20, 0.45);
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: var(--pip-radius-md);
+  border: 1px solid var(--pip-line-soft);
+  background: rgba(18, 37, 57, 0.55);
 }
 
 .session-entry-current {
-  border-color: rgba(63, 217, 255, 0.65);
-  box-shadow: inset 0 0 12px rgba(63, 217, 255, 0.08);
+  border-color: var(--pip-line-strong);
+  box-shadow: inset 0 0 12px rgba(111, 230, 255, 0.08);
 }
 
-/* State dot: one colour per server status; running pulses gently. */
 .session-state-dot {
   flex: none;
-  width: 8px;
-  height: 8px;
-  margin-top: 0.35rem;
+  width: 7px;
+  height: 7px;
+  margin-top: 4px;
   border-radius: 50%;
   background: rgba(159, 199, 255, 0.4);
 }
 
 .session-state-running {
-  background: #3fd9ff;
-  box-shadow: 0 0 8px rgba(63, 217, 255, 0.8);
+  background: var(--pip-cyan);
+  box-shadow: 0 0 8px rgba(111, 230, 255, 0.8);
   animation: session-state-pulse 1.2s ease-in-out infinite;
 }
 
 .session-state-completed {
-  background: #8affc1;
-  box-shadow: 0 0 8px rgba(138, 255, 193, 0.6);
+  background: var(--pip-green);
+  box-shadow: 0 0 8px rgba(157, 242, 192, 0.6);
 }
 
 .session-state-failed {
-  background: #ffb020;
-  box-shadow: 0 0 8px rgba(255, 176, 32, 0.7);
+  background: var(--pip-amber);
+  box-shadow: 0 0 8px rgba(255, 191, 77, 0.7);
 }
 
 .session-state-cancelled {
-  background: #ffb9cd;
-  box-shadow: 0 0 8px rgba(255, 185, 205, 0.6);
+  background: var(--pip-amber-text);
+  box-shadow: 0 0 8px rgba(255, 226, 179, 0.5);
 }
 
 @keyframes session-state-pulse {
@@ -947,33 +1478,25 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
   50% { opacity: 0.35; }
 }
 
-/* prefers-reduced-motion: the running pulse becomes a steady dot — the
- * state is still legible, the motion is gone. */
-@media (prefers-reduced-motion: reduce) {
-  .session-state-running {
-    animation: none;
-  }
-}
-
 .session-entry-body {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 2px;
 }
 
 .session-entry-head {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 5px;
   min-width: 0;
 }
 
 .session-entry-id {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.78rem;
-  color: #f5f8fc;
+  font-family: var(--pip-font-mono);
+  font-size: var(--pip-font-xs);
+  color: var(--pip-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -981,27 +1504,27 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
 
 .session-entry-state {
   flex: none;
-  font-size: 0.72rem;
+  font-size: var(--pip-font-2xs);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: rgba(63, 217, 255, 0.85);
+  color: var(--pip-cyan);
 }
 
 .session-entry-current-badge {
   flex: none;
-  padding: 0 0.35rem;
-  border-radius: 999px;
-  border: 1px solid rgba(63, 217, 255, 0.45);
-  font-size: 0.66rem;
+  padding: 0 4px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid rgba(111, 230, 255, 0.45);
+  font-size: 8px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #3fd9ff;
+  color: var(--pip-cyan);
 }
 
 .session-entry-prompt {
-  font-size: 0.8rem;
+  font-size: var(--pip-font-xs);
   line-height: 1.3;
-  color: rgba(245, 248, 252, 0.75);
+  color: var(--pip-muted);
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1010,161 +1533,80 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
 }
 
 .session-entry-meta {
-  font-size: 0.7rem;
-  color: rgba(245, 248, 252, 0.5);
+  font: var(--pip-font-2xs) / 1.3 var(--pip-font-mono);
+  color: var(--pip-muted);
 }
 
 .session-entry-actions {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: 3px;
 }
 
 .session-action {
-  padding: 0.25rem 0.6rem;
-  border-radius: 999px;
-  border: 1px solid rgba(63, 217, 255, 0.5);
-  background: rgba(63, 217, 255, 0.12);
-  color: #3fd9ff;
-  font-size: 0.72rem;
+  padding: 3px 7px;
+  border-radius: var(--pip-radius-pill);
+  border: 1px solid rgba(111, 230, 255, 0.5);
+  background: rgba(111, 230, 255, 0.12);
+  color: var(--pip-cyan);
+  font: 600 var(--pip-font-2xs) / 1 var(--pip-font-sans);
   letter-spacing: 0.06em;
   cursor: pointer;
 }
 
 .session-action:hover:not(:disabled) {
-  background: rgba(63, 217, 255, 0.28);
-  box-shadow: 0 0 12px rgba(63, 217, 255, 0.45);
+  background: rgba(111, 230, 255, 0.24);
 }
 
 .session-action:disabled {
-  opacity: 0.35;
+  opacity: 0.4;
   cursor: default;
 }
 
 .session-action-discard {
-  border-color: rgba(255, 185, 205, 0.5);
-  background: rgba(255, 185, 205, 0.1);
-  color: #ffb9cd;
+  border-color: rgba(255, 191, 77, 0.5);
+  background: var(--pip-amber-bg);
+  color: var(--pip-amber);
 }
 
 .session-action-discard:hover:not(:disabled) {
-  background: rgba(255, 185, 205, 0.25);
-  box-shadow: 0 0 12px rgba(255, 185, 205, 0.4);
+  background: rgba(255, 191, 77, 0.22);
 }
 
-/* Progression indicator (Slice C, C1): the XP/level pill at the lower left —
- * the same glassy charcoal pill family as the rack pills. It shows the REAL
- * level and the REAL XP-to-next from the core's level progress (never a
- * fabricated number; MAX at the capped level), and pressing it opens the
- * detail popover. Static — no animation — so prefers-reduced-motion is
- * respected trivially. */
-.progression-gadget {
-  position: fixed;
-  bottom: 2rem;
-  left: 2.2rem;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.55);
-  background: rgba(11, 14, 20, 0.55);
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  cursor: pointer;
+/* Desktop-pet overrides for the selector. */
+html[data-desktop-pet] .session-selector {
+  top: 96px;
+  left: 12px;
+  right: 12px;
+  width: auto;
+  max-height: 55vh;
 }
 
-.progression-gadget:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
-}
+/* ==========================================================================
+ * Progression detail popover (Slice C) — glass instrument family.
+ * ========================================================================== */
 
-.progression-gadget:focus-visible {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 2px;
-}
-
-/* Star icon: light blue at rest, cyan glow on hover. */
-.progression-icon {
-  width: 15px;
-  height: 15px;
-  color: rgba(159, 199, 255, 0.75);
-}
-
-.progression-gadget:hover .progression-icon {
-  color: #3fd9ff;
-  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
-}
-
-/* The level badge: the real level, or MAX at the cap. */
-.progression-level {
-  font-family: inherit;
-  font-weight: 500;
-  font-size: 0.78rem;
-  letter-spacing: 0.1em;
-  color: #3fd9ff;
-  text-shadow: 0 0 8px rgba(63, 217, 255, 0.5);
-}
-
-/* The XP bar: the real progress-to-next fill (static width, no animation). */
-.progression-bar {
-  display: block;
-  width: 4.5rem;
-  height: 5px;
-  border-radius: 999px;
-  border: 1px solid rgba(63, 217, 255, 0.3);
-  background: rgba(63, 217, 255, 0.15);
-  overflow: hidden;
-}
-
-.progression-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: #3fd9ff;
-  box-shadow: 0 0 8px rgba(63, 217, 255, 0.8);
-}
-
-/* The XP readout: the real accrued / needed numbers. */
-.progression-xp {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.72rem;
-  letter-spacing: 0.06em;
-  color: rgba(245, 248, 252, 0.75);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-/* The progression detail popover: the honest picture behind the indicator —
- * mood, bond tier, evolution form, total XP and the save state. A missing
- * or corrupt save says so; an unavailable storage says the progression is
- * not saved — never a fake "saved". */
 .progression-details {
   position: fixed;
   bottom: 5.4rem;
   left: 2.2rem;
-  z-index: 3;
+  z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 4px;
   min-width: 15rem;
-  padding: 0.7rem 0.85rem;
-  border-radius: 1.1rem;
-  background: linear-gradient(160deg, rgba(17, 36, 70, 0.62), rgba(9, 16, 34, 0.68));
-  border: 1px solid rgba(63, 217, 255, 0.85);
-  box-shadow:
-    0 0 34px rgba(63, 217, 255, 0.35),
-    inset 0 0 18px rgba(63, 217, 255, 0.1);
-  backdrop-filter: blur(16px) saturate(1.25);
-  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  padding: 10px 12px;
+  border-radius: var(--pip-radius-lg);
+  background: var(--pip-surface);
+  border: 1px solid var(--pip-line);
+  box-shadow: var(--pip-shadow-panel);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+}
+
+html[data-desktop-pet] .progression-details {
+  pointer-events: auto;
 }
 
 .progression-detail-row {
@@ -1175,183 +1617,113 @@ html[data-desktop-pet] .pet-rack .progression-details { pointer-events: auto; }
 }
 
 .progression-detail-key {
-  font-size: 0.68rem;
+  font: var(--pip-font-2xs) / 1.3 var(--pip-font-mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: rgba(159, 199, 255, 0.7);
+  color: var(--pip-muted);
 }
 
 .progression-detail-value {
-  font-size: 0.78rem;
-  color: #f5f8fc;
+  font-size: var(--pip-font-xs);
+  color: var(--pip-text);
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
-/* Honest warning: the save could not be used, or storage is unavailable. */
 .progression-detail-warning {
-  color: #ffb020;
+  color: var(--pip-amber);
 }
 
-/* Skins gadget (D3): the palette switcher pill at the lower right — the
- * same glassy charcoal pill family as the rack pills. The swatch shows the
- * SELECTED skin's accent colour and the count is the honest number of
- * unlocked skins; pressing cycles to the next unlocked skin (a press with
- * nothing to switch to reports an honest failure, never a fake switch).
- * Static — no animation — so prefers-reduced-motion is respected
- * trivially. */
-.skins-gadget {
+/* ==========================================================================
+ * Visor control, pet quit control (S2) — palette-matched instrument pieces.
+ * ========================================================================== */
+
+.visor-control {
   position: fixed;
-  bottom: 2rem;
-  right: 2.2rem;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.55);
-  background: rgba(11, 14, 20, 0.55);
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  left: 50%;
+  top: 54%;
+  transform: translate(-50%, -50%);
+  width: min(30vw, 22rem);
+  height: min(20vh, 9rem);
+  padding: 0;
+  border: none;
+  border-radius: 1rem;
+  background: transparent;
+  pointer-events: none;
   cursor: pointer;
 }
 
-.skins-gadget:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
+.visor-control:focus {
+  outline: none;
 }
 
-.skins-gadget:focus-visible {
-  outline: 2px solid #3fd9ff;
+.visor-control:focus-visible {
+  outline: 2px solid var(--pip-focus);
+  outline-offset: 4px;
+  box-shadow: 0 0 22px rgba(111, 230, 255, 0.45);
+}
+
+.pet-quit {
+  position: fixed;
+  left: 50%;
+  top: 60%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(111, 230, 255, 0.5);
+  background: var(--pip-surface);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  color: var(--pip-cyan);
+  cursor: pointer;
+}
+
+.pet-quit:hover {
+  border-color: var(--pip-cyan);
+  box-shadow: 0 0 10px rgba(111, 230, 255, 0.4);
+}
+
+.pet-quit:focus-visible {
+  outline: 2px solid var(--pip-focus);
   outline-offset: 2px;
 }
 
-/* The swatch: the selected skin's accent colour (inline background). */
-.skins-swatch {
-  width: 0.85rem;
-  height: 0.85rem;
-  border-radius: 999px;
-  border: 1px solid rgba(245, 248, 252, 0.4);
+/* Desktop-pet: the canvas is shifted into its docked top-left slot, so the
+ * visor control and the quit control travel with the ball. */
+html[data-desktop-pet] .visor-control {
+  left: calc(50% + var(--pip-shift-x, 0px));
+  top: calc(54% + var(--pip-shift-y, 0px));
 }
 
-.skins-label {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.78rem;
-  letter-spacing: 0.14em;
-  color: rgba(245, 248, 252, 0.92);
+html[data-desktop-pet] .pet-quit {
+  left: calc(50% + var(--pip-shift-x, 0px));
+  top: calc(60% + var(--pip-shift-y, 0px));
 }
 
-/* The count badge: the honest number of unlocked skins. */
-.skins-count {
-  min-width: 1.35rem;
-  padding: 0.1rem 0.35rem;
-  border-radius: 999px;
-  border: 1px solid rgba(63, 217, 255, 0.45);
-  background: rgba(63, 217, 255, 0.12);
-  color: #3fd9ff;
-  font-size: 0.72rem;
-  font-weight: 500;
-  text-align: center;
-}
+/* ==========================================================================
+ * Reduced motion: every animation and transition becomes steady — the state
+ * stays legible, the motion is gone (also honours the deterministic
+ * visual-validation override `data-pip-reduced-motion="1"`).
+ * ========================================================================== */
 
-/* Generic gadget pill (public SDK, S1): the render path for ANY registered
- * gadget whose id has no specialized branch in App.tsx — third-party gadgets
- * mount with NO core edit. The same glassy charcoal pill family as the
- * STT/TTS/copy pills, bottom middle: icon glyph (generic fallback for unknown
- * icon strings), label, and the optional active indicator. One element, one
- * press; no chrome (surface rule). */
-.generic-gadget {
-  position: fixed;
-  bottom: 2rem;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.55); /* light blue border */
-  background: rgba(11, 14, 20, 0.55); /* glassy dark */
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  cursor: pointer;
-}
-
-.generic-gadget:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
-}
-
-/* Icon glyph: light blue at rest, cyan glow on hover. */
-.generic-gadget-icon {
-  font-size: 0.9rem;
-  line-height: 1;
-  color: rgba(159, 199, 255, 0.75);
-}
-
-.generic-gadget:hover .generic-gadget-icon {
-  color: #3fd9ff;
-  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
-}
-
-/* Label in light sans-serif, matching the STT/TTS/copy labels. */
-.generic-gadget-label {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.78rem;
-  letter-spacing: 0.14em;
-  color: rgba(245, 248, 252, 0.92);
-}
-
-/* Active indicator: the mount reports `active: true` — a lit cyan dot with a
- * soft pulse. */
-.generic-gadget-active {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #3fd9ff;
-  box-shadow: 0 0 8px rgba(63, 217, 255, 0.6);
-  animation: generic-gadget-active-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes generic-gadget-active-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-
-/* prefers-reduced-motion: the active pulse becomes a steady lit dot — the
- * state is still legible, the motion is gone. */
-@media (prefers-reduced-motion: reduce) {
-  .generic-gadget-active {
-    animation: none;
+@media (prefers-reduced-motion: no-preference) {
+  .model-panel,
+  .prompt-panel {
+    transition: opacity 0.16s ease-out;
   }
 }
 
-/* prefers-reduced-motion, the remaining animated affordances: the STT
- * listening waveform + dot pulse, the TTS speaking pulse, the session-running
- * pulse and the generic active pulse all become steady (the state is still
- * legible, the motion is gone). The same rules apply when the deterministic
- * visual-validation override sets `data-pip-reduced-motion="1"` on <html>. */
 @media (prefers-reduced-motion: reduce) {
-  .stt-pill-listening .stt-wave > span,
-  .stt-pill-listening .stt-dot,
-  .tts-gadget-speaking .tts-dot,
-  .session-state-running,
-  .generic-gadget-active {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
   }
   .stt-pill-listening .stt-wave > span {
     transform: scaleY(0.8);
@@ -1378,398 +1750,3 @@ html[data-pip-reduced-motion='1'] .stt-pill-listening .stt-dot,
 html[data-pip-reduced-motion='1'] .tts-gadget-speaking .tts-dot {
   opacity: 1;
 }
-
-/* ==========================================================================
- * T3/S1 — the chat view: conversation rows, markdown rendering and the
- * self-scrolling log inside the prompt panel.
- * ========================================================================== */
-
-/* The log is the response area: the `.prompt-response` class is kept on the
- * scrolling container (style + desktop-pet overrides keep applying), and
- * `.chat-log` overrides the old plain-text blob behaviour with a proper
- * scrollable column of structured rows. */
-.chat-log {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  min-height: 0;
-  max-height: min(46vh, 24rem);
-  overflow-y: auto;
-  white-space: normal;
-  padding: 0 0.25rem;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(63, 217, 255, 0.45) transparent;
-}
-
-.chat-row {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  font-size: 0.9rem;
-  line-height: 1.4;
-  word-break: break-word;
-}
-
-.chat-row-tag {
-  font-size: 0.66rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: rgba(159, 199, 255, 0.7);
-}
-
-/* User message: right-aligned tinted bubble. */
-.chat-row-user {
-  align-items: flex-end;
-  text-align: right;
-}
-.chat-row-user .chat-row-text {
-  margin: 0;
-  padding: 0.4rem 0.6rem;
-  border-radius: 0.9rem 0.9rem 0.2rem 0.9rem;
-  border: 1px solid rgba(63, 217, 255, 0.35);
-  background: rgba(63, 217, 255, 0.1);
-  color: #f5f8fc;
-  white-space: pre-wrap;
-}
-
-/* Assistant markdown reply: the full-width rendered answer. */
-.chat-row-assistant {
-  color: #f5f8fc;
-}
-
-/* Observation entries: structured, labelled log rows (tool proposal, guard
- * verdict, sandbox output) in a monospace block. */
-.chat-row-observation {
-  padding: 0.4rem 0.55rem;
-  border-radius: 0.8rem;
-  border: 1px solid rgba(159, 199, 255, 0.25);
-  border-left: 2px solid rgba(159, 199, 255, 0.6);
-  background: rgba(11, 14, 20, 0.5);
-}
-.chat-row-observation .chat-row-text {
-  margin: 0;
-  max-height: 12rem;
-  overflow-y: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.78rem;
-  line-height: 1.35;
-  white-space: pre-wrap;
-  color: rgba(245, 248, 252, 0.88);
-}
-.chat-observation-guard {
-  border-left-color: #ffb020;
-  border-color: rgba(255, 176, 32, 0.35);
-}
-.chat-observation-guard .chat-row-tag {
-  color: #ffb020;
-}
-.chat-observation-proposal {
-  border-left-color: #3fd9ff;
-}
-
-/* Inline error row: the honest failure inside the conversation. */
-.chat-row-error {
-  padding: 0.4rem 0.55rem;
-  border-radius: 0.8rem;
-  border: 1px solid rgba(255, 176, 32, 0.45);
-  background: rgba(255, 176, 32, 0.08);
-  color: #ffb020;
-  white-space: pre-wrap;
-  font-size: 0.85rem;
-}
-
-.chat-row-loading {
-  color: rgba(63, 217, 255, 0.8);
-  font-size: 0.85rem;
-}
-
-/* Markdown inside assistant replies. */
-.md {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  font-size: 0.9rem;
-  line-height: 1.45;
-}
-.md-heading {
-  margin: 0.2rem 0 0;
-  font-weight: 600;
-  line-height: 1.25;
-  color: #ffffff;
-}
-.md-heading:is(h1) { font-size: 1.08rem; }
-.md-heading:is(h2) { font-size: 1rem; }
-.md-heading:is(h3) { font-size: 0.94rem; }
-.md-heading:is(h4, h5, h6) { font-size: 0.9rem; }
-.md-paragraph {
-  margin: 0;
-  white-space: pre-wrap;
-}
-.md-list {
-  margin: 0;
-  padding-left: 1.25rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-.md-inline-code {
-  padding: 0.05rem 0.3rem;
-  border-radius: 0.35rem;
-  border: 1px solid rgba(159, 199, 255, 0.25);
-  background: rgba(11, 14, 20, 0.65);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.82em;
-  color: #8affc1;
-}
-.md-link {
-  color: #3fd9ff;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.md-code {
-  border-radius: 0.7rem;
-  border: 1px solid rgba(159, 199, 255, 0.25);
-  background: rgba(8, 12, 20, 0.72);
-  overflow: hidden;
-}
-.md-code-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.25rem 0.5rem;
-  border-bottom: 1px solid rgba(159, 199, 255, 0.16);
-}
-.md-code-lang {
-  font-size: 0.66rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: rgba(159, 199, 255, 0.8);
-}
-.md-code-copy {
-  padding: 0.1rem 0.45rem;
-  border-radius: 0.5rem;
-  border: 1px solid rgba(63, 217, 255, 0.45);
-  background: rgba(63, 217, 255, 0.1);
-  color: #3fd9ff;
-  font-size: 0.68rem;
-  cursor: pointer;
-}
-.md-code-copy:hover {
-  background: rgba(63, 217, 255, 0.24);
-}
-.md-code-copy:focus-visible {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 2px;
-}
-.md-code-body {
-  margin: 0;
-  padding: 0.45rem 0.55rem;
-  overflow-x: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.8rem;
-  line-height: 1.4;
-  color: #e8f3ff;
-}
-
-/* ==========================================================================
- * T4/S2 — the model selector gadget pill and its panel.
- * ========================================================================== */
-
-.models-gadget {
-  position: fixed;
-  top: 9.6rem;
-  left: 2.2rem;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.95rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.55);
-  background: rgba(11, 14, 20, 0.55);
-  box-shadow:
-    0 0 18px rgba(63, 217, 255, 0.18),
-    inset 0 0 10px rgba(63, 217, 255, 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  cursor: pointer;
-}
-.models-gadget:hover {
-  border-color: rgba(159, 199, 255, 0.85);
-  box-shadow:
-    0 0 24px rgba(63, 217, 255, 0.3),
-    inset 0 0 12px rgba(63, 217, 255, 0.1);
-}
-.models-gadget:focus-visible {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 2px;
-}
-.models-icon {
-  width: 16px;
-  height: 16px;
-  color: rgba(159, 199, 255, 0.75);
-}
-.models-gadget:hover .models-icon {
-  color: #3fd9ff;
-  filter: drop-shadow(0 0 5px rgba(63, 217, 255, 0.7));
-}
-.models-label {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.78rem;
-  letter-spacing: 0.14em;
-  color: rgba(245, 248, 252, 0.92);
-}
-.models-active {
-  max-width: 8rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0.1rem 0.35rem;
-  border-radius: 999px;
-  border: 1px solid rgba(63, 217, 255, 0.45);
-  background: rgba(63, 217, 255, 0.12);
-  color: #3fd9ff;
-  font-size: 0.72rem;
-}
-
-.model-panel {
-  position: fixed;
-  top: 5.6rem;
-  right: 2.2rem;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  width: min(22rem, 92vw);
-  max-height: 70vh;
-  overflow-y: auto;
-  padding: 0.85rem 0.95rem;
-  border-radius: 1.4rem;
-  background: linear-gradient(160deg, rgba(17, 36, 70, 0.62), rgba(9, 16, 34, 0.68));
-  border: 1px solid rgba(63, 217, 255, 0.85);
-  box-shadow:
-    0 0 34px rgba(63, 217, 255, 0.35),
-    0 0 90px rgba(63, 217, 255, 0.16),
-    inset 0 0 18px rgba(63, 217, 255, 0.1);
-  backdrop-filter: blur(16px) saturate(1.25);
-  -webkit-backdrop-filter: blur(16px) saturate(1.25);
-}
-.model-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-.model-panel-title {
-  font-family: inherit;
-  font-weight: 300;
-  font-size: 0.85rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: rgba(245, 248, 252, 0.92);
-}
-.model-panel-close {
-  flex: none;
-  width: 1.7rem;
-  height: 1.7rem;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 185, 205, 0.5);
-  background: rgba(20, 26, 40, 0.85);
-  color: #ffb9cd;
-  font-size: 0.95rem;
-  line-height: 1;
-  cursor: pointer;
-}
-.model-panel-close:hover {
-  background: rgba(255, 185, 205, 0.25);
-  box-shadow: 0 0 12px rgba(255, 185, 205, 0.4);
-}
-.model-panel-close:focus-visible,
-.model-select:focus-visible {
-  outline: 2px solid #3fd9ff;
-  outline-offset: 2px;
-}
-.model-panel-busy {
-  padding: 0 0.25rem;
-  font-size: 0.85rem;
-  line-height: 1.35;
-  color: rgba(63, 217, 255, 0.8);
-}
-.model-panel-empty,
-.model-panel-note {
-  padding: 0 0.25rem;
-  font-size: 0.85rem;
-  line-height: 1.35;
-  color: rgba(245, 248, 252, 0.65);
-}
-.model-panel-error {
-  padding: 0 0.25rem;
-  font-size: 0.82rem;
-  line-height: 1.35;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: #ffb020;
-}
-.model-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-}
-.model-entry {
-  border-radius: 0.9rem;
-  border: 1px solid rgba(159, 199, 255, 0.22);
-  background: rgba(11, 14, 20, 0.45);
-}
-.model-entry-active {
-  border-color: rgba(63, 217, 255, 0.65);
-  box-shadow: inset 0 0 12px rgba(63, 217, 255, 0.08);
-}
-.model-select {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.55rem 0.6rem;
-  border: none;
-  border-radius: 0.9rem;
-  background: transparent;
-  color: #f5f8fc;
-  font: inherit;
-  font-size: 0.85rem;
-  text-align: left;
-  cursor: pointer;
-}
-.model-select:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.model-id {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.model-type {
-  flex: none;
-  padding: 0.1rem 0.35rem;
-  border-radius: 999px;
-  border: 1px solid rgba(159, 199, 255, 0.35);
-  color: rgba(159, 199, 255, 0.85);
-  font-size: 0.7rem;
-}
-.model-active-badge {
-  flex: none;
-  padding: 0.1rem 0.4rem;
-  border-radius: 999px;
-  border: 1px solid rgba(63, 217, 255, 0.55);
-  background: rgba(63, 217, 255, 0.14);
-  color: #3fd9ff;
-  font-size: 0.7rem;
-}
-
