@@ -30,6 +30,7 @@ import {
   type JuiceState,
 } from './juice.ts';
 import { createPhysicsState, stepPhysics, type PhysicsState } from './physics.ts';
+import { pointerNdc } from './pointer.ts';
 import { poseForState, type MascotState } from './state.ts';
 import { speakAt, type SpeechDrive } from './speak.ts';
 import {
@@ -307,6 +308,10 @@ export function Mascot({
   const dragRef = useRef({ active: false, x: 0, y: 0 });
   const rootRef = useRef<THREE.Group>(null);
   const camera = useThree((s) => s.camera);
+  // The canvas element: the pet window docks the mascot by translating it
+  // (App.tsx), so pointer coordinates are mapped through the canvas's own
+  // bounding rect, never the window viewport (`./pointer.ts`).
+  const gl = useThree((s) => s.gl);
   const attention = useRef({ yaw: 0, tilt: 0 });
   useEffect(() => {
     const html = document.documentElement;
@@ -315,7 +320,8 @@ export function Mascot({
     const point = new THREE.Vector2();
     const hits: THREE.Intersection[] = [];
     function pick(e: MouseEvent) {
-      point.set(2 * e.clientX / innerWidth - 1, 1 - 2 * e.clientY / innerHeight);
+      const ndc = pointerNdc(e.clientX, e.clientY, gl.domElement.getBoundingClientRect());
+      point.set(ndc.x, ndc.y);
       ray.setFromCamera(point, camera);
       hits.length = 0;
       rootRef.current?.traverseVisible(obj => {
@@ -331,7 +337,7 @@ export function Mascot({
       for (const name of events) window.removeEventListener(name, pick, true);
       html.removeAttribute('data-pet-hit');
     };
-  }, [camera]);
+  }, [camera, gl]);
   const eyeRefs = useRef<Array<THREE.Group | null>>([null, null]);
   const mouthRef = useRef<THREE.Group>(null);
   // Where an eye press started (screen px), so pointerup can tell a press
@@ -495,11 +501,10 @@ export function Mascot({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPointerMove = (e: PointerEvent) => {
-      gazePointerRef.current = {
-        x: (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1,
-        y: -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1),
-        active: true,
-      };
+      // The same canvas-relative NDC as the hit-test: the docked pet canvas
+      // is translated, so the window viewport would skew the gaze.
+      const ndc = pointerNdc(e.clientX, e.clientY, gl.domElement.getBoundingClientRect());
+      gazePointerRef.current = { x: ndc.x, y: ndc.y, active: true };
     };
     const onLeave = () => {
       gazePointerRef.current = { ...gazePointerRef.current, active: false };
@@ -522,7 +527,7 @@ export function Mascot({
       document.removeEventListener('mouseleave', onLeave);
       motionQuery?.removeEventListener?.('change', onMotionChange);
     };
-  }, []);
+  }, [gl]);
 
   useFrame((_, delta) => {
     // Clamp the step so a backgrounded tab cannot fling the ball on return.

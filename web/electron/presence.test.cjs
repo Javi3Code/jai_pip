@@ -1,9 +1,24 @@
-/** Local Electron integration probe. Build first. No assistant, network or microphone. */
+/**
+ * Local Electron integration probe. Build first. No assistant, network or
+ * microphone. Wave-2 composition (odd/tasks/pip-visual-fusion.md, S2/S3): the
+ * probe imports the app's own surface layout module (web/src/surface/layout.ts)
+ * and asserts the rendered pet window against that solve — the mascot's clear
+ * box, the 2×4 instrument band, the right-docked model panel and the
+ * full-width ledger — instead of hardcoded wave-1 pixel positions.
+ */
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { app, BrowserWindow, ipcMain, session } = require('electron');
+
+// Wave-2 surface geometry (odd/tasks/pip-visual-fusion.md, S2/S3): the probe
+// imports the real layout module the app renders from, so its expectations
+// cannot drift from the composition. The module is plain TypeScript (no DOM,
+// no three.js) and Electron's Node strips the types on require.
+const surfaceGeometry = require(path.join(__dirname, '../src/surface/layout.ts'));
+/** The real pet window geometry (web/electron/main.cjs PET_WIDTH/PET_HEIGHT). */
+const PET_VIEWPORT = { width: 520, height: 480 };
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pip-presence-'));
 app.setPath('userData', profile);
@@ -33,6 +48,18 @@ if (!process.argv.includes('--shell-probe')) {
     await new Promise((resolve) => setTimeout(resolve, 400));
     return { reached: true, status: 200, body: { ok: true, response: LONG_RESPONSE, exitCode: 0 } };
   });
+  ipcMain.handle('pet:models', () => ({
+    reached: true, status: 200,
+    body: { ok: true, active: 'qwen4', models: [{ id: 'qwen4', type: 'vlm' }, { id: 'neutrino-2', type: 'chat' }], exitCode: 0 },
+  }));
+  ipcMain.handle('pet:model', (_event, payload) => ({
+    reached: true, status: 200,
+    body: { ok: true, active: payload && payload.model ? payload.model : 'qwen4', exitCode: 0 },
+  }));
+  ipcMain.handle('pet:transcript', () => ({
+    reached: true, status: 200,
+    body: { ok: true, session: 'p-1', messages: [], exitCode: 0 },
+  }));
 }
 
 /** The honest skins failure text (S4): kept intact — surfaced at the rack, never softened. */
@@ -69,6 +96,103 @@ function opaqueBox(bmp) {
   return { left, right, top, bottom, w: right - left + 1, h: bottom - top + 1 };
 }
 
+/** A layout rect ({left, top, width, height}) as edges. */
+function rectOf(rect) {
+  return { left: rect.left, top: rect.top, right: rect.left + rect.width, bottom: rect.top + rect.height };
+}
+
+/** Strict rectangle intersection: touching edges are clear. */
+function intersects(a, b) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+/** True when `inner` sits inside `outer` (slack for sub-pixel layout). */
+function containedIn(inner, outer, slack = 1) {
+  return (
+    inner.left >= outer.left - slack &&
+    inner.top >= outer.top - slack &&
+    inner.right <= outer.right + slack &&
+    inner.bottom <= outer.bottom + slack
+  );
+}
+
+/** True when two edge rects agree on every edge within `tolerance` px. */
+function rectNear(a, b, tolerance = 1) {
+  if (!a || !b) return false;
+  return (
+    Math.abs(a.left - b.left) <= tolerance &&
+    Math.abs(a.top - b.top) <= tolerance &&
+    Math.abs(a.right - b.right) <= tolerance &&
+    Math.abs(a.bottom - b.bottom) <= tolerance
+  );
+}
+
+/** Number of distinct clusters in `values` (a value joins the cluster of the
+ * previous one when it is within `gap`). */
+function clusterCount(values, gap) {
+  const sorted = [...values].sort((a, b) => a - b);
+  let count = 0;
+  let last = -Infinity;
+  for (const value of sorted) {
+    if (value - last > gap) {
+      count += 1;
+      last = value;
+    }
+  }
+  return count;
+}
+
+/** One pixel of a 520×480 BGRA capture (Electron's toBitmap channel order). */
+function sample(bmp, x, y) {
+  const i = (Math.round(y) * 520 + Math.round(x)) * 4;
+  return { b: bmp[i], g: bmp[i + 1], r: bmp[i + 2], a: bmp[i + 3] };
+}
+
+// The rendered surface measured from the live DOM: the real rects, the
+// layout solve published on the stage (App.tsx writes the module's numbers
+// as --pip-* custom properties) and the controls.
+const MEASURE = `(() => {
+  const rect = (sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const b = el.getBoundingClientRect();
+    return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height };
+  };
+  const stage = document.querySelector('.stage');
+  const v = (name) => parseFloat(stage.style.getPropertyValue(name));
+  return {
+    surfaceLayout: stage.dataset.surfaceLayout,
+    shift: { x: v('--pip-shift-x'), y: v('--pip-shift-y') },
+    clear: {
+      left: v('--pip-orb-left'), top: v('--pip-orb-top'),
+      right: v('--pip-orb-right'), bottom: v('--pip-orb-bottom'),
+    },
+    band: rect('.pet-rack'),
+    pills: [...document.querySelectorAll('.pet-rack > button')].map((el) => {
+      const b = el.getBoundingClientRect();
+      return { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+    }),
+    ledger: rect('.prompt-panel'),
+    promptRow: rect('.prompt-row'),
+    panel: rect('.model-panel'),
+    modelEntries: document.querySelectorAll('.model-entry').length,
+    chatRows: document.querySelectorAll('.chat-row').length,
+    quit: (() => {
+      const el = document.querySelector('.pet-quit');
+      if (!el) return null;
+      const style = getComputedStyle(el);
+      const b = el.getBoundingClientRect();
+      return {
+        visible: style.visibility === 'visible' && style.display !== 'none' && Number(style.opacity) > 0.9,
+        label: el.getAttribute('aria-label') || '',
+        left: b.left, top: b.top, right: b.right, bottom: b.bottom,
+        cx: (b.left + b.right) / 2,
+        cy: (b.top + b.bottom) / 2,
+      };
+    })(),
+  };
+})()`;
+
 async function check(mode) {
   cursor.length = 0;
   const win = new BrowserWindow({
@@ -90,6 +214,16 @@ async function check(mode) {
     if (output) fs.writeFileSync(path.join(output, `${mode}-${label}.png`), image.toPNG());
     return image.toBitmap();
   }
+  const visible = () => evaluate(`getComputedStyle(document.querySelector('.stt-pill')).visibility === 'visible'`);
+  const move = async (x, y) => {
+    wc.sendInputEvent({ type: 'mouseMove', x, y });
+    await frames(2);
+  };
+  const press = async (x, y) => {
+    for (const type of ['mouseDown', 'mouseUp']) {
+      wc.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 });
+    }
+  };
   try {
     const query = { 'pip-controls': mode, 'pip-reduced-motion': '0' };
     await win.loadFile(path.join(__dirname, '../dist/index.html'), { query });
@@ -112,31 +246,60 @@ async function check(mode) {
     const rest = await capture('rest');
     const pixels = rest.length / 4;
     const restBox = opaqueBox(rest);
-    console.log({ mode, restBox });
-    // S2: the quit control renders on the ball's lower body, between the
-    // legs — visible WITHOUT hover (the rest state hides the rack; the quit
-    // button must not hide), with an accessible name and keyboard reach.
-    const quitCtl = await evaluate(`(() => {
-      const b = document.querySelector('.pet-quit');
-      if (!b) return null;
-      const s = getComputedStyle(b);
-      const r = b.getBoundingClientRect();
-      return {
-        visible: s.visibility === 'visible' && s.display !== 'none' && Number(s.opacity) > 0.9,
-        label: b.getAttribute('aria-label') || '',
-        cx: (r.left + r.right) / 2,
-        cy: (r.top + r.bottom) / 2,
-      };
-    })()`);
+    // The wave-2 composition (odd/tasks/pip-visual-fusion.md, S2): the pet
+    // surface is solved by the app's own layout module
+    // (web/src/surface/layout.ts) — the mascot docked top-left below the
+    // instrument band, the radial model panel docked right, the ledger below
+    // the ball's clear box. The probe compares the rendered surface against
+    // that module's solve, so the layout and the window cannot drift apart.
+    const layout = surfaceGeometry.surfaceLayout({
+      viewport: PET_VIEWPORT,
+      desktopPet: true,
+      // The panel size is only consulted when the model panel opens; the
+      // rest-state solve (shift, ball box, band, ledger top) never reads it.
+      panel: { width: 0, height: 0 },
+    });
+    const restDom = await evaluate(MEASURE);
+    console.log({ mode, restBox, restDom, layout });
+    // S2: the pet surface runs the layout module's pet solve: the published
+    // canvas shift and ball clear box are the module's numbers.
+    assert.equal(restDom.surfaceLayout, 'pet', `the pet window must run the pet surface layout (got ${restDom.surfaceLayout})`);
+    assert(Math.abs(restDom.shift.x - layout.shift.x) <= 0.2 && Math.abs(restDom.shift.y - layout.shift.y) <= 0.2,
+      `the stage shift (${restDom.shift.x}, ${restDom.shift.y}) is not the layout solve (${layout.shift.x}, ${layout.shift.y})`);
+    assert(rectNear(restDom.clear, rectOf(layout.formClearBox), 0.2),
+      `the published clear box ${JSON.stringify(restDom.clear)} is not the layout clear box ${JSON.stringify(rectOf(layout.formClearBox))}`);
+    // S2: the ball's clear box sits inside the frame and never touches the
+    // instrument band (the ledger and model panel are proven disjoint when
+    // they open below).
+    assert(containedIn(restDom.clear, { left: 0, top: 0, right: PET_VIEWPORT.width, bottom: PET_VIEWPORT.height }, 1),
+      `the ball clear box ${JSON.stringify(restDom.clear)} leaves the pet window`);
+    assert(restDom.band, 'the instrument band did not render');
+    assert(rectNear(restDom.band, rectOf(layout.band), 1.5),
+      `the rendered instrument band ${JSON.stringify(restDom.band)} is not the layout band ${JSON.stringify(rectOf(layout.band))}`);
+    assert(!intersects(restDom.clear, restDom.band), 'the ball clear box intersects the instrument band');
+    const orb = layout.orb.center;
+    assert(containedIn({ left: orb.x, top: orb.y, right: orb.x, bottom: orb.y }, restDom.clear, 0),
+      `the orb centre (${orb.x}, ${orb.y}) is outside the ball clear box`);
+    // The whole rendered ball sits inside that clear box.
+    assert(restBox.left >= restDom.clear.left && restBox.right <= restDom.clear.right &&
+      restBox.top >= restDom.clear.top && restBox.bottom <= restDom.clear.bottom,
+      `mascot pixels escape the ball clear box (ball ${restBox.left}..${restBox.right} x ${restBox.top}..${restBox.bottom}, clear ${JSON.stringify(restDom.clear)})`);
+    // S2: the quit control renders on the docked ball's lower body — visible
+    // WITHOUT hover (the rest state hides the rack; the quit button must not
+    // hide), with an accessible name and keyboard reach.
+    const quitCtl = restDom.quit;
     assert(quitCtl, 'the pet quit control is missing');
     assert(quitCtl.visible, 'the quit control is not visible at rest (no hover)');
     assert(quitCtl.label.length > 0, 'the quit control has no accessible name');
-    // Centred on the ball (the window centre is the camera's view centre,
-    // where the ball's axis and the feet midpoint project) and on the lower
-    // body: inside the rendered form box, below its vertical centre.
-    assert(Math.abs(quitCtl.cx - 260) <= 4, 'the quit control is not centred between the legs');
+    // It rides the canvas shift: centred on the orb's axis and sitting on the
+    // ball's lower body, inside the rendered pixels and the clear box.
+    assert(Math.abs(quitCtl.cx - orb.x) <= 4,
+      `the quit control (cx ${quitCtl.cx}) is not centred on the ball (cx ${orb.x})`);
     assert(quitCtl.cy > (restBox.top + restBox.bottom) / 2 && quitCtl.cy < restBox.bottom,
       'the quit control is not on the lower body of the form');
+    assert(containedIn(quitCtl, restBox, 1.5),
+      `the quit control ${JSON.stringify(quitCtl)} does not sit on the ball's rendered pixels`);
+    assert(containedIn(quitCtl, restDom.clear, 1.5), 'the quit control leaves the ball clear box');
     // Press-to-quit wiring: keyboard Enter and a real mouse press both reach
     // the bridge.
     quits.length = 0;
@@ -162,24 +325,51 @@ async function check(mode) {
       `pet form width ${restBox.w} px is not ~half of the ${BASE_W} px baseline`);
     assert(restBox.h >= BASE_H * 0.42 && restBox.h <= BASE_H * 0.58,
       `pet form height ${restBox.h} px is not ~half of the ${BASE_H} px baseline`);
-    let clear = 0, solid = 0;
+    let clearPixels = 0, solid = 0;
     for (let i = 3; i < rest.length; i += 4) {
-      if (rest[i] === 0) clear++;
+      if (rest[i] === 0) clearPixels++;
       if (rest[i] > 240) solid++;
     }
-    console.log({ pixels, clear, solid });
-    const scale = Math.sqrt(pixels / (520 * 480));
-    // S1 geometry: at the halved solve the dark visor centre sits between
-    // the eyes ((240,225)/(280,225)) and above the cyan rim (~249): pixel
-    // (260, 240) reads the dark faceplate — opaque, and nowhere near the
-    // white body.
-    const visorDark = (Math.floor(240 * scale) * 520 * scale + Math.floor(260 * scale)) * 4;
-    assert(Math.max(...rest.subarray(visorDark, visorDark + 3)) < 100 && rest[visorDark + 3] > 240,
-      'the dark visor centre reads dark and opaque at rest');
+    console.log({ pixels, clearPixels, solid });
+    const scale = Math.sqrt(pixels / (PET_VIEWPORT.width * PET_VIEWPORT.height));
+    const stride = Math.round(PET_VIEWPORT.width * scale);
+    const sampler = (bmp) => (x, y) => {
+      const i = (Math.floor(y * scale) * stride + Math.floor(x * scale)) * 4;
+      return { b: bmp[i], g: bmp[i + 1], r: bmp[i + 2], a: bmp[i + 3] };
+    };
+    const at = sampler(rest);
+    // S1/S2: the dark visor faceplate is the focal point of the docked orb:
+    // the orb centre the layout solve docks (canvas centre + shift) reads
+    // dark and opaque at rest, nowhere near the white body.
+    const visor = at(orb.x, orb.y);
+    assert(Math.max(visor.r, visor.g, visor.b) < 100 && visor.a > 240,
+      `the dark visor centre reads dark and opaque at rest (got ${JSON.stringify(visor)})`);
+    // S2: the two cyan eye pills flank the faceplate (±20, -15 around the orb
+    // centre — the mascot's own eye geometry). Breathing sways them a few
+    // pixels, so scan a window inside the ball clear box for bright cyan.
+    const cyanIn = (cx, cy) => {
+      let count = 0;
+      for (let y = Math.round(cy) - 8; y <= Math.round(cy) + 8; y++) {
+        for (let x = Math.round(cx) - 8; x <= Math.round(cx) + 8; x++) {
+          const p = at(x, y);
+          if (p.a > 200 && p.g > 190 && p.b > 190 && p.r < 180) count++;
+        }
+      }
+      return count;
+    };
+    for (const [name, eye] of [['left', { x: orb.x - 20, y: orb.y - 15 }], ['right', { x: orb.x + 20, y: orb.y - 15 }]]) {
+      assert(containedIn(
+        { left: eye.x - 8, top: eye.y - 8, right: eye.x + 8, bottom: eye.y + 8 }, restDom.clear, 0),
+        `the ${name} eye window leaves the ball clear box`);
+      const cyan = cyanIn(eye.x, eye.y);
+      assert(cyan >= 20, `the ${name} cyan eye does not read inside the clear box (got ${cyan} cyan px)`);
+    }
     assert.equal(await evaluate(`getComputedStyle(document.querySelector('.stt-pill')).visibility`), 'hidden');
-    assert(clear > pixels / 2 && solid > pixels * 0.04, 'expected visible pet on transparent desktop');
-    assert.equal(rest[3], 0);
-    assert.equal(rest.at(-1), 0);
+    assert(clearPixels > pixels / 2 && solid > pixels * 0.04, 'expected visible pet on transparent desktop');
+    // The desktop shows through all four corners of the frameless window.
+    for (const [cx, cy] of [[0, 0], [519, 0], [0, 479], [519, 479]]) {
+      assert.equal(sample(rest, cx, cy).a, 0, `the ${cx},${cy} corner must stay transparent`);
+    }
     await frames(22);
     const later = await capture('breath');
     let changed = 0;
@@ -188,60 +378,80 @@ async function check(mode) {
     }
     console.log({ movingPixels: changed });
     assert(changed > 100, 'idle animation is frozen');
-    const visible = () => evaluate(`getComputedStyle(document.querySelector('.stt-pill')).visibility === 'visible'`);
-    const move = async (x, y) => {
-      wc.sendInputEvent({ type: 'mouseMove', x, y });
-      await frames(2);
-    };
-    await move(3, 3);
-    await move(92, 110); // empty corner inside the former rectangular hit box
-    assert.equal(cursor.at(-1), false, 'empty desktop captured input');
-    await move(260, 228); // the visor face at the halved solve (eyes at y 225)
-    assert.equal(cursor.at(-1), true, 'visor is not interactive');
-    await move(5, 5);
-    assert.equal(await visible(), false, 'quick transit revealed tools');
-    await move(260, 210);
-    await evaluate('new Promise(done => setTimeout(() => done(true), 450))');
-    const dwell = await visible();
-    assert.equal(dwell, mode === 'hover', 'dwell policy');
-    await capture('attention');
-    if (dwell) {
-      await move(255, 96);
-      await move(230, 26);
-      await frames(4);
-      assert.equal(cursor.at(-1), true, 'cannot cross the transparent gutter to reach controls');
-      assert(await visible());
-      await move(260, 228);
+    // S2: a press on the visible visor face opens the prompt shell. The
+    // press point is read off the rendered faceplate (the cyan rim row at
+    // the orb's centre column, less the plate's half height) so breathing
+    // never moves it out of the plate.
+    let rimRow = null;
+    for (let y = Math.ceil(orb.y); y <= Math.floor(restDom.clear.bottom); y++) {
+      const p = at(orb.x, y);
+      if (p.g > 170 && p.r < 145) { rimRow = y; break; }
     }
-    for (const type of ['mouseDown', 'mouseUp']) {
-      wc.sendInputEvent({ type, x: 260, y: 228, button: 'left', clickCount: 1 });
-    }
+    assert(rimRow !== null, 'the cyan visor rim does not read below the dark faceplate');
+    const visorPress = { x: Math.round(orb.x), y: Math.round(rimRow - 18) };
+    assert(containedIn({ left: visorPress.x, top: visorPress.y, right: visorPress.x, bottom: visorPress.y },
+      restDom.clear, 0), 'the visor press point leaves the ball clear box');
+    await move(visorPress.x, visorPress.y);
+    await press(visorPress.x, visorPress.y);
     await frames(14);
     assert(await evaluate(`!!document.querySelector('.prompt-input')`), 'visor did not open the prompt');
     assert(await visible(), 'tools hidden during prompt');
     const prompt = await capture('prompt');
-    // S1 geometry: the visor's bottom cyan rim reads across its straight
-    // bottom edge (x 233-287 at the halved solve). Breathing moves the rim
-    // vertically: demand an uninterrupted cyan strip across the whole edge,
-    // not a single pixel at one phase of the breath.
+    // S1/S2: the visor's bottom cyan rim reads across its straight bottom
+    // edge (the wave-1 span, shifted with the docked canvas). Breathing moves
+    // the rim vertically: demand an uninterrupted cyan strip across the
+    // whole edge, not a single pixel at one phase of the breath.
+    const promptAt = sampler(prompt);
     let intact = 0;
-    for (let y = 242; y < 256; y++) {
+    for (let y = Math.round(orb.y + 2); y <= Math.round(orb.y + 16); y++) {
       let span = 0;
-      for (let x = 236; x <= 284; x++) {
-        const offset = (Math.floor(y * scale) * 520 * scale + Math.floor(x * scale)) * 4;
-        if (prompt[offset + 1] > 170 && prompt[offset + 2] < 145) span++;
+      for (let x = Math.round(orb.x - 24); x <= Math.round(orb.x + 24); x++) {
+        const p = promptAt(x, y);
+        if (p.g > 170 && p.r < 145) span++;
       }
       if (span === 49) intact++;
     }
     assert(intact >= 2, 'the cyan visor rim reads across the lower visor edge');
+    const promptDom = await evaluate(MEASURE);
+    console.log({ mode, promptDom });
     const collisions = await evaluate(`(() => {
       const boxes = [...document.querySelectorAll('.pet-rack button,.prompt-panel')].map(e => e.getBoundingClientRect());
       return boxes.filter((a,i) => a.left<0 || a.top<0 || a.right>innerWidth || a.bottom>innerHeight ||
         boxes.slice(i+1).some(b=> a.left<b.right && a.right>b.left && a.top<b.bottom && a.bottom>b.top)).length;
     })()`);
     assert.equal(collisions, 0, 'controls occluded or outside window');
-    assert(await evaluate(`Array.from(document.querySelectorAll('.pet-rack > button')).every(b => b.getBoundingClientRect().bottom < 100)`), 'rack covers the headset');
-    assert(await evaluate(`document.querySelector('.prompt-panel').getBoundingClientRect().top > 410`), 'empty prompt covers the feet');
+    // S2: the instrument band holds the whole gadget rack as a 2×4 grid in
+    // the pet window — every pill inside the band, none overlapping.
+    assert.equal(promptDom.pills.length, 8, 'the instrument band must keep all 8 gadget pills');
+    for (const pill of promptDom.pills) {
+      assert(containedIn(pill, promptDom.band, 1.5),
+        `a band pill ${JSON.stringify(pill)} escapes the instrument band`);
+    }
+    assert.equal(clusterCount(promptDom.pills.map((p) => p.top), 10), 2,
+      'the pet instrument band must lay its gadget pills out in 2 rows');
+    assert.equal(clusterCount(promptDom.pills.map((p) => p.left), 10), 4,
+      'the pet instrument band must lay its gadget pills out in 4 columns');
+    for (let i = 0; i < promptDom.pills.length; i++) {
+      for (let j = i + 1; j < promptDom.pills.length; j++) {
+        assert(!intersects(promptDom.pills[i], promptDom.pills[j]), 'band pills overlap each other');
+      }
+    }
+    // S2: the ledger docks at the layout module's ledger slot, full width
+    // below the ball's clear box, never covering the ball's rendered pixels.
+    assert(promptDom.ledger, 'the ledger did not render');
+    assert(Math.abs(promptDom.ledger.top - layout.ledger.top) <= 1,
+      `the ledger top ${promptDom.ledger.top} is not the layout ledger top ${layout.ledger.top}`);
+    assert(Math.abs(promptDom.ledger.left - layout.ledger.left) <= 1 &&
+      Math.abs(promptDom.ledger.right - (layout.ledger.left + layout.ledger.width)) <= 1,
+      `the ledger ${JSON.stringify(promptDom.ledger)} does not span the layout ledger slot`);
+    assert(promptDom.ledger.bottom <= PET_VIEWPORT.height + 1, 'the ledger leaves the frame');
+    assert(!intersects(restDom.clear, promptDom.ledger), 'the ball clear box intersects the ledger');
+    assert(!intersects(restBox, promptDom.ledger), 'the ledger covers the rendered ball');
+    // The prompt row stays inside the ledger and inside the frame.
+    assert(promptDom.promptRow, 'the prompt row did not render');
+    assert(containedIn(promptDom.promptRow, { left: 0, top: 0, right: PET_VIEWPORT.width, bottom: PET_VIEWPORT.height }, 1),
+      'the prompt row leaves the frame');
+    assert(containedIn(promptDom.promptRow, promptDom.ledger, 2), 'the prompt row leaves the ledger');
     // S4: the rack never covers the prompt panel — at rest AND at any
     // response length — and a gadget failure surfaces at the gadget
     // surface (the rack status region), never as a line inside the panel.
@@ -324,15 +534,85 @@ async function check(mode) {
     // the capped panel; nothing in the rack band touches it.
     assert(s4Long.responseLength > 1000, `the long response must really render (got ${s4Long.responseLength} chars)`);
     assert.equal(s4Long.rackOverlapsPanel, 0, 'the rack covers the prompt panel with a long response');
-    assert(s4Long.panel !== null && s4Long.panel.top >= 150,
-      `the long panel must stay clear of the rack band (top ${s4Long.panel?.top})`);
+    assert(s4Long.panel !== null && s4Long.panel.top >= layout.ledger.top - 1,
+      `the long ledger must stay clear of the instrument band (top ${s4Long.panel?.top})`);
     assert.equal(s4Long.responseContained, true, 'the long response must scroll inside its box, never grow the panel');
     assert.equal(s4Long.statusText, S4_FAILURE, 'the honest gadget failure survives the submit alongside the long response');
     assert.equal(s4Long.statusOverlapsPanel, false, 'the gadget status covers the prompt panel');
+    // S2/S3: the transcript/chat renders the turn in the ledger.
+    const chat = await evaluate(`({
+      user: !!document.querySelector('.chat-log .chat-row-user'),
+      assistant: !!document.querySelector('.chat-log .chat-row-assistant'),
+      observation: !!document.querySelector('.chat-log'),
+    })`);
+    console.log({ mode, chat });
+    assert(chat.user && chat.assistant, 'the transcript/chat rows did not render in the ledger');
+    // S2: the model panel docks as a radial spoke right of the docked ball —
+    // inside the frame, clear of the ball's clear box and never overlapping
+    // the ledger, with the catalogue really rendered inside it.
+    await evaluate(`document.querySelector('.models-gadget').click()`);
+    for (let i = 0; i < 60; i++) {
+      if (await evaluate(`document.querySelectorAll('.model-entry').length >= 2`)) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    await frames(4);
+    const panelDom = await evaluate(MEASURE);
+    console.log({ mode, panelDom });
+    assert(panelDom.panel, 'the model panel did not render');
+    assert.equal(panelDom.modelEntries, 2, 'the model panel did not render both catalogue entries');
+    assert(containedIn(panelDom.panel, { left: 0, top: 0, right: PET_VIEWPORT.width, bottom: PET_VIEWPORT.height }, 1),
+      `the model panel ${JSON.stringify(panelDom.panel)} leaves the frame`);
+    // Solved with the real measured panel size: the docked rect must be the
+    // layout module's panel slot (right-docked at the frame margin, below the
+    // band) — the probe hardcodes no panel size of its own.
+    const panelSolve = surfaceGeometry.surfaceLayout({
+      viewport: PET_VIEWPORT,
+      desktopPet: true,
+      panel: { width: panelDom.panel.width, height: panelDom.panel.height },
+    });
+    assert(rectNear(panelDom.panel, rectOf(panelSolve.panel), 1.5),
+      `the model panel ${JSON.stringify(panelDom.panel)} is not the layout panel ${JSON.stringify(rectOf(panelSolve.panel))}`);
+    assert(panelDom.panel.left >= panelDom.clear.right, 'the model panel is not docked right of the ball');
+    assert(!intersects(panelDom.clear, panelDom.panel), 'the ball clear box intersects the model panel');
+    assert(!intersects(panelDom.panel, promptDom.ledger), 'the model panel overlaps the ledger');
+    assert(!intersects(panelDom.panel, panelDom.band), 'the model panel overlaps the instrument band');
+    await evaluate(`document.querySelector('.model-panel-close').click()`);
+    await frames(4);
     await evaluate(`document.querySelector('.prompt-close').click()`);
     await move(3, 3);
     await evaluate(`document.activeElement.blur(); new Promise(done => setTimeout(() => done(true), 850))`);
     assert.equal(await visible(), false, 'tools did not return to rest');
+    // S2: the preload's click-through bridge follows the rendered ball. Empty
+    // desktop (including an empty corner of the ball's own bounding box)
+    // stays click-through; the docked ball itself is interactive.
+    await move(3, 3);
+    await move(restBox.left + 3, restBox.top + 3);
+    assert.equal(cursor.at(-1), false, 'empty desktop captured input');
+    const ballPoint = { x: Math.round(orb.x), y: Math.round(orb.y - 14) };
+    await move(ballPoint.x, ballPoint.y);
+    assert.equal(cursor.at(-1), true,
+      'the rendered ball is not interactive: hovering the docked visor left the pet bridge click-through');
+    await move(5, 5);
+    assert.equal(await visible(), false, 'quick transit revealed tools');
+    await move(Math.round(orb.x), Math.round(orb.y));
+    await evaluate('new Promise(done => setTimeout(() => done(true), 450))');
+    const dwell = await visible();
+    assert.equal(dwell, mode === 'hover', 'dwell policy');
+    await capture('attention');
+    if (dwell) {
+      // Cross the transparent gutter between the ball and the instrument band
+      // to reach a rack pill: the gutter reads transparent, the pill is
+      // interactive and the revealed rack stays up.
+      const pill = promptDom.pills[0];
+      const gutterY = Math.round((restDom.clear.top + restBox.top) / 2);
+      await move(Math.round(orb.x), gutterY);
+      assert.equal(cursor.at(-1), false, 'the transparent gutter captured input');
+      await move(Math.round((pill.left + pill.right) / 2), Math.round((pill.top + pill.bottom) / 2));
+      await frames(4);
+      assert.equal(cursor.at(-1), true, 'cannot cross the transparent gutter to reach controls');
+      assert(await visible(), 'the revealed rack hid before the pill was reached');
+      await move(ballPoint.x, ballPoint.y);
+    }
     await evaluate(`document.querySelector('.visor-control').focus()`);
     for (const type of ['keyDown', 'char', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'Enter' });
     await frames(6);
@@ -388,9 +668,27 @@ app.whenReady().then(async () => {
             console.log({ shellBox: opaqueBox(bitmap) });
             if (output) fs.writeFileSync(path.join(output, `shell-${mode}.png`), image.toPNG());
             const wc = win.webContents;
+            // Wave-2 composition: the ball is docked top-left by the stage's
+            // layout shift, so the hover point and the visor press are read
+            // off the rendered surface, never hardcoded window coordinates.
+            const petPoint = await wc.executeJavaScript(`(() => {
+              const stage = document.querySelector('.stage');
+              const x = innerWidth / 2 + parseFloat(stage.style.getPropertyValue('--pip-shift-x'));
+              const y = innerHeight / 2 + parseFloat(stage.style.getPropertyValue('--pip-shift-y'));
+              return { x: Math.round(x), y: Math.round(y) };
+            })()`);
+            const size = image.getSize();
+            const pixelScale = size.width / 520;
+            let rimRow = null;
+            for (let y = Math.round(petPoint.y * pixelScale); y < size.height; y++) {
+              const i = (y * size.width + Math.round(petPoint.x * pixelScale)) * 4;
+              if (bitmap[i + 1] > 170 && bitmap[i + 2] < 145) { rimRow = y / pixelScale; break; }
+            }
+            assert(rimRow !== null, 'the cyan visor rim does not read in the shell capture');
+            const visorPoint = { x: petPoint.x, y: Math.round(rimRow - 18) };
             const move = (x, y) => wc.sendInputEvent({ type: 'mouseMove', x, y });
             move(5, 5);
-            move(260, 228);
+            move(visorPoint.x, visorPoint.y);
             const toolsVisible = () => wc.executeJavaScript(`getComputedStyle(document.querySelector('.stt-pill')).visibility === 'visible'`);
             await wc.executeJavaScript('new Promise(done => setTimeout(() => done(true), 450))');
             // A focus theft (blur) during the dwell window makes the preload
@@ -401,17 +699,17 @@ app.whenReady().then(async () => {
             // an interactive bridge; nothing is relaxed.
             const ensureInteractive = async () => {
               for (let i = 0; i < 4 && cursor.at(-1) !== true; i++) {
-                move(260, 228);
+                move(visorPoint.x, visorPoint.y);
                 await wc.executeJavaScript('new Promise(done => setTimeout(() => done(true), 250))');
               }
             };
             await ensureInteractive();
             const dwell = await toolsVisible();
-            assert.equal(dwell, mode === 'hover');
-            assert.equal(cursor.at(-1), true);
+            assert.equal(dwell, mode === 'hover', 'the docked ball did not reveal the rack on hover after the dwell');
+            assert.equal(cursor.at(-1), true, 'the rendered ball is not interactive in the shell window');
             await ensureInteractive();
             for (const type of ['mouseDown', 'mouseUp']) {
-              wc.sendInputEvent({ type, x: 260, y: 228, button: 'left', clickCount: 1 });
+              wc.sendInputEvent({ type, x: visorPoint.x, y: visorPoint.y, button: 'left', clickCount: 1 });
             }
             await wc.executeJavaScript('new Promise(done => setTimeout(() => done(true), 300))');
             assert(await toolsVisible());
