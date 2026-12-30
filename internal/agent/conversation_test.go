@@ -544,3 +544,139 @@ func TestConversationalPersistenceRecordShape(t *testing.T) {
 		t.Errorf("record Results = %q, want the observation of the executed proposal", rec.Results)
 	}
 }
+
+// mapExecutor is a deterministic Executor stand-in with per-command
+// scripts: it records every command line it was asked to execute and
+// answers with the scripted output or error for that command line.
+type mapExecutor struct {
+	out  map[string]string
+	errs map[string]error
+	cmds []string
+}
+
+func (e *mapExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
+	e.cmds = append(e.cmds, cmdline)
+	if err, ok := e.errs[cmdline]; ok {
+		return "", err
+	}
+	if out, ok := e.out[cmdline]; ok {
+		return out, nil
+	}
+	return "", fmt.Errorf("map executor: no script for %q", cmdline)
+}
+
+// TestConversationalRecordNeverClaimsAFailedProposalCompleted pins the
+// record invariant for the failed-then-succeeded shape (the verifier's
+// probe): the conversation proposes fail-cmd (fails), then ok-cmd
+// (succeeds), then the transport fails. The record must not claim the
+// failed proposal completed — the resume boundary freezes BEFORE the
+// first failure, so resume re-runs everything from the first failure on:
+// the failed proposal is re-run (never silently skipped), and the
+// successful proposal that followed the failure rides in the re-run
+// suffix, exactly as the plan/act turn re-runs everything after its
+// failing step. The record invariant (len(Results) == LastCompleted+1,
+// results carry exactly the completed steps) holds at every step.
+func TestConversationalRecordNeverClaimsAFailedProposalCompleted(t *testing.T) {
+	dir := t.TempDir()
+	st := session.NewStore(dir)
+	// Phase 1: fail-cmd fails, ok-cmd succeeds, then the transport fails.
+	p := &scriptedProvider{
+		replies: []string{"PROPOSE CMD: fail-cmd", "PROPOSE CMD: ok-cmd"},
+		errOn:   3,
+	}
+	inner := &mapExecutor{
+		errs: map[string]error{"fail-cmd": fmt.Errorf("fail-cmd: exit 3")},
+		out:  map[string]string{"ok-cmd": "ok-out\n"},
+	}
+	ex := GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: inner}
+	if _, err := RunGatedConversationalEventsPersisted(context.Background(), "p", fixtureRepo, p, StubResolver{}, ex, nil, st, "conv-fail-first", nil, TrustVerify{}); err == nil {
+		t.Fatal("phase 1: expected the transport failure, got nil")
+	}
+	rec, err := st.Load("conv-fail-first")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if rec.Status != session.StatusFailed {
+		t.Errorf("record status = %q, want %q", rec.Status, session.StatusFailed)
+	}
+	if rec.LastCompleted != -1 {
+		t.Errorf("LastCompleted = %d, want -1 (the boundary freezes before the first failed proposal — nothing before it completed)", rec.LastCompleted)
+	}
+	if len(rec.Results) != 0 {
+		t.Errorf("record Results = %q, want none (a failed proposal is never claimed completed)", rec.Results)
+	}
+	if len(rec.Plan) != 2 || rec.Plan[0] != "fail-cmd" || rec.Plan[1] != "ok-cmd" {
+		t.Errorf("record Plan = %q, want the chronological proposals [fail-cmd ok-cmd]", rec.Plan)
+	}
+	if len(rec.Results) != rec.LastCompleted+1 {
+		t.Errorf("record invariant violated: len(Results) = %d, LastCompleted = %d (want len == LastCompleted+1)", len(rec.Results), rec.LastCompleted)
+	}
+
+	// Phase 2: resume re-runs everything from the first failure on — the
+	// failed proposal is re-run, never silently skipped; the succeeded one
+	// that followed the failure rides in the re-run suffix (plan/act
+	// invariant: everything after the failing step is re-run, nothing before
+	// it is).
+	inner2 := &mapExecutor{out: map[string]string{"fail-cmd": "re-ran\n", "ok-cmd": "ok-out\n"}}
+	if _, err := ResumeGated(context.Background(), rec, StubResolver{}, GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: inner2}, nil, st, nil, TrustVerify{}); err != nil {
+		t.Fatalf("ResumeGated: %v", err)
+	}
+	if len(inner2.cmds) != 2 || inner2.cmds[0] != "fail-cmd" || inner2.cmds[1] != "ok-cmd" {
+		t.Errorf("resume commands = %q, want [fail-cmd ok-cmd] (the failed proposal re-run; the suffix from the first failure re-run)", inner2.cmds)
+	}
+	final, err := st.Load("conv-fail-first")
+	if err != nil {
+		t.Fatalf("Load after resume: %v", err)
+	}
+	if final.Status != session.StatusCompleted || final.LastCompleted != 1 || len(final.Results) != 2 {
+		t.Errorf("record after resume = %+v, want completed/1/2 results", final)
+	}
+	if len(final.Results) != final.LastCompleted+1 {
+		t.Errorf("record invariant violated after resume: len(Results) = %d, LastCompleted = %d", len(final.Results), final.LastCompleted)
+	}
+}
+
+// TestConversationalRecordKeepsControlShapeAligned pins the control shape
+// (the shape that already worked): ok-cmd succeeds, fail-cmd fails, then
+// the transport fails. The record keeps the completed prefix exactly —
+// LastCompleted 0 with the succeeded proposal's observation as the single
+// result — and resume re-runs only the failed proposal (the suffix from
+// the first failure on).
+func TestConversationalRecordKeepsControlShapeAligned(t *testing.T) {
+	dir := t.TempDir()
+	st := session.NewStore(dir)
+	p := &scriptedProvider{
+		replies: []string{"PROPOSE CMD: ok-cmd", "PROPOSE CMD: fail-cmd"},
+		errOn:   3,
+	}
+	inner := &mapExecutor{
+		out:  map[string]string{"ok-cmd": "ok-out\n"},
+		errs: map[string]error{"fail-cmd": fmt.Errorf("fail-cmd: exit 3")},
+	}
+	ex := GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: inner}
+	if _, err := RunGatedConversationalEventsPersisted(context.Background(), "p", fixtureRepo, p, StubResolver{}, ex, nil, st, "conv-ok-first", nil, TrustVerify{}); err == nil {
+		t.Fatal("phase 1: expected the transport failure, got nil")
+	}
+	rec, err := st.Load("conv-ok-first")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if rec.Status != session.StatusFailed || rec.LastCompleted != 0 || len(rec.Results) != 1 {
+		t.Fatalf("record = %+v, want failed/0/1 result (the completed prefix)", rec)
+	}
+	if !strings.Contains(rec.Results[0], "ok-cmd => ok-out") {
+		t.Errorf("record Results = %q, want the succeeded proposal's observation", rec.Results)
+	}
+	if len(rec.Results) != rec.LastCompleted+1 {
+		t.Errorf("record invariant violated: len(Results) = %d, LastCompleted = %d", len(rec.Results), rec.LastCompleted)
+	}
+	// Resume re-runs only the failed proposal — the completed prefix is
+	// never re-run.
+	inner2 := &mapExecutor{out: map[string]string{"fail-cmd": "re-ran\n"}}
+	if _, err := ResumeGated(context.Background(), rec, StubResolver{}, GatedExecutor{Guard: &allowGuard{decision: "allow"}, Inner: inner2}, nil, st, nil, TrustVerify{}); err != nil {
+		t.Fatalf("ResumeGated: %v", err)
+	}
+	if len(inner2.cmds) != 1 || inner2.cmds[0] != "fail-cmd" {
+		t.Errorf("resume commands = %q, want [fail-cmd] (only the failed proposal re-run; the completed prefix preserved, never re-run)", inner2.cmds)
+	}
+}
