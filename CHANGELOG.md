@@ -650,6 +650,57 @@ Docs, help text and the `docs/system-prompt.md` mirror refreshed for the
 conversational turn (task T3; the mirror is a local-only convenience —
 `/docs/*` is gitignored, so only the constant is enforceable).
 
+### Added — chat interface + model selector gadget, wave 1 (2026-12-30) — `odd/tasks/pip-chat-ui.md`
+
+First wave of the owner's «Todo, en olas separadas» (S1–S3): the chat
+interface and the model selector gadget, additive over the frozen serve
+envelope. The wave's commit ids land with its own `feat(serve):` (T1–T2) and
+`feat(web):` (T3–T4) commits; this entry is the wave's docs unit (T5).
+
+- **Model selection surface (S2):** `pip serve` and `pip` gain the `-model
+  <id>` flag; the effective model resolves `-model` flag > persisted
+  `<session-dir>/model-selection.json` > the server default (empty), and is
+  passed to the transport as `omlx-client … chat --model <ID>` (connectors
+  without a model seam stay inert). `GET /api/models` lists the chat-capable
+  models the local endpoint really serves through `omlx-client models --json`
+  (projected to `{id, type, maxModelLen, ownedBy}`; the non-chat
+  `model_type` values `embedding`, `reranker`, `audio_tts`, `audio_stt` are
+  dropped; an unreadable catalogue answers 502 `exitCode 2`, never a silent
+  default list). `POST /api/model` validates the selection against that live
+  catalogue, fail-closed (400 `exitCode 1` for an empty, unknown or
+  non-chat-capable id; 502 `exitCode 2` when the catalogue cannot be read),
+  and only then persists it atomically in `<session-dir>/model-selection.json`
+  (`{"model":"<id>"}`) — a reserved file in the session state directory,
+  never listed or loaded as a session record.
+- **Transcript (S1):** `GET /api/transcript?session=<id>` renders the
+  session's persisted conversation (`{"ok":true,"session":"<id>",
+  "messages":[{"role":"user|assistant|observation","text":"…"}]}`, 200 with
+  `messages: []` for a session with no record yet, 400 `exitCode 1` for a
+  malformed session id); `POST /api/prompt` gains an additive optional
+  `messages` field with the messages this turn added, same shape.
+- **Chat log (S1, web):** the prompt shell renders the whole conversation as
+  a chat log — user rows, assistant replies through a plain-TypeScript
+  markdown renderer (headings, emphasis, inline code, fenced code blocks with
+  their language label and an honest copy control, lists, links, no new npm
+  dependency), tool proposals / guard verdicts / sandbox observations as
+  structured log rows and inline errors — replacing the plain
+  `.prompt-response` blob; the log scrolls on its own and follows the newest
+  message; the desktop pet reads the transcript through the Electron
+  main-process bridge.
+- **Model selector gadget (S2, web):** a rack gadget pill labelled with the
+  active model id (or `default` when the server default decides); pressing it
+  opens a panel listing the chat-capable catalogue, marks the active one and
+  switches through `POST /api/model`.
+- **Docs and help text (S3/T5):** README serve/CLI sections document the
+  `-model` flag, the new routes and the additive `messages` field; the
+  mascot/UI section describes the chat log and the model selector gadget;
+  `docs/architecture.md` gains the serve-surface section (precedence,
+  persistence file, transcript endpoint); the README's **Local installation**
+  section documents the real packaging commands (`scripts/package.sh
+  ~/.local/bin/pip --force` to build and refresh the owner's local CLI,
+  `scripts/package-pet.sh --force` for the packaged pet app), with publishing
+  remaining the user's decision.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the

@@ -20,9 +20,20 @@ capsule with a cyan bar, and two small dark feet. It lives in 3D with physics:
 it breathes, blinks, sways and rolls with inertia and a damped settle. Pressing
 the visor opens the mouth wide — a dark cavity with a cyan rim — while a
 floating glassy prompt bar (sparkle icon, "Escribe tu prompt..." placeholder,
-send arrow) takes the text. The gadget rack still mounts an STT gadget (its
+send arrow) takes the text, and the conversation is rendered as a chat log —
+user rows, assistant replies with markdown (headings, emphasis, inline code,
+fenced code blocks with language and a copy control, lists, links), tool
+proposals, guard verdicts and sandbox observations as structured log rows and
+inline errors; the log scrolls on its own and follows the newest message. The
+gadget rack still mounts an STT gadget (its
 affordance is a HUD callout pill with a waveform and a leader line), a TTS mode
-(speak responses) and extensible slots for gadgets to come. Its surface is only
+(speak responses), the model selector gadget (a rack pill labelled with the
+active model id — or `default` when the server default decides — that opens a
+panel listing the chat-capable models the local endpoint really serves, marks
+the active one and lets the owner switch it; the choice is validated against
+the live catalogue, persisted in `<session-dir>/model-selection.json` and
+passed to the transport as `--model <ID>`) and extensible slots for gadgets to
+come. Its surface is only
 the mascot and its gadgets — no window chrome, no panels around it; the whole
 UI is the ball and its own elements. The full visual and interaction contract
 is [`design/pip-mascot.md`](design/pip-mascot.md) and the living 3D design
@@ -435,7 +446,7 @@ Nothing is published or installed; delivery remains the user's decision.
 
 ```sh
 go build -o pip ./cmd/pip   # Go 1.27 module, stdlib only; emits ./pip in the current directory
-./pip -prompt "<text>" -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+./pip -prompt "<text>" -repo <path> [-provider <connector>] [-model <id>] [-resolver faust|stub] [-faust-bin <path>]
     [-preset <path>]
 ```
 
@@ -450,6 +461,13 @@ loop is bounded (`MaxProposalSteps` = 8) so a model that keeps proposing
 cannot spin forever. Conversational text is never executed as a command
 line. The plan/act turn is preserved byte-identical for the paths that
 use it.
+
+**Model selection.** `-model <id>` declares the model passed to the
+`omlx-client` transport as `--model <ID>`. Precedence: the `-model` flag on
+`pip` / `pip serve` > the persisted `<session-dir>/model-selection.json` >
+the server default (empty — nothing is passed, the endpoint decides). A
+missing or unreadable selection file degrades to the server default, never
+to an invented selection; connectors without a model seam stay inert.
 
 Declared connectors: `jai_inference` (default — jai-inference's
 `omlx-client` transport), `stub`, `echo`, `commands`. The default connector
@@ -495,7 +513,7 @@ bridges the browser prompt shell to the loop.
 ```sh
 pip serve -repo <path> [-addr <host:port>] [-dist <dir>]
     [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>]
-    [-stt-timeout <dur>] [-tts-timeout <dur>]
+    [-stt-timeout <dur>] [-tts-timeout <dur>] [-model <id>]
     [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
     [-preset <path>]
 ```
@@ -510,7 +528,35 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   is the model's answer — with the loop's honest error on failure; a
   client-supplied session id is validated at the boundary. The prompt is
   passed verbatim: the session's persisted conversation (its `messages`)
-  continues across turns.
+  continues across turns. The success body carries an additive optional
+  `messages` field with the messages this turn added (`user`, `assistant`,
+  `observation` — the same shape as the transcript entries).
+- `GET /api/models` — the live chat-capable model catalogue, read through
+  `omlx-client models --json` and projected to `{id, type, maxModelLen,
+  ownedBy}`: the explicitly non-chat `model_type` values `embedding`,
+  `reranker`, `audio_tts` and `audio_stt` are dropped. 200
+  `{"ok":true,"active":"<id>","models":[…]}` — `active` is the effective
+  model id, or `""` when the server default decides. The read is fail-closed:
+  an unavailable binary, a non-zero exit, empty output or an unparseable
+  document answers 502 `{"ok":false,"error":"…","exitCode":2}` — never a
+  silent default list.
+- `POST /api/model` `{"model":"<id>"}` — switches the active model,
+  validated against the live catalogue and fail-closed: an empty, unknown or
+  non-chat-capable id answers 400 `{"ok":false,"error":"…","exitCode":1}`
+  and an unreadable catalogue 502 `{"ok":false,"error":"…","exitCode":2}`.
+  Only after validation is the choice persisted in
+  `<session-dir>/model-selection.json` (`{"model":"<id>"}`, atomic write) and
+  wired to the transport; 200 `{"ok":true,"active":"<id>"}`. The effective
+  model resolves by precedence: `-model` flag > persisted file > server
+  default (empty), and is passed to the transport as
+  `omlx-client … chat --model <ID>`.
+- `GET /api/transcript?session=<id>` — renders the session's persisted
+  conversation from the durable session record: `{"ok":true,"session":"<id>",
+  "messages":[{"role":"user|assistant|observation","text":"…"}]}` on 200. A
+  session with no record yet answers 200 with `messages: []`; a malformed
+  session id answers 400 `{"ok":false,"error":"…","exitCode":1}`. The web
+  prompt shell renders this transcript (and each turn's additive `messages`)
+  as the chat log.
 - `POST /api/stt` / `POST /api/tts` — bridge the STT and TTS gadgets to
   the host's omlx upstream (`-stt-url` / `-tts-url`, default
   `http://127.0.0.1:8082`); honest 400s and 502s, never fake text or
@@ -535,6 +581,8 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   over env `PIP_SESSION_DIR`, over the gitignored local default
   `tmp/pip-sessions`; every prompt run writes its record at step
   boundaries and the success response returns the run's session id.
+  `<session-dir>/model-selection.json` is reserved in the same state
+  directory — it is never listed or loaded as a session record.
 
 Opt-in live audio validation: the serve suite's `TestLiveAudioRoundTrip`
 runs a real STT/TTS round-trip through the voice bridge against the local
@@ -609,12 +657,15 @@ existing artifact unless `--force` is given.
 Run it from any directory, against any repo:
 
 ```sh
-/path/to/pip -prompt "<text>" -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+/path/to/pip -prompt "<text>" -repo <path> [-provider <connector>] [-model <id>] [-resolver faust|stub] [-faust-bin <path>]
 /path/to/pip config -repo <path> [-faust-bin <path>]
 ```
 
 Flags and environment (the complete configuration surface): `-prompt`,
 `-repo`, `-resolver faust|stub`, `-provider` (env `PIP_PROVIDER`),
+`-model` (the model id passed to the `omlx-client` transport as
+`--model <ID>`; precedence: this flag > the persisted
+`<session-dir>/model-selection.json` > the server default),
 `-faust-bin` (env `PIP_FAUST_BIN`, then PATH), the machine preset
 declaration `-preset` (env `PIP_PRESET_FILE`; see [Machine preset
 (PIP-13)](#machine-preset-pip-13)), the declared adapter
@@ -641,7 +692,9 @@ unresolvable jai-sandbox CLI binary with the sandbox on).
 
 **Isolation statement.** The artifact installs nothing into the host and
 keeps no hidden host state. The only configuration surface is `-provider` /
-`PIP_PROVIDER`, `-faust-bin` / `PIP_FAUST_BIN`, the machine preset
+`PIP_PROVIDER`, `-model` (precedence: this flag > the persisted
+`<session-dir>/model-selection.json` in the session state directory > the
+server default), `-faust-bin` / `PIP_FAUST_BIN`, the machine preset
 declaration `-preset` / `PIP_PRESET_FILE` (the default location is the
 gitignored `tmp/pip-preset.json`), the declared adapter set's
 role declarations `PIP_MEMORY_ADAPTER` / `PIP_TRUST_ADAPTER`, the trust
@@ -710,6 +763,39 @@ Install path: copy `web/release/pip-pet/` anywhere and run `./pip-pet`. The
 pet carries the static CLI at `bin/pip`; the CLI artifact's isolation
 statement above is unchanged — the single static pip artifact still ships
 isolated and installs nothing into the host.
+
+### Local installation
+
+The owner's local install is built from the tree, never published: the static
+CLI lives at `~/.local/bin/pip` and the packaged pet app at
+`web/release/pip-pet/`. Both packaging scripts refuse to overwrite an existing
+output without `--force`, so a refresh names `--force` explicitly:
+
+```sh
+scripts/package.sh ~/.local/bin/pip --force   # build the static CLI and refresh ~/.local/bin/pip
+scripts/package-pet.sh --force                # rebuild the packaged pet app at web/release/pip-pet/
+./web/release/pip-pet/pip-pet                 # launch the packaged pet (needs pip serve running)
+```
+
+`scripts/package.sh ~/.local/bin/pip --force` builds `./cmd/pip` with
+`CGO_ENABLED=0`, `-trimpath` and `-s -w` and prints the installed artifact's
+sha256; it needs only the Go toolchain and a sha256 utility (`shasum`,
+`sha256sum` or `openssl`). `scripts/package-pet.sh --force` builds the same
+static CLI into `web/release/pip-pet/bin/pip`, runs the web build
+(`npm run build` in `web/`) and stages the `app/`, `dist/`, Electron runtime
+and launcher atomically; it needs node + npm, the Go toolchain, a sha256
+utility and an Electron runtime already installed in `web/node_modules`
+(`npm install` in `web/` — the script never installs or downloads anything).
+`cd web && npm run electron:package` is the same packaging command invoked
+through npm.
+
+The packaged pet reaches `pip serve` over the serve base URL (env
+`PIP_SERVE_URL`, default `http://127.0.0.1:8798`), so start the server first
+with the installed CLI — `~/.local/bin/pip serve -repo <path>` (optionally
+`-model <id>`) — and the pet's prompt, transcript and model bridges report an
+honest offline error when nothing listens there. Refreshing the local install
+is a local, environment-side step: nothing is published, and publishing
+remains the user's decision.
 
 ## Machine preset (PIP-13)
 
