@@ -24,8 +24,9 @@ placeholder, send arrow) takes the text, and the conversation is rendered as
 a chat log — user rows, assistant replies with markdown (headings, emphasis,
 inline code, fenced code blocks with language and a copy control, lists,
 links), tool proposals, guard verdicts and sandbox observations as structured
-log rows and inline errors; the log scrolls on its own and follows the newest
-message.
+log rows, honest turn cards, the typed step ledger and the ledger-head
+presence snapshot, and inline errors; the log scrolls on its own and follows
+the newest message.
 
 Since wave 2 (commits `e6f5935`, `b43bf65`; `odd/tasks/pip-visual-fusion.md`)
 the web surface is the 02 + 03 visual fusion: a dark instrument band on top
@@ -116,6 +117,31 @@ centre. With `prefers-reduced-motion` there is no resize and no scale
 motion: the machine enters `notice` for `ZAMPA.reducedNoticeSeconds` and the
 surface shows the brief honest `.zampa-notice` («Zampa — el prompt se traga
 sin animación»).
+
+**Honest turn cards, plan step ledger and presence snapshot (wave 6, commits
+`a116078`, `75e1444`; `odd/tasks/pip-flow-cards.md`).** The chat shows, as
+structured cards, what was proposed and what really came out: the command,
+the guard verdict, the sandbox observation, the exit code and the output.
+**PIP stays autonomous — no confirmation gate** (owner decision «Seguir
+autónomo, con tarjeta informativa»): the guard and the sandbox keep judging
+every command line, and the card merely reports honestly what was proposed
+and what came out. Cards are derived from the agent's real steps, never
+parsed from the prose of the messages. Each card has a `phase` of `proposed`
+(proposed, not executed), `executed` (the guard allowed and the command
+really ran), `denied` (the guard denied; `reason` names the rule) or `failed`
+(ran and exited non-zero, or the sandbox failed; `exitCode` is set when
+known); `verified` is true ONLY when the guard allowed, the command really
+ran and exited 0 — never for a proposal, a denial, a failure or an unknown
+outcome. `output` is bounded at 4096 bytes (`MaxCardOutputBytes`): a longer
+output is cut with a visible marker naming the real total
+(`… [output truncated: N bytes total]`), never silently. The typed plan
+ledger renders the active session's steps with their honest states
+`pending` | `running` | `verified` | `denied` | `failed` — an unexecuted or
+unverified step is `pending`, never shown as a pass. The ledger head carries
+the state-bound presence snapshot (`web/src/surface/presence.ts`): the
+mascot state, the active provider, the active model and the current real
+step from the active session's steps, with honest fallbacks (`unknown`
+provider, `default` model, `no steps`) when the state is missing.
 
 ## Connection to jai_faust
 
@@ -588,7 +614,13 @@ icons, studio-environment / clearcoat / eye-bloom mascot polish, the
 agent-state chip in the ledger head, the pure zampa machine
 `web/src/mascot/zampa.ts` with the ball-anchored 10-step window shrink to
 `0.48` through the validated `pet:resize` channel and its reduced-motion
-notice, and the per-step containment capture proof), the gadget SDK with
+notice, and the per-step containment capture proof), the wave-6 honest turn
+cards, typed plan step ledger and presence snapshot (commits `a116078`,
+`75e1444`: additive `cards` on `/api/prompt` and `/api/transcript`, additive
+`steps` on `/api/sessions`, honest phases and step states, `verified` only
+for a guard-allowed run that exited 0, cards persisted across resume and
+restart, and the ledger-head presence snapshot — autonomy stays, no
+confirmation gate), the gadget SDK with
 faust-declared connectors, the declared adapter set (inference, memory,
 trust) with the trust chain running in the loop and exposed in the CLI
 (`pip trust record` / `pip trust verify`), the personality prompt and the
@@ -718,7 +750,13 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   passed verbatim: the session's persisted conversation (its `messages`)
   continues across turns. The success body carries an additive optional
   `messages` field with the messages this turn added (`user`, `assistant`,
-  `observation` — the same shape as the transcript entries). An empty model
+  `observation` — the same shape as the transcript entries), and an additive
+  optional `cards` field with this turn's honest turn cards
+  (`[{"command","phase","verified","exitCode","output","reason"}]`;
+  `phase` is `proposed` | `executed` | `denied` | `failed`; `verified` is true
+  ONLY when the guard allowed, the command really ran and exited 0; `output`
+  is bounded at 4096 bytes with a visible truncation marker; `cards` is
+  absent — never null — when the turn proposed nothing). An empty model
   reply is the named failure `ErrEmptyModelReply` (`chat: model reply was
   empty: …`), persisted as failed without appending an empty assistant turn
   and answered 502, so the session stays usable; persisted history skips
@@ -751,9 +789,16 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   conversation from the durable session record: `{"ok":true,"session":"<id>",
   "messages":[{"role":"user|assistant|observation","text":"…"}]}` on 200. A
   session with no record yet answers 200 with `messages: []`; a malformed
-  session id answers 400 `{"ok":false,"error":"…","exitCode":1}`. The web
-  prompt shell renders this transcript (and each turn's additive `messages`)
-  as the chat log.
+  session id answers 400 `{"ok":false,"error":"…","exitCode":1}`. The
+  additive optional `cards` field carries the whole session's honest turn
+  cards, persisted in the session record so they survive resume and restart
+  (absent — never null — when the session has no cards). The web prompt shell
+  renders this transcript (and each turn's additive `messages` and `cards`)
+  as the chat log: structured cards for proposals, executions with exit code
+  and bounded output, denials naming the guard rule and failures, plus the
+  typed step ledger and the ledger-head presence snapshot (mascot state,
+  provider, active model, current step). PIP stays autonomous — no
+  confirmation gate; the guard and sandbox keep judging.
 - `POST /api/stt` / `POST /api/tts` — bridge the STT and TTS gadgets to
   the host's omlx upstream (`-stt-url` / `-tts-url`, default
   `http://127.0.0.1:8082`); honest 400s and 502s, never fake text or
@@ -783,7 +828,13 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   persist by default (always-save): the state directory is `-session-dir`,
   over env `PIP_SESSION_DIR`, over the gitignored local default
   `tmp/pip-sessions`; every prompt run writes its record at step
-  boundaries and the success response returns the run's session id.
+  boundaries and the success response returns the run's session id. Each
+  entry gains an additive optional `steps` array
+  (`[{"index":1,"command":"…","state":"pending|running|verified|denied|failed"}]`)
+  derived from the record's persisted cards: only an executed-and-verified
+  card is `verified`, a denial is `denied`, a failure `failed`, and an
+  unexecuted or unverified step is `pending` — never a pass (absent — never
+  null — when the record has no cards).
   `<session-dir>/model-selection.json` is reserved in the same state
   directory — it is never listed or loaded as a session record. The run
   registry keeps a bounded FIFO window of 64 finished sessions for the honest

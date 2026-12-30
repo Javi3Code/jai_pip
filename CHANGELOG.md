@@ -890,6 +890,51 @@ endpoint connector — no cloud, no credentials.
   references the connector, and the local architecture note records the seams
   and normalization rules.
 
+### Added — honest turn cards, plan step ledger and presence snapshot, wave 6 (2026-12-30) — `odd/tasks/pip-flow-cards.md`
+
+«aparte de visualmente todo tiene que estar bien bien adecuado a lo que es un
+agente un dot» (S1) with the owner's decision «Seguir autónomo, con tarjeta
+informativa» (L2 — no confirmation gate): the chat shows as structured cards
+what was proposed and what really came out, the plan ledger types the real
+states, and the ledger head states what PIP is doing right now. Code in
+commits `a116078` (T1) and `75e1444` (T2).
+
+- **Turn cards (T1, `a116078`):** `internal/agent/observation.go` records the
+guard verdict and the shell/sandbox observation per step through a per-step
+context sink and derives the card from the real steps, never parsed from
+prose. The additive optional `cards` array rides on `POST /api/prompt` (this
+turn's cards) and `GET /api/transcript` (the whole session's cards) with
+`{"command","phase","verified","exitCode","output","reason"}`; `phase` is
+`proposed` | `executed` | `denied` | `failed`; `verified` is true ONLY when
+the guard allowed, the command really ran and exited 0 — never for a
+proposal, a denial, a failure or an unknown outcome; `reason` names the guard
+rule on a denial; `output` is bounded at `MaxCardOutputBytes` = 4096 bytes
+and truncated honestly with a visible marker naming the real total; `exitCode`
+is present when known and absent (never null) when unknown.
+- **Plan step ledger (T1, `a116078`):** `GET /api/sessions` entries gain an
+additive optional `steps` array `[{"index","command","state"}]` (`index`
+1-based) derived from the record's persisted cards with the honest states
+`pending` | `running` | `verified` | `denied` | `failed`: only an
+executed-and-verified card is `verified`, a denial is `denied`, a failure
+`failed`, and an unexecuted or unverified step is `pending`, never a pass.
+- **Persistence across resume/restart (T1, `a116078`):** the session record
+carries the additive omitempty `cards` array (`session.Card`); the
+conversational loop collects the whole session's cards across turns, writes
+them at every step boundary, and `pip resume` carries them forward, so
+`GET /api/transcript` serves them again after a restart.
+- **Web rendering and presence (T2, `75e1444`):** the chat renders the cards
+(proposal, executed with exit code and bounded output, denied with the guard
+reason, failed) in `web/src/chat/ChatLog.tsx` through the pure parser in
+`web/src/chat/cards.ts` (which enforces the honesty rule on the client);
+`web/src/chat/StepLedger.tsx` renders the typed step ledger from
+`web/src/session/steps.ts` with its real states; the ledger head carries the
+state-bound presence snapshot from `web/src/surface/presence.ts` — mascot
+state, real provider, active model and the current step, with honest
+fallbacks (`unknown` provider, `default` model, `no steps`).
+- **Autonomy (L2):** there is no confirmation gate; the guard and the
+sandbox keep judging every command line and the card reports honestly what
+was proposed and what came out.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
