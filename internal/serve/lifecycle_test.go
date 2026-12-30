@@ -145,7 +145,7 @@ func TestPromptFailureShapeCarriesNoSession(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     filepath.Join(t.TempDir(), "does-not-exist"),
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 	})
 	if err != nil {

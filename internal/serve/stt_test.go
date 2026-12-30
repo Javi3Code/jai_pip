@@ -18,8 +18,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Javi3Code/jai_pip/internal/agent"
 )
 
 // testWav builds a minimal byte slice carrying the RIFF/WAVE magic:
@@ -80,7 +78,7 @@ func newSTTTestHandler(t *testing.T, sttURL string, timeout time.Duration) http.
 	h, err := New(Options{
 		Dist:       t.TempDir(),
 		Repo:       fixtureRepo,
-		Provider:   agent.StubProvider{},
+		Provider:   &serveConversationProvider{replies: []string{"ok"}},
 		Resolver:   "stub",
 		STTURL:     sttURL,
 		STTTimeout: timeout,
@@ -360,7 +358,7 @@ func TestSTTDefaultUpstream(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 		// STTURL intentionally empty: the default applies.
 	})
@@ -384,7 +382,7 @@ func TestSTTDefaultTimeout(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 		// STTTimeout intentionally zero: the default applies.
 	})

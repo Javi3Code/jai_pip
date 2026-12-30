@@ -17,8 +17,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Javi3Code/jai_pip/internal/agent"
 )
 
 // ttsAPIResponse decodes the frozen TTS failure contract's JSON shape:
@@ -59,7 +57,7 @@ func newTTSHandler(t *testing.T, ttsURL string, timeout time.Duration) http.Hand
 	h, err := New(Options{
 		Dist:       t.TempDir(),
 		Repo:       fixtureRepo,
-		Provider:   agent.StubProvider{},
+		Provider:   &serveConversationProvider{replies: []string{"ok"}},
 		Resolver:   "stub",
 		TTSURL:     ttsURL,
 		TTSTimeout: timeout,
@@ -343,7 +341,7 @@ func TestTTSDefaultUpstream(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 		// TTSURL intentionally empty: the default applies.
 	})
@@ -371,7 +369,7 @@ func TestTTSDefaultTimeout(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 		// TTSTimeout intentionally zero: the default applies.
 	})

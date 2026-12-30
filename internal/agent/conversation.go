@@ -44,6 +44,12 @@ import (
 // invented number per call.
 const MaxProposalSteps = 8
 
+// ErrEmptyModelReply names the honest failure of a model reply with no text
+// (F1): an empty reply is never appended to the conversation or persisted as
+// an assistant turn — the turn fails with this named error, the record is
+// saved as failed, and the session stays usable for the next prompt.
+var ErrEmptyModelReply = errors.New("model reply was empty")
+
 // Message is one turn of the conversation the conversational loop carries
 // (T1b, S1): the speaker's role and the turn's text. The conversation lives
 // in PIP, not in the connector (omlx-client exposes no history or session
@@ -173,7 +179,11 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 	// writes repair the record).
 	if st != nil && sessionID != "" {
 		if rec, err := st.Load(sessionID); err == nil {
-			prior := fromSessionMessages(rec.Messages)
+			// A persisted record written by a pre-fix run may carry an empty
+			// assistant turn (F1): the unusable turn is skipped when building
+			// the history so the session stays usable instead of poisoning
+			// every later prompt with `message N (assistant) has empty text`.
+			prior := usableHistory(fromSessionMessages(rec.Messages))
 			turnStart = len(prior)
 			messages = append(append([]Message(nil), prior...), Message{Role: "user", Text: prompt})
 		}
@@ -224,12 +234,29 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), status))
 			return rep, fmt.Errorf("chat: %w", err)
 		}
+		rep.Model = observedModel(p)
+		// An empty model reply is an honest, named failure before the turn
+		// is appended (F1): never an empty assistant message in the live
+		// conversation or the durable record (the transport rejects those on
+		// every later prompt). The turn fails as status failed; the session
+		// stays usable because the record keeps the conversation up to the
+		// user prompt.
+		if strings.TrimSpace(reply) == "" {
+			err := fmt.Errorf("chat: %w: provider %q returned an empty reply", ErrEmptyModelReply, p.Name())
+			em.Emit(events.SessionCompleted, map[string]any{
+				"outcome":     "error",
+				"steps":       len(rep.Plan),
+				"duration_ms": durationMS(loopStart),
+				"error":       err.Error(),
+			})
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusFailed))
+			return rep, err
+		}
 		// The model's reply rides into the conversation verbatim (proposal
 		// line included), then is parsed ONLY with ParseProposal: a reply
 		// with no proposal is the answer and the turn ends (S1/S2); a
 		// proposal is the one machine channel to the executor.
 		messages = append(messages, Message{Role: "assistant", Text: reply})
-		rep.Model = observedModel(p)
 		prop := ParseProposal(reply)
 		if prop.Command == "" {
 			// S1: no command proposed — the reply is the answer the user
@@ -410,6 +437,28 @@ func fromSessionMessages(msgs []session.Message) []Message {
 	out := make([]Message, len(msgs))
 	for i, m := range msgs {
 		out[i] = Message{Role: m.Role, Text: m.Text}
+	}
+	return out
+}
+
+// usableHistory drops the turns a persisted record cannot replay honestly
+// (F1): a message with an empty role or empty text — the unusable assistant
+// turn an empty model reply used to persist. Skipping it keeps the session
+// usable for the next prompt instead of failing every later prompt at the
+// transport's message validation.
+func usableHistory(msgs []Message) []Message {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Role == "" || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

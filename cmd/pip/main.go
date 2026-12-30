@@ -441,8 +441,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	// Model selection (S2): -model flag > persisted model-selection.json in
 	// the session state directory > "" (the server default decides). The
-	// selection rides into the jai_inference transport as `--model <ID>`.
-	applyRunModel(p, resolveEffectiveModel(*modelFlag, serve.ResolveSessionDir("")))
+	// selection rides into the jai_inference transport as `--model <ID>`. A
+	// corrupt or unreadable selection file warns by name and falls back to
+	// the default (F5).
+	applyRunModel(p, resolveEffectiveModel(*modelFlag, serve.ResolveSessionDir(""), stderr))
 
 	// The trust verification declaration (S4): the resolved trust adapter
 	// plus the manifest declared by env PIP_TRUST_MANIFEST — read at run
@@ -459,18 +461,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// ErrCancelled), never a silent success.
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
-	// The session event stream is silent by default; PIP_EVENT_LOG=<file>
-	// appends it to a file and PIP_EVENTS=1 also emits it to stderr. A
-	// broken sink is counted and ignored — emission never fails a run.
-	em := events.FromEnv()
+	// The CLI mints one session id for both the durable record and the event
+	// stream (F2), so the stream is named with the session the record is
+	// written under. The session event stream is silent by default;
+	// PIP_EVENT_LOG=<file> appends it to a file and PIP_EVENTS=1 also emits
+	// it to stderr. A broken sink is counted and ignored — emission never
+	// fails a run.
+	sessionID := events.NewSessionID()
+	em := events.FromEnv(sessionID)
+	defer em.Close()
 	// The durable session state store (S3): opt-in by env PIP_SESSION_DIR,
 	// like PIP_EVENT_LOG. Default off keeps behavior byte-identical; a
 	// broken sink is counted and ignored — persistence never fails a run.
 	// The session id is the handle `pip resume` takes.
 	st := session.FromEnv()
-	sessionID := ""
 	if st.Enabled() {
-		sessionID = events.NewSessionID()
 		fmt.Fprintf(stderr, "pip: session %s (state: %s)\n", sessionID, st.Dir())
 	}
 	var rep agent.Report
@@ -763,11 +768,17 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		STTTimeout: *sttTimeout,
 		TTSTimeout: *ttsTimeout,
 		Model:      *modelFlag,
+		Stderr:     stderr,
 	}
 	handler, err := serve.New(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "pip serve: %v\n", err)
 		return 1
+	}
+	// F3: the server owns the one shared event emitter built in serve.New;
+	// close its opened sink at shutdown (no file descriptor leak per request).
+	if closer, ok := handler.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
 	}
 	fmt.Fprintf(stdout, "pip serve: listening on http://%s (dist: %s, repo: %s, session-dir: %s, resolver: %s, provider: %s, stt-url: %s, tts-url: %s, stt-timeout: %s, tts-timeout: %s)\n",
 		*addr, *dist, *repo, opts.SessionDir, *resolver, set.Inference, opts.STTURL, opts.TTSURL, opts.STTTimeout, opts.TTSTimeout)
@@ -803,10 +814,11 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
+	modelFlag := fs.String("model", "", "model id passed to the omlx-client transport as --model (precedence: this flag > persisted model-selection.json > server default)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip resume [flags] <session-id>")
+		fmt.Fprintln(stderr, "Usage: pip resume [-model <id>] [flags] <session-id>")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Rehydrates a persisted session record (env PIP_SESSION_DIR) and continues it:")
 		fmt.Fprintln(stderr, "steps at or below the last completed index are skipped (their observations")
@@ -822,6 +834,10 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "instanced keeps the prompts byte-identical; a corrupt, unsupported or")
 		fmt.Fprintln(stderr, "unreadable preset fails the resumed run honestly (exit 2) — never a")
 		fmt.Fprintln(stderr, "silent skip.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "The model selection resolves exactly as in `pip -prompt` (-model flag >")
+		fmt.Fprintln(stderr, "persisted <session-dir>/model-selection.json > server default); a corrupt or")
+		fmt.Fprintln(stderr, "unreadable selection file warns on stderr and falls back to the default.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok — the resumed run completed")
@@ -883,6 +899,12 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	}
 	applyRunPreset(p, declaredPresetPath)
 
+	// Model selection (F4): the resume path honours the model selection with
+	// the same precedence as `pip -prompt` — -model flag > persisted
+	// <session-dir>/model-selection.json > "" (server default) — and the same
+	// F5 warning for a corrupt/unreadable selection file.
+	applyRunModel(p, resolveEffectiveModel(*modelFlag, serve.ResolveSessionDir(""), stderr))
+
 	// The trust verification declaration (S4), exactly as in `pip
 	// -prompt`: the resolved trust adapter plus the manifest declared by
 	// env PIP_TRUST_MANIFEST. A resumed run verifies the working repo
@@ -920,7 +942,9 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	// failure path with the named cancellation error.
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
-	em := events.FromEnv()
+	// The resumed run's events carry the resumed record's session id (F2).
+	em := events.FromEnv(rec.SessionID)
+	defer em.Close()
 	var rep agent.Report
 	switch *resolver {
 	case "stub":
@@ -1113,16 +1137,22 @@ func applyRunPreset(p agent.Provider, presetPath string) {
 
 // resolveEffectiveModel applies the model selection precedence (S2): the
 // -model flag beats the persisted <session-dir>/model-selection.json, which
-// beats "" (the server default decides). A missing or unreadable selection
-// file degrades to "" — never an invented selection.
-func resolveEffectiveModel(flagValue, sessionDir string) string {
+// beats "" (the server default decides). An absent selection file is the
+// honest silent none state; a file that exists but cannot be read or parsed
+// emits a named stderr warning (F5) and falls back to the default — never a
+// silent swallow and never an invented selection.
+func resolveEffectiveModel(flagValue, sessionDir string, stderr io.Writer) string {
 	if m := strings.TrimSpace(flagValue); m != "" {
 		return m
 	}
-	if persisted, err := session.LoadModelSelection(sessionDir); err == nil {
-		return persisted
+	persisted, err := session.LoadModelSelection(sessionDir)
+	if err != nil {
+		if stderr != nil {
+			fmt.Fprintf(stderr, "pip: warning: %v; falling back to the default model\n", err)
+		}
+		return ""
 	}
-	return ""
+	return persisted
 }
 
 // applyRunModel wires the effective model selection into the provider's

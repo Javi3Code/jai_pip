@@ -133,9 +133,9 @@ func TestNilEmitterIsNoOp(t *testing.T) {
 func TestFromEnvSilentByDefault(t *testing.T) {
 	t.Setenv("PIP_EVENT_LOG", "")
 	t.Setenv("PIP_EVENTS", "")
-	e := FromEnv()
-	if len(e.sinks) != 0 {
-		t.Errorf("FromEnv attached %d sinks with no env declaration, want 0", len(e.sinks))
+	e := FromEnv("sess-env")
+	if len(e.core.sinks) != 0 {
+		t.Errorf("FromEnv attached %d sinks with no env declaration, want 0", len(e.core.sinks))
 	}
 	e.Emit(SessionStarted, nil) // no sink, no failure
 	if e.Failures() != 0 {
@@ -149,7 +149,7 @@ func TestFromEnvFileSink(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 	t.Setenv("PIP_EVENT_LOG", path)
 	t.Setenv("PIP_EVENTS", "")
-	e := FromEnv()
+	e := FromEnv("sess-env")
 	e.Emit(SessionStarted, map[string]any{"repo": "/r"})
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -177,7 +177,7 @@ func TestFromEnvStderrSink(t *testing.T) {
 	old := os.Stderr
 	os.Stderr = write
 	defer func() { os.Stderr = old }()
-	e := FromEnv()
+	e := FromEnv("sess-env")
 	e.Emit(SessionStarted, nil)
 	write.Close()
 	data, err := io.ReadAll(read)
@@ -195,7 +195,7 @@ func TestFromEnvStderrSink(t *testing.T) {
 func TestFromEnvBrokenFileSinkIsCounted(t *testing.T) {
 	t.Setenv("PIP_EVENT_LOG", filepath.Join(t.TempDir(), "does-not-exist-dir", "events.jsonl"))
 	t.Setenv("PIP_EVENTS", "")
-	e := FromEnv()
+	e := FromEnv("sess-env")
 	e.Emit(SessionStarted, nil) // must not panic, must not fail the run
 	if e.Failures() < 1 {
 		t.Errorf("Failures() = %d, want >= 1 (broken file sink counted)", e.Failures())

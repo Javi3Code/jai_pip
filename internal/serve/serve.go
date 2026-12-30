@@ -448,6 +448,10 @@ type Options struct {
 	// catalogue (`omlx-client models --json`). Empty falls back to the
 	// JaiInferenceProvider binary path, then omlx-client from PATH.
 	ModelBin string
+	// Stderr is the writer startup warnings are printed to (a corrupt
+	// model-selection file warns by name and falls back to the default).
+	// Nil falls back to os.Stderr.
+	Stderr io.Writer
 }
 
 // Server is the pip serve HTTP handler.
@@ -461,6 +465,12 @@ type Server struct {
 	// handlers while requests read it.
 	modelMu     sync.RWMutex
 	activeModel string
+
+	// events is the process event emitter built once at construction (F3):
+	// every run scopes it with the run's session id (F2) while sharing the
+	// one opened sink and sequence counter, and Close closes the sink at
+	// shutdown.
+	events *events.Emitter
 }
 
 // New builds the serve handler. It validates the wiring at construction
@@ -475,6 +485,18 @@ func New(opts Options) (http.Handler, error) {
 	}
 	if opts.Provider == nil {
 		return nil, errors.New("serve: provider is required")
+	}
+	// F6: the conversational turn requires the ConversationProvider seam.
+	// A provider that cannot answer a conversational turn is rejected here
+	// (the CLI turns this into a usage error) instead of booting and failing
+	// every prompt with 502.
+	if _, ok := opts.Provider.(agent.ConversationProvider); !ok {
+		return nil, fmt.Errorf("serve: provider %q does not implement the ConversationProvider seam (cannot answer a conversational turn)", opts.Provider.Name())
+	}
+	// F7: an invalid PIP_EXEC_SANDBOX is a configuration error at startup
+	// (usage error), never a per-request 502.
+	if _, err := agent.SandboxExecEnabled(); err != nil {
+		return nil, fmt.Errorf("serve: %w", err)
 	}
 	switch opts.Resolver {
 	case "":
@@ -497,20 +519,41 @@ func New(opts Options) (http.Handler, error) {
 	}
 	s := &Server{opts: opts, files: http.FileServer(http.Dir(opts.Dist)), runs: newRunRegistry()}
 	// Effective model selection (S2): -model flag > persisted
-	// <session-dir>/model-selection.json > "" (server default).
+	// <session-dir>/model-selection.json > "" (server default). A selection
+	// file that exists but cannot be read or parsed is surfaced as a named
+	// stderr warning and falls back to the default (F5); an absent file stays
+	// silent.
 	dir := opts.SessionDir
 	if dir == "" {
 		dir = os.Getenv("PIP_SESSION_DIR")
 	}
 	active := strings.TrimSpace(opts.Model)
 	if active == "" && dir != "" {
-		if persisted, err := session.LoadModelSelection(dir); err == nil {
+		persisted, err := session.LoadModelSelection(dir)
+		if err != nil {
+			warn := opts.Stderr
+			if warn == nil {
+				warn = os.Stderr
+			}
+			fmt.Fprintf(warn, "pip serve: warning: %v; falling back to the default model\n", err)
+		} else {
 			active = persisted
 		}
 	}
 	s.activeModel = active
 	applyProviderModel(opts.Provider, active)
+	// F3: the event emitter is built once here and shared by every request
+	// (each run scopes it with its own session id via WithSession, F2); the
+	// opened sink is closed by Close at shutdown instead of leaking one file
+	// descriptor per request.
+	s.events = events.FromEnv("")
 	return s, nil
+}
+
+// Close releases the resources the server holds: the shared event emitter's
+// opened sink (F3). It is safe to call more than once.
+func (s *Server) Close() error {
+	return s.events.Close()
 }
 
 // ServeHTTP routes the exposed surfaces: POST /api/prompt runs the mini
@@ -714,19 +757,19 @@ func (s *Server) handleSTT(w http.ResponseWriter, r *http.Request) {
 	mw := multipart.NewWriter(&fwd)
 	part, err := mw.CreateFormFile("file", "capture.wav")
 	if err != nil {
-		writeSTTFailure(w, http.StatusInternalServerError, 2, "stt: cannot build the upstream request: "+err.Error())
+		writeSTTFailure(w, http.StatusBadGateway, 2, "stt: cannot build the upstream request: "+err.Error())
 		return
 	}
 	if _, err := part.Write(data); err != nil {
-		writeSTTFailure(w, http.StatusInternalServerError, 2, "stt: cannot build the upstream request: "+err.Error())
+		writeSTTFailure(w, http.StatusBadGateway, 2, "stt: cannot build the upstream request: "+err.Error())
 		return
 	}
 	if err := mw.WriteField("model", sttModel); err != nil {
-		writeSTTFailure(w, http.StatusInternalServerError, 2, "stt: cannot build the upstream request: "+err.Error())
+		writeSTTFailure(w, http.StatusBadGateway, 2, "stt: cannot build the upstream request: "+err.Error())
 		return
 	}
 	if err := mw.Close(); err != nil {
-		writeSTTFailure(w, http.StatusInternalServerError, 2, "stt: cannot build the upstream request: "+err.Error())
+		writeSTTFailure(w, http.StatusBadGateway, 2, "stt: cannot build the upstream request: "+err.Error())
 		return
 	}
 
@@ -812,7 +855,7 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 		"voice": "default",
 	})
 	if err != nil {
-		writeTTSFailure(w, http.StatusInternalServerError, 2, "tts: cannot build the upstream request: "+err.Error())
+		writeTTSFailure(w, http.StatusBadGateway, 2, "tts: cannot build the upstream request: "+err.Error())
 		return
 	}
 
@@ -1258,9 +1301,10 @@ func (s *Server) handleGadgets(w http.ResponseWriter, r *http.Request) {
 // with PIP_EXEC_SANDBOX=0/off): the guard verdict precedes every command.
 // An invalid PIP_EXEC_SANDBOX value is the named configuration error,
 // surfaced honestly to the caller here — never a silent fallback to the
-// local shell. The session event stream is built from the
-// environment declarations (events.FromEnv): silent by default, a file sink
-// with PIP_EVENT_LOG=<file>, a stderr sink with PIP_EVENTS=1. The durable
+// local shell. The session event stream comes from the shared emitter built
+// once in serve.New from the environment declarations (silent by default, a
+// file sink with PIP_EVENT_LOG=<file>, a stderr sink with PIP_EVENTS=1),
+// scoped per run with the run's session id (F2/F3). The durable
 // session state store (s.store()) is the declared state directory — the
 // SessionDir option (the CLI resolves -session-dir > PIP_SESSION_DIR >
 // the gitignored local default, so sessions persist by default), else the
@@ -1284,7 +1328,11 @@ func (s *Server) handleGadgets(w http.ResponseWriter, r *http.Request) {
 // error path; an unresolved trust role or no declared manifest is an
 // honest skip (TRUST_VERIFIED outcome skipped).
 func (s *Server) runLoop(ctx context.Context, prompt, sessionID string, st *session.Store) (agent.Report, error) {
-	em := events.FromEnv()
+	// The shared emitter built once in New, scoped to this run's session id
+	// (F2/F3): events carry the run's session id, seq continues across
+	// requests (never restarts at 1), and no file descriptor is opened per
+	// request.
+	em := s.events.WithSession(sessionID)
 	// The trust verification declaration (S4): the resolved trust adapter
 	// plus the manifest declared by env PIP_TRUST_MANIFEST (trust.
 	// ManifestEnvVar) — read at run time like the other environment

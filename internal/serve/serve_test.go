@@ -175,7 +175,7 @@ func TestPromptRejectedRequests(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.CommandProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "faust",
 		FaustBin: f.Bin(),
 	})
@@ -228,7 +228,7 @@ func TestPromptLoopFailureHonestError(t *testing.T) {
 		h, err := New(Options{
 			Dist:     t.TempDir(),
 			Repo:     fixtureRepo,
-			Provider: agent.CommandProvider{},
+			Provider: &serveConversationProvider{replies: []string{"ok"}},
 			Resolver: "faust",
 			FaustBin: f.Bin(),
 		})
@@ -256,7 +256,7 @@ func TestPromptLoopFailureHonestError(t *testing.T) {
 		h, err := New(Options{
 			Dist:     t.TempDir(),
 			Repo:     fixtureRepo,
-			Provider: agent.CommandProvider{},
+			Provider: &serveConversationProvider{replies: []string{"ok"}},
 			Resolver: "faust",
 			FaustBin: missing,
 		})
@@ -280,7 +280,7 @@ func TestPromptLoopFailureHonestError(t *testing.T) {
 		h, err := New(Options{
 			Dist:     t.TempDir(),
 			Repo:     filepath.Join(t.TempDir(), "does-not-exist"),
-			Provider: agent.StubProvider{},
+			Provider: &serveConversationProvider{replies: []string{"ok"}},
 			Resolver: "stub",
 		})
 		if err != nil {
@@ -402,7 +402,7 @@ func TestNewValidatesOptions(t *testing.T) {
 	base := Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 	}
 	cases := []struct {

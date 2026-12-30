@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/trust"
 )
 
@@ -123,7 +122,7 @@ func TestServeTrustMismatchFailsTheRun(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 		Trust:    a,
 	})

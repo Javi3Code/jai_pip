@@ -938,7 +938,7 @@ func TestRunServeRejectsPositionalArgs(t *testing.T) {
 func TestRunServeVoiceTimeoutFlagsWireIntoOptions(t *testing.T) {
 	t.Setenv("PIP_PRESET_FILE", filepath.Join(t.TempDir(), "absent-preset.json"))
 	var out, errBuf bytes.Buffer
-	code := run([]string{"serve", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "stub",
+	code := run([]string{"serve", "-repo", fixtureRepo, "-resolver", "stub", "-provider", "echo",
 		"-dist", t.TempDir(), "-addr", "127.0.0.1:99999",
 		"-stt-timeout", "90s", "-tts-timeout", "2m"}, &out, &errBuf)
 	if code != 2 {

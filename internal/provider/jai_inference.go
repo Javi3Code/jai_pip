@@ -245,7 +245,16 @@ func (p *JaiInferenceProvider) Chat(ctx context.Context, system string, messages
 	if system != "" {
 		extra = append(extra, "--system", system)
 	}
-	return p.chat(ctx, conversationPrompt(messages), extra...)
+	reply, err := p.chat(ctx, conversationPrompt(messages), extra...)
+	if err != nil {
+		return "", err
+	}
+	// F1: an empty reply is an honest, named transport failure — never a
+	// successful empty answer that would poison the conversation.
+	if reply == "" {
+		return "", fmt.Errorf("jai_inference: chat: omlx-client reply was empty")
+	}
+	return reply, nil
 }
 
 // Converse implements agent.ConversationProvider (T1b, S1): the loop's

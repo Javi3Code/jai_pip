@@ -46,8 +46,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Javi3Code/jai_pip/internal/agent"
 )
 
 // liveAudioTimeout bounds each upstream call for real cold model
@@ -98,7 +96,7 @@ func TestLiveAudioRoundTrip(t *testing.T) {
 	h, err := New(Options{
 		Dist:       t.TempDir(),
 		Repo:       fixtureRepo,
-		Provider:   agent.StubProvider{},
+		Provider:   &serveConversationProvider{replies: []string{"ok"}},
 		Resolver:   "stub",
 		STTURL:     sttURL,
 		STTTimeout: liveAudioTimeout,

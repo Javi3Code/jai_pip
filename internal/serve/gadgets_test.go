@@ -25,7 +25,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_pip/internal/agent"
 	"github.com/Javi3Code/jai_pip/internal/faust/fausttest"
 )
 
@@ -54,7 +53,7 @@ func newGadgetsHandler(t *testing.T, f *fausttest.Dir, repo string) http.Handler
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     repo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 		FaustBin: f.Bin(),
 	})
@@ -192,7 +191,7 @@ func TestGadgetsRouteBinaryMissingHonest(t *testing.T) {
 	h, err := New(Options{
 		Dist:     t.TempDir(),
 		Repo:     fixtureRepo,
-		Provider: agent.StubProvider{},
+		Provider: &serveConversationProvider{replies: []string{"ok"}},
 		Resolver: "stub",
 		FaustBin: missing,
 	})

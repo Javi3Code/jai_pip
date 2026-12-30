@@ -225,11 +225,10 @@ func TestServeSandboxOptOutRunsLocalShell(t *testing.T) {
 	}
 }
 
-// TestServeInvalidSandboxExecConfigFailsHonest pins the named configuration
-// error at the serve seam: an invalid PIP_EXEC_SANDBOX value is surfaced
-// honestly (502, exitCode 2, the named error) — never a silent fallback to
-// the local shell, and the loop never runs (the fake faust is never
-// invoked).
+// TestServeInvalidSandboxExecConfigFailsHonest pins F7 at the serve seam: an
+// invalid PIP_EXEC_SANDBOX value is a configuration error at construction
+// (the CLI turns it into a usage error) — never a per-request 502 and never
+// a silent fallback to the local shell, and the loop never runs.
 func TestServeInvalidSandboxExecConfigFailsHonest(t *testing.T) {
 	showDoc, marker := markerCommand(t)
 	f, _ := fausttest.New(t)
@@ -237,19 +236,20 @@ func TestServeInvalidSandboxExecConfigFailsHonest(t *testing.T) {
 	declareSandboxCLI(t, "success")
 	t.Setenv(agent.SandboxExecEnvVar, "maybe")
 
-	h := newFaustHandler(t, f, &serveConversationProvider{replies: []string{"stub: {{prompt}}"}})
-	rec := postPrompt(t, h, `{"prompt":"do it"}`)
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want 502 (body: %s)", rec.Code, rec.Body.String())
+	_, err := New(Options{
+		Dist:     t.TempDir(),
+		Repo:     fixtureRepo,
+		Provider: &serveConversationProvider{replies: []string{"stub: {{prompt}}"}},
+		Resolver: "faust",
+		FaustBin: f.Bin(),
+	})
+	if err == nil {
+		t.Fatal("New with an invalid PIP_EXEC_SANDBOX: expected an error, got nil")
 	}
-	pr := decodePrompt(t, rec)
-	if pr.OK || pr.ExitCode != 2 {
-		t.Errorf("ok = %v, exitCode = %d, want false/2 (error: %q)", pr.OK, pr.ExitCode, pr.Error)
+	if !strings.Contains(err.Error(), agent.SandboxExecEnvVar) {
+		t.Errorf("error does not name %s: %v", agent.SandboxExecEnvVar, err)
 	}
-	if !strings.Contains(pr.Error, agent.SandboxExecEnvVar) {
-		t.Errorf("error does not name %s: %q", agent.SandboxExecEnvVar, pr.Error)
-	}
-	if _, err := os.Stat(marker); err == nil {
+	if _, statErr := os.Stat(marker); statErr == nil {
 		t.Error("the command ran despite the invalid configuration (marker file exists)")
 	}
 	for _, c := range f.Calls(t) {

@@ -82,9 +82,6 @@ func (s *Server) listModels(ctx context.Context) ([]provider.ModelInfo, error) {
 		}); ok {
 			return l.ListModels(ctx)
 		}
-		if jp, ok := s.opts.Provider.(*provider.JaiInferenceProvider); ok {
-			bin = jp.Bin
-		}
 	}
 	return provider.ListModels(ctx, bin)
 }
