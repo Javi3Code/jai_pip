@@ -18,26 +18,45 @@ clean, smooth, alive. It wears headphones: a dark headband with a cyan light
 strip, ear cups with a glowing cyan ring, a boom-mic arm ending in a glyph
 capsule with a cyan bar, and two small dark feet. It lives in 3D with physics:
 it breathes, blinks, sways and rolls with inertia and a damped settle. Pressing
-the visor opens the mouth wide — a dark cavity with a cyan rim — while a
-floating glassy prompt bar (sparkle icon, "Escribe tu prompt..." placeholder,
-send arrow) takes the text, and the conversation is rendered as a chat log —
-user rows, assistant replies with markdown (headings, emphasis, inline code,
-fenced code blocks with language and a copy control, lists, links), tool
-proposals, guard verdicts and sandbox observations as structured log rows and
-inline errors; the log scrolls on its own and follows the newest message. The
-gadget rack still mounts an STT gadget (its
-affordance is a HUD callout pill with a waveform and a leader line), a TTS mode
-(speak responses), the model selector gadget (a rack pill labelled with the
-active model id — or `default` when the server default decides — that opens a
-panel listing the chat-capable models the local endpoint really serves, marks
-the active one and lets the owner switch it; the choice is validated against
-the live catalogue, persisted in `<session-dir>/model-selection.json` and
-passed to the transport as `--model <ID>`) and extensible slots for gadgets to
-come. Its surface is only
-the mascot and its gadgets — no window chrome, no panels around it; the whole
-UI is the ball and its own elements. The full visual and interaction contract
-is [`design/pip-mascot.md`](design/pip-mascot.md) and the living 3D design
-direction is [`design/pip-mascot-3d/01-living-ball.html`](design/pip-mascot-3d/01-living-ball.html).
+the visor opens the mouth wide — a dark cavity with a cyan rim — while the
+prompt row in the ledger chat (sparkle icon, "Escribe tu prompt..."
+placeholder, send arrow) takes the text, and the conversation is rendered as
+a chat log — user rows, assistant replies with markdown (headings, emphasis,
+inline code, fenced code blocks with language and a copy control, lists,
+links), tool proposals, guard verdicts and sandbox observations as structured
+log rows and inline errors; the log scrolls on its own and follows the newest
+message.
+
+Since wave 2 (commits `e6f5935`, `b43bf65`; `odd/tasks/pip-visual-fusion.md`)
+the web surface is the 02 + 03 visual fusion: a dark instrument band on top
+(the whole 3D orb docked as the focal point, with the gadget rack and the
+model chip) and a full-width monospace ledger chat below;
+the orb is circled by a dashed orbit ring and the model panel opens as a
+radial spoke from the orb. In the 520×480 desktop pet the orb is docked
+top-left below the band, the model panel docks right of it and the ledger
+docks full-width at the bottom; in a wide browser viewport the band and model
+panel sit in the left rail, the ledger in the right rail and the orb is
+centred between them (a narrow browser viewport stacks them). The pure
+geometry module `web/src/surface/layout.ts` (`surfaceLayout` / `mascotFormBox`)
+docks band, panel and ledger so the orb's clear box never intersects them,
+and the pure pointer helper `web/src/mascot/pointer.ts` (`pointerNdc`) maps
+pointer coordinates through the canvas bounding rect so the docked ball's
+hit-testing and pointer-following stay accurate. The gadget rack still mounts
+an STT gadget (its affordance is a HUD callout pill with a waveform and a
+leader line), a TTS mode (speak responses), the model selector gadget (a rack
+pill labelled with the active model id — or `default` when the server default
+decides — that opens a panel listing the chat-capable models the local
+endpoint really serves, marks the active one and lets the owner switch it;
+the choice is validated against the live catalogue, persisted in
+`<session-dir>/model-selection.json` and passed to the transport as `--model
+<ID>`) and extensible slots for gadgets to come. Its surface is only PIP's
+own elements — the mascot, the instrument band with its gadget rack, the
+ledger chat and the radial model panel; no browser chrome, no title bar, no
+external page. The full visual and interaction contract is
+[`design/pip-mascot.md`](design/pip-mascot.md), the wave-2 direction comes
+from [`design/pip-chat-surface/`](design/pip-chat-surface/) and the living 3D
+design direction is
+[`design/pip-mascot-3d/01-living-ball.html`](design/pip-mascot-3d/01-living-ball.html).
 
 ## Connection to jai_faust
 
@@ -425,7 +444,17 @@ cavity/smile mouth layering, keyboard-accessible visor with
 aria-expanded/aria-controls and Escape focus restore; node tests
 437/437; Electron captures at 1280x800 and a 520x480 pet window as visual
 evidence),
-the gadget SDK with
+the wave-2 02 + 03 visual fusion of the pet window and browser stage
+(commits `e6f5935`, `b43bf65`: instrument band + ledger-chat composition, whole
+orb focal point with orbit ring and radial spoke, pure `surfaceLayout` /
+`mascotFormBox` geometry and `pointerNdc` pointer helper, headless
+capture/metrics probe), the wave-3 internal audit fixes (commits `ea73219`,
+`cb8dd56`: named empty-reply failure and usable persisted history, per-run
+event session id and one shared serve emitter closed at shutdown, the `pip
+resume -model` flag, corrupt-selection stderr warning, startup
+provider/sandbox validation, audio upstream 502s, visible sink failure
+counts, per-run observed model, bounded run registry, 1 MiB JSON body caps
+and atomic discard), the gadget SDK with
 faust-declared connectors, the declared adapter set (inference, memory,
 trust) with the trust chain running in the loop and exposed in the CLI
 (`pip trust record` / `pip trust verify`), the personality prompt and the
@@ -448,6 +477,8 @@ Nothing is published or installed; delivery remains the user's decision.
 go build -o pip ./cmd/pip   # Go 1.27 module, stdlib only; emits ./pip in the current directory
 ./pip -prompt "<text>" -repo <path> [-provider <connector>] [-model <id>] [-resolver faust|stub] [-faust-bin <path>]
     [-preset <path>]
+./pip resume [-model <id>] [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>]
+    [-preset <path>] <session-id>
 ```
 
 The prompt turn is a normal conversational agent turn: the model answers
@@ -462,12 +493,26 @@ cannot spin forever. Conversational text is never executed as a command
 line. The plan/act turn is preserved byte-identical for the paths that
 use it.
 
+**Empty model reply.** An empty model reply is an honest, named failure
+(`agent.ErrEmptyModelReply`: `model reply was empty`, wrapped as `chat: model
+reply was empty: provider "<name>" returned an empty reply`) before any
+assistant turn is appended: the turn fails, the record is persisted as failed
+with no empty assistant message, and the session stays usable for the next
+prompt. Persisted history skips unusable turns (empty role or empty text)
+when a continued run replays the conversation, so a record written before the
+fix does not poison later prompts (`odd/tasks/pip-internals.md` F1).
+
 **Model selection.** `-model <id>` declares the model passed to the
-`omlx-client` transport as `--model <ID>`. Precedence: the `-model` flag on
-`pip` / `pip serve` > the persisted `<session-dir>/model-selection.json` >
-the server default (empty — nothing is passed, the endpoint decides). A
-missing or unreadable selection file degrades to the server default, never
-to an invented selection; connectors without a model seam stay inert.
+`omlx-client` transport as `--model <ID>`. Precedence on `pip`, `pip serve`
+and `pip resume`: the `-model` flag > the persisted
+`<session-dir>/model-selection.json` > the server default (empty — nothing
+is passed, the endpoint decides). A missing selection file stays silent and
+degrades to the server default; a file that exists but cannot be read or
+parsed warns on stderr by name (`pip: warning: …; falling back to the default
+model`, or `pip serve: warning: …`) and falls back to the default — never to
+an invented selection; connectors without a model seam stay inert. `pip
+resume` accepts the run path's `-resolver`, `-provider`, `-model`, `-faust-bin`
+and `-preset` flags (flags precede the session id).
 
 Declared connectors: `jai_inference` (default — jai-inference's
 `omlx-client` transport), `stub`, `echo`, `commands`. The default connector
@@ -530,7 +575,11 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   passed verbatim: the session's persisted conversation (its `messages`)
   continues across turns. The success body carries an additive optional
   `messages` field with the messages this turn added (`user`, `assistant`,
-  `observation` — the same shape as the transcript entries).
+  `observation` — the same shape as the transcript entries). An empty model
+  reply is the named failure `ErrEmptyModelReply` (`chat: model reply was
+  empty: …`), persisted as failed without appending an empty assistant turn
+  and answered 502, so the session stays usable; persisted history skips
+  unusable turns when a continued conversation is replayed.
 - `GET /api/models` — the live chat-capable model catalogue, read through
   `omlx-client models --json` and projected to `{id, type, maxModelLen,
   ownedBy}`: the explicitly non-chat `model_type` values `embedding`,
@@ -549,7 +598,9 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   wired to the transport; 200 `{"ok":true,"active":"<id>"}`. The effective
   model resolves by precedence: `-model` flag > persisted file > server
   default (empty), and is passed to the transport as
-  `omlx-client … chat --model <ID>`.
+  `omlx-client … chat --model <ID>`. A corrupt or unreadable
+  `model-selection.json` warns by name on stderr at serve startup and falls
+  back to the default.
 - `GET /api/transcript?session=<id>` — renders the session's persisted
   conversation from the durable session record: `{"ok":true,"session":"<id>",
   "messages":[{"role":"user|assistant|observation","text":"…"}]}` on 200. A
@@ -564,25 +615,60 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   (`-stt-timeout` / `-tts-timeout`: positive durations, validated, reported
   on the startup line) — generous enough to cover cold local model loads (a
   cold TTS load exceeded the old 60s default and failed with an honest 502);
-  the 502 envelope names the URL and the configured duration. The web TTS
-  client requires `audio/wav` (or `audio/x-wav`, params allowed) on a 200
-  and rejects JSON/HTML/untyped bodies with a named honest error
-  (commits `9cbfb1b`, `9080f85`).
+  the 502 envelope names the URL and the configured duration. STT/TTS
+  upstream-request construction failures (multipart/JSON build or
+  `http.NewRequestWithContext`) also answer 502 with `exitCode 2`, like every
+  other upstream failure, never 500. The web TTS client requires `audio/wav`
+  (or `audio/x-wav`, params allowed) on a 200 and rejects JSON/HTML/untyped
+  bodies with a named honest error (commits `9cbfb1b`, `9080f85`).
 - `GET /api/gadgets` — the faust-declared gadget connectors with honest
   grant status (see [Faust-declared gadget
   connectors](#faust-declared-gadget-connectors)).
 - Sessions — `GET /api/sessions` lists the durable session records,
   `POST /api/cancel` cancels a running task by session id and
   `POST /api/sessions/discard` deletes a session's record (cancel it
-  first); continuing a session continues its prior conversation — the
-  record carries the conversation additively (`messages`), so a follow-up
+  first): the live-run check and the delete are atomic under the run-registry
+  lock, so a live run's record is never deleted under it and a new run cannot
+  register between the check and the delete (a live session answers 409
+  naming `session still running`; a stale `running` record with no live run
+  discards cleanly). Continuing a session continues its prior conversation —
+  the record carries the conversation additively (`messages`), so a follow-up
   prompt continues it instead of folding a text report. Sessions
   persist by default (always-save): the state directory is `-session-dir`,
   over env `PIP_SESSION_DIR`, over the gitignored local default
   `tmp/pip-sessions`; every prompt run writes its record at step
   boundaries and the success response returns the run's session id.
   `<session-dir>/model-selection.json` is reserved in the same state
-  directory — it is never listed or loaded as a session record.
+  directory — it is never listed or loaded as a session record. The run
+  registry keeps a bounded FIFO window of 64 finished sessions for the honest
+  409 `session already finished` cancel answer and evicts older entries (they
+  become unknown, 404), so it cannot grow without bound.
+
+**Request body caps.** Every JSON request body on the four mutating routes —
+`POST /api/prompt`, `POST /api/cancel`, `POST /api/sessions/discard` and
+`POST /api/model` — is size-capped at 1 MiB (1048576 bytes) with
+`http.MaxBytesReader`: an oversized body answers 400
+`{"ok":false,"error":"…","exitCode":1}` naming the cap and changes
+nothing. The cap is documented in the `pip serve` and `pip` help text.
+
+**Startup validation.** `pip serve` constructs the handler with `serve.New`,
+which validates the wiring before listening and turns any construction
+failure into a usage error (exit 1, nothing on stdout): the declared provider
+must implement the `ConversationProvider` seam (`-provider stub` is rejected
+at startup instead of booting and failing every prompt with 502), and
+`PIP_EXEC_SANDBOX` must be valid (unset/`1`/`0`/`off`; any other value fails
+at startup naming `PIP_EXEC_SANDBOX` instead of answering 502 per request).
+
+**Events and broken sinks.** Events written under `PIP_EVENT_LOG=<file>` /
+`PIP_EVENTS=1` carry the run's session id — the same id as the durable record
+and the `/api/prompt` response `session` field; `pip serve` builds one shared
+emitter in `serve.New`, scopes each run to its session id while sharing the
+sink and sequence counter (seq never restarts at 1 per request), and closes
+the opened sink at shutdown, so there is no per-request file descriptor leak.
+A broken event or session sink is counted and ignored during work (it never
+fails a run); at process exit (`pip`, `pip resume`) and at serve shutdown,
+stderr gets one honest warning per broken sink with its failure count only
+when the count is non-zero, and healthy sinks stay silent.
 
 Opt-in live audio validation: the serve suite's `TestLiveAudioRoundTrip`
 runs a real STT/TTS round-trip through the voice bridge against the local
@@ -597,8 +683,10 @@ trust manifest is verified before each prompt run's first command — the
 same disciplines as the CLI (see [Trust
 boundary](#trust-boundary) and [Build and
 run](#build-and-run)). Exit codes: `0` the server is listening, `1` usage
-error (including an unknown or empty declared connector or adapter), `2`
-server failure (the listener could not start or died).
+error (including an unknown or empty declared connector or adapter, a
+provider that cannot answer a conversational turn, an invalid
+`PIP_EXEC_SANDBOX`, or a non-positive/unparseable `-stt-timeout` /
+`-tts-timeout`), `2` server failure (the listener could not start or died).
 
 ## End-to-end results
 
@@ -690,6 +778,11 @@ an invalid `PIP_EXEC_SANDBOX` value), `2` loop failure (including a guard
 deny, an unavailable transport, a trust verification failure, or an
 unresolvable jai-sandbox CLI binary with the sandbox on).
 
+`pip resume` takes the same `-resolver`, `-provider`, `-model`, `-faust-bin`
+and `-preset` flags (flags precede the session id); its help text documents
+the run path's model precedence and the stderr warning for a corrupt or
+unreadable `model-selection.json`.
+
 **Isolation statement.** The artifact installs nothing into the host and
 keeps no hidden host state. The only configuration surface is `-provider` /
 `PIP_PROVIDER`, `-model` (precedence: this flag > the persisted
@@ -715,7 +808,7 @@ an arbitrary directory against a fixture repo with an empty PATH and only
 
 ## Desktop-pet packaging (installable artifact)
 
-From `web/`, use `npm run build:pet` for a file-relative bundle, `npm run electron:build` to build and launch it, or `npm run test:pet` for the offline Electron pixel probe. The latter runs against an isolated profile, blocks requests to services and does not request microphone access. `npm run build` remains the web build.
+From `web/`, use `npm run build:pet` for a file-relative bundle, `npm run electron:build` to build and launch it, or `npm run test:pet` for the offline Electron pixel probe. The latter runs against an isolated profile, blocks requests to services and does not request microphone access. `npm run build` remains the web build. `web/electron/capture-pet.cjs` is the headless capture and geometry-metrics probe for wave 2: it renders the built pet page at 520×480 and the browser stage at 1280×800 offscreen, writes `design/pip-chat-surface/.screenshots/wave2-pet.png` and `wave2-browser.png`, and asserts on the rendered DOM rects that the orb clear box never intersects the band, ledger or model panel; `web/electron/presence.test.cjs` (run by `npm run test:pet`) imports the real `surface/layout.ts` module and asserts the wave-2 composition and the docked-ball hit testing.
 
 In desktop mode the mascot rests alone on transparent pixels. Pause on its body for 180 ms to reveal the controls, click the visor to write, or focus it with Tab and press Enter. To use the visor-only pointer variant instead, run `npm run electron:build -- --pip-controls=visor` from `web/`. This affects the local file-based shell, not the normal browser stage. See [the interaction trial](design/pip-mascot.md#desktop-presence-trial) for both tests.
 

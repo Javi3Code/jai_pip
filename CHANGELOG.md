@@ -701,6 +701,88 @@ envelope. The wave's commit ids land with its own `feat(serve):` (T1–T2) and
   `scripts/package-pet.sh --force` for the packaged pet app), with publishing
   remaining the user's decision.
 
+### Added — visual fusion of the pet window and browser stage, wave 2 (2026-12-30) — `odd/tasks/pip-visual-fusion.md`
+
+The owner's chosen direction «Fusiona 02 + 03» (S1–S3), applied to the web
+surface; the code landed in the wave's commits and this entry documents it.
+
+- **02 + 03 composition (`e6f5935`):** restyled the 520×480 desktop pet window
+  and browser stage to a dark instrument band on top (arc gadget rack and model
+  chip), the whole 3D orb as the focal point circled by a dashed orbit ring,
+  the model panel opening as a radial spoke from the orb and a full-width
+  monospace ledger chat below (prompt row at the bottom of the ledger).
+- **Pure geometry module (`web/src/surface/layout.ts`):** `surfaceLayout` /
+  `mascotFormBox` (no DOM, React or three.js) dock the band, ledger and model
+  panel so the orb's clear box never intersects them; pet mode docks the orb
+  top-left below the band, the panel right and the ledger bottom; wide browser
+  rails put band + panel left and ledger right with the centred orb between;
+  narrow browser stacks them.
+- **Docked-ball hit testing (`b43bf65`):** new pure pointer helper
+  `web/src/mascot/pointer.ts` (`pointerNdc`) maps client coordinates through
+  the canvas bounding rect (which carries the docked CSS translate), fixing
+  hit testing and pointer-following on the shifted canvas; the Electron
+  presence probe (`web/electron/presence.test.cjs`) is updated to assert the
+  wave-2 composition and docked-ball hit testing.
+- **Headless capture/metrics probe (`web/electron/capture-pet.cjs`, `e6f5935`):**
+  renders the built pet page offscreen at 520×480 and the browser stage at
+  1280×800, writes `design/pip-chat-surface/.screenshots/wave2-pet.png` and
+  `wave2-browser.png`, and asserts the geometric invariant on the rendered DOM
+  rects (the orb clear box never intersects band, ledger or model panel).
+
+### Fixed — internal audit defects, wave 3 (2026-12-30) — `odd/tasks/pip-internals.md`
+
+Every audit finding F1–F14 closed with honest, fail-closed behaviour;
+commits `ea73219` (T1) and `cb8dd56` (T2), this entry documents the wave.
+
+- **Empty model reply (F1, `ea73219`):** an empty reply is a named failure
+  (`agent.ErrEmptyModelReply`: `model reply was empty`, wrapped `chat: model
+  reply was empty: provider %q returned an empty reply`) before appending; the
+  turn persists as failed with no empty assistant message and the session
+  stays usable; persisted history skips unusable turns (empty role or text).
+- **Event identity and shared emitter (F2/F3, `ea73219`):** `PIP_EVENT_LOG`
+  events carry the run's session id (CLI run mints one id for record and
+  events; resume uses the record id; serve scopes the shared emitter per run
+  with `events.WithSession`); `pip serve` builds one emitter in `serve.New`
+  shared across requests (seq never restarts at 1) and closes the opened sink
+  at shutdown, removing the per-request file-descriptor leak.
+- **Resume model selection (F4, `ea73219`):** `pip resume` gained `-model`
+  with the run path's precedence (`-model` > persisted
+  `<session-dir>/model-selection.json` > server default).
+- **Corrupt model selection (F5, `ea73219`):** an existing unreadable or
+  malformed `model-selection.json` warns on stderr by name and falls back to
+  the default model; absent stays silent.
+- **Serve startup validation (F6/F7, `ea73219`):** `serve.New` rejects a
+  provider that does not implement the `ConversationProvider` seam and
+  validates `PIP_EXEC_SANDBOX` via `agent.SandboxExecEnabled()`; `pip serve`
+  turns either failure into a usage error (exit 1) at startup instead of
+  booting and failing every prompt with 502.
+- **Audio bridge honesty (F8, `ea73219`):** STT/TTS upstream-request
+  construction failures answer 502 `exitCode 2` like every other upstream
+  failure, never 500.
+- **Dead models seam removed (F9, `ea73219`):** the unreachable `bin = jp.Bin`
+  branch in `/api/models` is removed.
+- **Visible sink failures (F10, `cb8dd56`):** broken event and session sinks
+  report their failure count on stderr at process exit (`pip`, `pip resume`)
+  and at serve shutdown (`Server.Close`), one line per sink only when non-zero;
+  healthy sinks stay silent.
+- **Per-run observed model identity (F11, `cb8dd56`):** the observed model
+  travels through a per-call context seam (`agent.WithModelObservation` /
+  `agent.ObserveModel`), so concurrent runs on a shared provider never read
+  another run's model.
+- **Bounded run registry (F12, `cb8dd56`):** the registry keeps a bounded FIFO
+  window of `maxFinishedRuns = 64` finished-session entries (409 preserved for
+  recent finished sessions, older evicted to unknown 404) so it cannot grow
+  without bound.
+- **JSON request body caps (F13, `cb8dd56`):** `/api/prompt`, `/api/cancel`,
+  `/api/sessions/discard` and `/api/model` cap JSON bodies at 1 MiB (1048576
+  bytes) with `http.MaxBytesReader` (`maxJSONBodyBytes = 1 << 20`); an
+  oversized body answers 400 with `exitCode 1` and changes nothing; documented
+  in the `pip` and `pip serve` help text.
+- **Atomic discard (F14, `cb8dd56`):** the live-run check and the session
+  record delete run under one registry lock section (`runRegistry.discard`),
+  refusing a live run (409 `ErrSessionRunning`) without deleting its record
+  and preventing a new run from registering between check and delete.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
