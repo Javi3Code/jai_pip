@@ -143,6 +143,42 @@ mascot state, the active provider, the active model and the current real
 step from the active session's steps, with honest fallbacks (`unknown`
 provider, `default` model, `no steps`) when the state is missing.
 
+**Audit trail and redaction; ask, don't guess (wave 7, commits `256ec53`,
+`69d8ebe`; `odd/tasks/pip-audit-ask.md`).** What PIP records about what it
+did never carries credentials, and a redaction is visible, never silent.
+The pure, deterministic pass `internal/redact` (`Redact`) rewrites these
+credential shapes to `[REDACTED]`: `Bearer <token>` (the scheme word is
+kept), `sk-…`/`sk_live_…` style keys, `ghp_`/`gho_`/`github_pat_` tokens,
+`AKIA…` AWS access keys, `KEY=value` / `PASSWORD=value` / `TOKEN=value` /
+`SECRET=value` / `API_KEY=value` assignments (the key is kept, only the
+value is redacted) and PEM private-key blocks (`-----BEGIN … PRIVATE KEY-----`
+… `-----END … PRIVATE KEY-----`, the whole block as one secret). Non-secret
+text is returned byte-identical — no rewrite, no marker; when at least one
+secret was redacted the stored text ends with the visible marker
+`… [N secret(s) redacted]` naming the honest count. It is applied to every
+persisted or emitted string: the event-log lines of `PIP_EVENT_LOG` (whose
+file is created `0600`), the card `output` before it is stored, and the
+observation text stored in the session record; the live session messages
+used as model history keep their text — the model needs the real
+observation — but the persisted card and observation copies are redacted.
+
+**Ask, don't guess.** When a proposed command's guard verdict cannot be
+judged safely — a fail-closed / unjudgeable rule (`unjudgeable_*`,
+`fail_closed`) or a verdict the pipeline could not classify (a deny with no
+named rule, or a decision that is neither allow nor deny) — the card is
+`phase:"denied"`, `verified:false` with the additive optional
+`uncertain:true` and a `question` naming what the owner can do (reformulate
+the command or run it themselves). An uncertain proposal is never executed
+and never verified. A plain named-rule denial stays `uncertain:false` with
+no `question`. The web renders an uncertain card as a question card
+addressed to the owner (`question for owner · not executed`,
+`data-card-uncertain="true"`, `data-role="question"`) and renders the
+server's redaction marker as a badge (`data-role="redaction-badge"`, text
+`N secret(s) redacted`); the text itself is never rewritten client-side.
+Existing cards keep their look. **PIP stays autonomous — no confirmation
+gate**: a question card asks the owner, it does not block a run or execute
+anything; the guard and the sandbox keep judging every command line.
+
 ## Connection to jai_faust
 
 PIP is a **consumer**. `jai_faust` is a separate repository and binary; PIP
@@ -620,7 +656,14 @@ cards, typed plan step ledger and presence snapshot (commits `a116078`,
 `steps` on `/api/sessions`, honest phases and step states, `verified` only
 for a guard-allowed run that exited 0, cards persisted across resume and
 restart, and the ledger-head presence snapshot — autonomy stays, no
-confirmation gate), the gadget SDK with
+confirmation gate), the wave-7 audit trail and ask-don't-guess cards
+(commits `256ec53`, `69d8ebe`: the pure `internal/redact` pass and its
+credential shapes, the visible `… [N secret(s) redacted]` marker, the `0600`
+event log, redaction of event lines, card output and persisted observation
+copies with the live model history kept, the additive `uncertain`/`question`
+card fields for fail-closed and unclassifiable verdicts with plain named-rule
+denials staying certain, and the web question card plus redaction badge —
+autonomy stays, a question card asks the owner, no confirmation gate), the gadget SDK with
 faust-declared connectors, the declared adapter set (inference, memory,
 trust) with the trust chain running in the loop and exposed in the CLI
 (`pip trust record` / `pip trust verify`), the personality prompt and the
@@ -755,7 +798,12 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   (`[{"command","phase","verified","exitCode","output","reason"}]`;
   `phase` is `proposed` | `executed` | `denied` | `failed`; `verified` is true
   ONLY when the guard allowed, the command really ran and exited 0; `output`
-  is bounded at 4096 bytes with a visible truncation marker; `cards` is
+  is bounded at 4096 bytes with a visible truncation marker and redacted
+  before it is stored, ending with the visible `… [N secret(s) redacted]`
+  marker when a secret was removed; a card whose guard verdict could not be
+  judged safely carries the additive optional `uncertain:true` and
+  `question` fields — pointer-omitempty so they are absent (never null) on
+  every plain card — and is never executed or verified; `cards` is
   absent — never null — when the turn proposed nothing). An empty model
   reply is the named failure `ErrEmptyModelReply` (`chat: model reply was
   empty: …`), persisted as failed without appending an empty assistant turn
@@ -797,8 +845,12 @@ built web assets (`-dist`, default `web/dist`; a missing build fails
   as the chat log: structured cards for proposals, executions with exit code
   and bounded output, denials naming the guard rule and failures, plus the
   typed step ledger and the ledger-head presence snapshot (mascot state,
-  provider, active model, current step). PIP stays autonomous — no
-  confirmation gate; the guard and sandbox keep judging.
+  provider, active model, current step). An uncertain card renders as a
+  question card addressed to the owner and the server's redaction marker
+  renders as a badge; the persisted observation copies and card outputs are
+  redacted (the live model history keeps its text). PIP stays autonomous —
+  no confirmation gate: a question card asks the owner, it does not block or
+  execute; the guard and sandbox keep judging.
 - `POST /api/stt` / `POST /api/tts` — bridge the STT and TTS gadgets to
   the host's omlx upstream (`-stt-url` / `-tts-url`, default
   `http://127.0.0.1:8082`); honest 400s and 502s, never fake text or
@@ -866,6 +918,20 @@ A broken event or session sink is counted and ignored during work (it never
 fails a run); at process exit (`pip`, `pip resume`) and at serve shutdown,
 stderr gets one honest warning per broken sink with its failure count only
 when the count is non-zero, and healthy sinks stay silent.
+
+**Audit trail and redaction.** The event log is a local audit trail that
+never contains credentials. `PIP_EVENT_LOG=<file>` is created with mode
+`0600` (append), and every emitted event line is passed through the pure
+redaction pass `internal/redact` before it is marshalled: the session id and
+every string value in `data` (recursively, without mutating the caller's
+map) have the pinned credential shapes rewritten to `[REDACTED]` — `Bearer
+<token>`, `sk-…`/`sk_live_…`, `ghp_`/`gho_`/`github_pat_`, `AKIA…`,
+`KEY=`/`PASSWORD=`/`TOKEN=`/`SECRET=`/`API_KEY=` assignments and PEM
+private-key blocks — with the visible marker `… [N secret(s) redacted]` on a
+redacted string. Non-secret text is byte-identical with no marker. The same
+pass redacts card `output` before it is stored and the observation text
+stored in the session record; the live conversation used as model history
+keeps its real text, and nothing is rewritten client-side.
 
 Opt-in live audio validation: the serve suite's `TestLiveAudioRoundTrip`
 runs a real STT/TTS round-trip through the voice bridge against the local

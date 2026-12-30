@@ -935,6 +935,56 @@ fallbacks (`unknown` provider, `default` model, `no steps`).
 sandbox keep judging every command line and the card reports honestly what
 was proposed and what came out.
 
+### Added — audit trail with credential redaction and ask-don't-guess cards, wave 7 (2026-12-30) — `odd/tasks/pip-audit-ask.md`
+
+S1/S2/S3 «podemos absorber las ideas de de ellos y funcionalidades y tenerlo
+en PIP»: the two remaining research ideas (a local audit trail with
+credential filtering, and handling uncertain calls) are absorbed. Code in
+commits `256ec53` (T1) and `69d8ebe` (T2).
+
+- **Redaction pass (T1, `256ec53`):** `internal/redact` (pure, deterministic,
+  no network, disk or process state): `Redact` rewrites the pinned
+  credential shapes to `[REDACTED]` — `Bearer <token>` (scheme kept),
+  `sk-…`/`sk_live_…` keys, `ghp_`/`gho_`/`github_pat_` tokens, `AKIA…` AWS
+  keys, `KEY=`/`PASSWORD=`/`TOKEN=`/`SECRET=`/`API_KEY=` assignments (key
+  kept, value redacted) and PEM private-key blocks — and returns the count.
+  Non-secret text is byte-identical with no marker; when something was
+  redacted the result ends with the visible marker
+  `… [N secret(s) redacted]`, never silent.
+- **Redaction scope (T1, `256ec53`):** applied to every persisted/emitted
+  string — the event-log lines of `PIP_EVENT_LOG` (file created `0600`; the
+  session id and every data string recursively, in `internal/events`), card
+  `output` before it is stored (`internal/agent/observation.go`,
+  `buildTurnCard`) and the observation text stored in the session record
+  (`toSessionMessages` in `internal/agent/conversation.go`). The live
+  session messages used as model history keep their text — the model needs
+  the real observation — while the persisted card/observation copies are
+  redacted, and user/assistant turns are not rewritten.
+- **Ask, don't guess (T1, `256ec53`):** `cards` entries gain the additive
+  optional fields `uncertain` (bool) and `question` (string, only when
+  uncertain), pointer-omitempty on the wire (`internal/serve/cards.go`,
+  `internal/session/session.go`) so plain cards and the frozen wave-6
+  envelopes stay byte-identical. A proposal whose verdict is a fail-closed /
+  unjudgeable rule (`unjudgeable_*`, `fail_closed`) or that the pipeline
+  could not classify (a deny with no named rule, or a decision neither allow
+  nor deny) is `phase:"denied"`, `verified:false`, `uncertain:true` with a
+  `question` naming what the owner can do (reformulate the command or run it
+  themselves); it is never executed and never verified. A plain named-rule
+  denial stays `uncertain:false` with no `question`.
+- **Web (T2, `69d8ebe`):** an uncertain card renders as a question card
+  addressed to the owner (`cardLabel` `question for owner · not executed`,
+  `data-card-uncertain="true"`, `data-role="question"`, the client parser
+  never lets an uncertain card verify), and the redaction marker renders as
+  a badge (`parseRedactionMarker` / `redactionBadgeText`: `N secret(s)
+  redacted`, `data-role="redaction-badge"`) on cards and observation rows;
+  the stored text is never rewritten client-side and existing cards keep
+  their look.
+- **Autonomy:** there is still no confirmation gate — a question card asks
+  the owner, it does not block or execute; the guard and the sandbox keep
+  judging every command line.
+- **Docs (T3):** README audit trail and redaction clause with the question
+  card, and the wave-7 architecture note.
+
 ## [v0.4.0] — 2026-12-25 (`65d37c4`)
 
 The review-driven wave: external review P0/P1 absorbed as units, plus the
