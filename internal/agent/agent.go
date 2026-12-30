@@ -307,6 +307,14 @@ type Report struct {
 	// history of a continued session. Additive: Render does not print it and
 	// a plan/act run leaves it nil, keeping existing reports byte-identical.
 	Messages []Message
+	// Cards is the honest turn cards this run produced (wave 6, S1/S2): one
+	// structured card per proposed command of a conversational turn — the
+	// command, the guard verdict, the sandbox observation, the exit code and
+	// the bounded output — derived from the agent's real steps, never parsed
+	// from prose. Additive: Render does not print it and a run with no
+	// proposals (a plan/act run, a plain answer) leaves it nil, keeping
+	// existing reports byte-identical.
+	Cards []TurnCard
 }
 
 // Render formats the report as stable, deterministic text.
@@ -530,7 +538,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 	if st != nil && sessionID == "" {
 		sessionID = events.NewSessionID()
 	}
-	persistState(st, stateRecord(sessionID, rep, -1, nil, nil, session.StatusRunning))
+	persistState(st, stateRecord(sessionID, rep, -1, nil, nil, nil, session.StatusRunning))
 	declaredByCmd := declaredCommandsByCmd(contract)
 	actStart := time.Now()
 	for i, step := range plan {
@@ -545,7 +553,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 				"duration_ms": durationMS(loopStart),
 				"error":       ErrCancelled.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), nil, session.StatusCancelled))
+			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), nil, nil, session.StatusCancelled))
 			return rep, fmt.Errorf("act %q: %w", step, ErrCancelled)
 		}
 		em.Emit(events.ToolProposed, map[string]any{
@@ -586,7 +594,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 			if errors.Is(err, ErrCancelled) {
 				status = session.StatusCancelled
 			}
-			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), nil, status))
+			persistState(st, stateRecord(sessionID, rep, i-1, append([]string(nil), rep.Results...), nil, nil, status))
 			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
 			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
@@ -601,7 +609,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		// reply envelope is the most recent observation, and the report
 		// reflects the replies actually observed in this run (F11).
 		rep.Model = observedModel(callCtx, p)
-		persistState(st, stateRecord(sessionID, rep, i, append([]string(nil), rep.Results...), nil, session.StatusRunning))
+		persistState(st, stateRecord(sessionID, rep, i, append([]string(nil), rep.Results...), nil, nil, session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{
 		"outcome":     "ok",
@@ -614,7 +622,7 @@ func runLoop(ctx context.Context, prompt, repo string, p Provider, r ContractRes
 		"steps":       len(plan),
 		"duration_ms": durationMS(loopStart),
 	})
-	persistState(st, stateRecord(sessionID, rep, len(plan)-1, append([]string(nil), rep.Results...), nil, session.StatusCompleted))
+	persistState(st, stateRecord(sessionID, rep, len(plan)-1, append([]string(nil), rep.Results...), nil, nil, session.StatusCompleted))
 	return rep, nil
 }
 
@@ -651,8 +659,10 @@ func persistState(st *session.Store, rec session.Record) {
 // nil when lastCompleted < 0). messages carries the conversation of a
 // conversational session (T2, S4) — nil for a plan/act run, whose record
 // has no conversation (the JSON field is omitempty, so the record shape of
-// a run without a conversation is unchanged).
-func stateRecord(sessionID string, rep Report, lastCompleted int, results []string, messages []session.Message, status string) session.Record {
+// a run without a conversation is unchanged). cards carries the honest turn
+// cards (wave 6, S1/S2) — nil for a plan/act run, so a record without cards
+// keeps its exact JSON shape.
+func stateRecord(sessionID string, rep Report, lastCompleted int, results []string, messages []session.Message, cards []session.Card, status string) session.Record {
 	return session.Record{
 		SessionID:     sessionID,
 		Repo:          rep.Repo,
@@ -662,6 +672,7 @@ func stateRecord(sessionID string, rep Report, lastCompleted int, results []stri
 		Results:       results,
 		LastCompleted: lastCompleted,
 		Messages:      messages,
+		Cards:         cards,
 		Status:        status,
 	}
 }

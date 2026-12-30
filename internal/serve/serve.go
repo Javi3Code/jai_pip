@@ -178,6 +178,34 @@
 //	  registry is a stale record (crashed run): discard proceeds — that is
 //	  exactly the residue cleanup.
 //
+// The honest turn cards and step ledger are additive (wave 6, S1/S2 — the
+// frozen envelopes stay exact):
+//
+//   - POST /api/prompt success bodies and GET /api/transcript carry an
+//     optional "cards" array: [{"command", "phase", "verified",
+//     "exitCode", "output", "reason"} ...] — one card per proposed
+//     command, derived by the agent from its real steps (the guard verdict
+//     and the shell/sandbox observation), never parsed from the prose of
+//     the messages. phase is proposed (not executed) | executed (guard
+//     allowed and the command really ran) | denied (the guard denied; the
+//     reason names the rule) | failed (ran and exited non-zero, or the
+//     sandbox failed; exitCode is set when known). verified is true ONLY
+//     when the guard allowed, the command really ran and exited 0 — never
+//     for a proposal, a denial, a failure or an unknown outcome. output is
+//     bounded and truncated honestly with a visible marker when long. On
+//     /api/prompt the cards are this turn's; on /api/transcript they are
+//     the whole session's, served from the session record's persisted
+//     cards (they survive a restart). The field is pointer-omitempty: it
+//     never appears as null and stays absent when there is nothing to
+//     report, keeping the frozen envelopes byte-identical.
+//
+//   - GET /api/sessions entries gain an optional "steps" array:
+//     [{"index": 1, "command": "...", "state":
+//     "pending|running|verified|denied|failed"} ...] derived from the
+//     record's persisted cards — the same honesty rule: a step that did not
+//     run (or whose outcome is not verified) is pending, never verified.
+//     pointer-omitempty: absent (never null) for a record without cards.
+//
 // The gadget connector surface adds one more route (additive — the frozen
 // response shapes above stay exact):
 //
@@ -826,8 +854,13 @@ type promptResponse struct {
 	Response string               `json:"response,omitempty"`
 	Session  string               `json:"session,omitempty"`
 	Messages *[]transcriptMessage `json:"messages,omitempty"`
-	Error    string               `json:"error,omitempty"`
-	ExitCode int                  `json:"exitCode"`
+	// Cards is the additive optional array of honest turn cards of this
+	// turn (wave 6, S1/S2): pointer-omitempty so it never appears as null
+	// and stays absent when the turn proposed nothing — the frozen envelope
+	// is byte-identical without it.
+	Cards    *[]turnCard `json:"cards,omitempty"`
+	Error    string      `json:"error,omitempty"`
+	ExitCode int         `json:"exitCode"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, body promptResponse) {
@@ -1161,6 +1194,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		Response: rep.Answer,
 		Session:  sessionID,
 		Messages: &messages,
+		Cards:    turnCardsFromAgent(rep.Cards),
 		ExitCode: 0,
 	})
 }
@@ -1249,6 +1283,11 @@ type sessionSummary struct {
 	Provider      string   `json:"provider,omitempty"`
 	Plan          []string `json:"plan,omitempty"`
 	Results       []string `json:"results,omitempty"`
+	// Steps is the additive optional plan-ledger array (wave 6, S2), derived
+	// from the record's persisted cards: pointer-omitempty so it never
+	// appears as null and stays absent when the record has no cards — the
+	// existing entry shape is byte-identical without it.
+	Steps *[]sessionStep `json:"steps,omitempty"`
 }
 
 // sessionsResponse is the additive list envelope: success
@@ -1306,6 +1345,7 @@ func (s *Server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
 			Provider:      rec.Provider,
 			Plan:          rec.Plan,
 			Results:       rec.Results,
+			Steps:         sessionStepsFromCards(rec.Cards),
 		})
 	}
 	writeSessions(w, http.StatusOK, sessionsResponse{OK: true, Sessions: summaries, ExitCode: 0})

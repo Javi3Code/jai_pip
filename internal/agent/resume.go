@@ -179,7 +179,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 				"duration_ms": durationMS(loopStart),
 				"error":       ErrCancelled.Error(),
 			})
-			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), rec.Messages, session.StatusCancelled))
+			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), rec.Messages, rec.Cards, session.StatusCancelled))
 			return rep, fmt.Errorf("act %q: %w", step, ErrCancelled)
 		}
 		em.Emit(events.ToolProposed, map[string]any{
@@ -217,7 +217,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 			if errors.Is(err, ErrCancelled) {
 				status = session.StatusCancelled
 			}
-			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), rec.Messages, status))
+			persistState(st, stateRecord(rec.SessionID, rep, i-1, append([]string(nil), results...), rec.Messages, rec.Cards, status))
 			rep.Results = append(rep.Results, fmt.Sprintf("%s => failed: %v", step, err))
 			return rep, fmt.Errorf("act %q: %w", step, err)
 		}
@@ -236,7 +236,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 		// provider without a model concept (or the gated wiring's nil
 		// provider) exposes none and the report carries no model.
 		rep.Model = observedModel(resumeCtx, p)
-		persistState(st, stateRecord(rec.SessionID, rep, i, append([]string(nil), results...), rec.Messages, session.StatusRunning))
+		persistState(st, stateRecord(rec.SessionID, rep, i, append([]string(nil), results...), rec.Messages, rec.Cards, session.StatusRunning))
 	}
 	em.Emit(events.ResultVerified, map[string]any{
 		"outcome":     "ok",
@@ -249,7 +249,7 @@ func resumeLoop(ctx context.Context, rec session.Record, p Provider, r ContractR
 		"steps":       len(plan),
 		"duration_ms": durationMS(loopStart),
 	})
-	persistState(st, stateRecord(rec.SessionID, rep, len(plan)-1, append([]string(nil), results...), rec.Messages, session.StatusCompleted))
+	persistState(st, stateRecord(rec.SessionID, rep, len(plan)-1, append([]string(nil), results...), rec.Messages, rec.Cards, session.StatusCompleted))
 	return rep, nil
 }
 

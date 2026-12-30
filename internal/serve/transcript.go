@@ -22,12 +22,17 @@ type transcriptMessage struct {
 }
 
 // transcriptResponse is the GET /api/transcript envelope: success
-// {"ok":true,"session":"<id>","messages":[...]} (messages always an array),
-// failure {"ok":false,"error":"...","exitCode":<n>}.
+// {"ok":true,"session":"<id>","messages":[...]} (messages always an array)
+// plus the additive optional "cards" array of the whole session's honest
+// turn cards (wave 6, S1/S2) — pointer-omitempty so it never appears as
+// null and stays absent when the session has no cards (the frozen body is
+// byte-identical without it); failure {"ok":false,"error":"...",
+// "exitCode":<n>}.
 type transcriptResponse struct {
 	OK       bool                 `json:"ok"`
 	Session  string               `json:"session,omitempty"`
 	Messages *[]transcriptMessage `json:"messages,omitempty"`
+	Cards    *[]turnCard          `json:"cards,omitempty"`
 	Error    string               `json:"error,omitempty"`
 	ExitCode int                  `json:"exitCode,omitempty"`
 }
@@ -48,6 +53,7 @@ func (s *Server) handleTranscript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	messages := []transcriptMessage{}
+	cards := []session.Card(nil)
 	st := s.store()
 	rec, err := st.Load(id)
 	if err != nil {
@@ -64,6 +70,10 @@ func (s *Server) handleTranscript(w http.ResponseWriter, r *http.Request) {
 		for _, m := range rec.Messages {
 			messages = append(messages, transcriptMessage{Role: m.Role, Text: m.Text})
 		}
+		// The whole session's honest turn cards, persisted in the record
+		// (wave 6, S1/S2): served after a restart, additive (absent when
+		// the session has no cards — never cards:null).
+		cards = rec.Cards
 	}
-	writeTranscript(w, http.StatusOK, transcriptResponse{OK: true, Session: id, Messages: &messages})
+	writeTranscript(w, http.StatusOK, transcriptResponse{OK: true, Session: id, Messages: &messages, Cards: turnCardsFromRecord(cards)})
 }

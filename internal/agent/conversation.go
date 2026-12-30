@@ -177,6 +177,12 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 	// honestly the way the serve continuation always did: the run proceeds
 	// fresh under the same id (persistence never fails a run; this run's
 	// writes repair the record).
+	// allCards carries the whole session's turn cards (wave 6, S1/S2): the
+	// prior record's persisted cards plus this turn's, oldest first —
+	// persisted in the session record so GET /api/transcript serves the whole
+	// session's cards after a restart. rep.Cards carries this turn's cards
+	// only, exactly like rep.Messages carries this turn's turns.
+	var allCards []session.Card
 	if st != nil && sessionID != "" {
 		if rec, err := st.Load(sessionID); err == nil {
 			// A persisted record written by a pre-fix run may carry an empty
@@ -186,9 +192,10 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			prior := usableHistory(fromSessionMessages(rec.Messages))
 			turnStart = len(prior)
 			messages = append(append([]Message(nil), prior...), Message{Role: "user", Text: prompt})
+			allCards = append([]session.Card(nil), rec.Cards...)
 		}
 	}
-	persistState(st, stateRecord(sessionID, rep, -1, nil, toSessionMessages(messages), session.StatusRunning))
+	persistState(st, stateRecord(sessionID, rep, -1, nil, toSessionMessages(messages), append([]session.Card(nil), allCards...), session.StatusRunning))
 	declaredByCmd := declaredCommandsByCmd(contract)
 	// firstFailed is the index of the first failed proposal in rep.Plan (-1
 	// when none has failed); recordLastCompleted is the record's last
@@ -213,7 +220,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"duration_ms": durationMS(loopStart),
 				"error":       ErrCancelled.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusCancelled))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), append([]session.Card(nil), allCards...), session.StatusCancelled))
 			return rep, fmt.Errorf("chat: %w", ErrCancelled)
 		}
 		reply, err := cp.Converse(callCtx, system, messages)
@@ -231,7 +238,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			if errors.Is(err, ErrCancelled) {
 				status = session.StatusCancelled
 			}
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), status))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), append([]session.Card(nil), allCards...), status))
 			return rep, fmt.Errorf("chat: %w", err)
 		}
 		rep.Model = observedModel(callCtx, p)
@@ -249,7 +256,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"duration_ms": durationMS(loopStart),
 				"error":       err.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusFailed))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), append([]session.Card(nil), allCards...), session.StatusFailed))
 			return rep, err
 		}
 		// The model's reply rides into the conversation verbatim (proposal
@@ -274,7 +281,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"duration_ms": durationMS(loopStart),
 			})
 			rep.Messages = append([]Message(nil), messages[turnStart:]...)
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusCompleted))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), append([]session.Card(nil), allCards...), session.StatusCompleted))
 			return rep, nil
 		}
 		// S3: the loop is bounded — when the bound is reached and the model
@@ -282,13 +289,23 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 		// naming the constant. The proposal beyond the bound never executes.
 		if len(rep.Plan) >= MaxProposalSteps {
 			err := fmt.Errorf("conversational turn: the model proposed %q beyond the bound MaxProposalSteps (%d) without a final answer", prop.Command, MaxProposalSteps)
+			// The proposal beyond the bound never executes: its card is
+			// proposed/verified:false with the bound named — never a pass,
+			// and never an invented exit code or output.
+			card := TurnCard{
+				Command: prop.Command,
+				Phase:   CardPhaseProposed,
+				Reason:  fmt.Sprintf("the model proposed %q beyond the bound MaxProposalSteps (%d): the proposal was not executed", prop.Command, MaxProposalSteps),
+			}
+			rep.Cards = append(rep.Cards, card)
+			allCards = append(allCards, toSessionCard(card))
 			em.Emit(events.SessionCompleted, map[string]any{
 				"outcome":     "error",
 				"steps":       len(rep.Plan),
 				"duration_ms": durationMS(loopStart),
 				"error":       err.Error(),
 			})
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusFailed))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), append([]session.Card(nil), allCards...), session.StatusFailed))
 			return rep, err
 		}
 		// S3: the proposed command executes through the existing act seam,
@@ -300,7 +317,18 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 			"step":  prop.Command,
 		})
 		stepStart := time.Now()
-		out, err := act(callCtx, prop.Command, declaredByCmd[prop.Command])
+		// The step's structured observation sink (wave 6, S1/S2): the gated
+		// executor records the guard verdict and the inner executor the real
+		// observation into this per-step context; the card is built from what
+		// they really reported, never parsed from the messages' prose.
+		stepCtx, obs := withStepObservation(callCtx)
+		out, err := act(stepCtx, prop.Command, declaredByCmd[prop.Command])
+		// The honest card of this step: derived from the structured
+		// observation (guard verdict + shell/sandbox result), the act seam's
+		// returned output and its error.
+		card := buildTurnCard(prop.Command, obs.snapshot(), out, namedCancellation(ctx, err))
+		rep.Cards = append(rep.Cards, card)
+		allCards = append(allCards, toSessionCard(card))
 		if err != nil {
 			err = namedCancellation(ctx, err)
 			em.Emit(events.ToolExecuted, map[string]any{
@@ -329,7 +357,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				firstFailed = index
 				recordLastCompleted = index - 1
 			}
-			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), status))
+			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), append([]session.Card(nil), allCards...), status))
 			if errors.Is(err, ErrCancelled) {
 				// A cancelled turn kills the current command through ctx:
 				// the run fails with the named error, like the plan/act
@@ -360,7 +388,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 		// to the model, and the model is called again.
 		messages = append(messages, Message{Role: "observation", Text: observationText(prop.Command, out, nil)})
 		rep.Model = observedModel(callCtx, p)
-		persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusRunning))
+		persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), append([]session.Card(nil), allCards...), session.StatusRunning))
 	}
 }
 

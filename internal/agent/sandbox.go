@@ -153,7 +153,9 @@ type SandboxExecutor struct {
 // fails closed with a named error — never a fallback to the host shell.
 func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
 	if s.Client == nil {
-		return "", fmt.Errorf("%w: sandbox executor has no client: the command does not run (fail closed, never a local-shell fallback)", ErrSandboxExec)
+		err := fmt.Errorf("%w: sandbox executor has no client: the command does not run (fail closed, never a local-shell fallback)", ErrSandboxExec)
+		recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+		return "", err
 	}
 	// The operator-declared image adapter (S2): the env declaration is
 	// read at exec time (operator-owned, never fabricated) and validated
@@ -164,7 +166,9 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 	var opts sandboxmcp.ExecOptions
 	if image := os.Getenv(SandboxImageEnvVar); image != "" {
 		if err := sandboxmcp.ValidateImage(image); err != nil {
-			return "", fmt.Errorf("%w: %s=%q: the command does not run (fail closed)", ErrSandboxImageInvalid, SandboxImageEnvVar, image)
+			err := fmt.Errorf("%w: %s=%q: the command does not run (fail closed)", ErrSandboxImageInvalid, SandboxImageEnvVar, image)
+			recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+			return "", err
 		}
 		opts.Image = image
 	}
@@ -188,12 +192,18 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 		// below fails closed with a named error, never a host-shell
 		// fallback.
 		if s.Dir == "" {
-			return "", fmt.Errorf("%w: the sandbox executor has no repo root directory; the declared cwd/env cannot be mounted into the guest; the command does not run (fail closed)", ErrSandboxRepoDirMissing)
+			err := fmt.Errorf("%w: the sandbox executor has no repo root directory; the declared cwd/env cannot be mounted into the guest; the command does not run (fail closed)", ErrSandboxRepoDirMissing)
+			recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+			return "", err
 		}
 		if fi, statErr := os.Stat(s.Dir); statErr != nil {
-			return "", fmt.Errorf("%w: repo root %q: %v; the command does not run (fail closed)", ErrSandboxRepoDirMissing, s.Dir, statErr)
+			err := fmt.Errorf("%w: repo root %q: %v; the command does not run (fail closed)", ErrSandboxRepoDirMissing, s.Dir, statErr)
+			recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+			return "", err
 		} else if !fi.IsDir() {
-			return "", fmt.Errorf("%w: repo root %q is not a directory; the command does not run (fail closed)", ErrSandboxRepoDirMissing, s.Dir)
+			err := fmt.Errorf("%w: repo root %q is not a directory; the command does not run (fail closed)", ErrSandboxRepoDirMissing, s.Dir)
+			recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+			return "", err
 		}
 		// Resolve the repo root to an absolute, symlink-resolved path before
 		// mount/containment: a relative repo path (the usual invocation) is
@@ -203,14 +213,17 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 		// cannot be resolved honestly fails closed — never a silent fallback.
 		repoRoot, err := resolveRepoRootForSandbox(s.Dir)
 		if err != nil {
+			recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
 			return "", err
 		}
 		guestCwd, err := sandboxGuestCwd(repoRoot, attrs.Cwd)
 		if err != nil {
+			recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
 			return "", err
 		}
 		exports, err := sandboxEnvExports(attrs.Env)
 		if err != nil {
+			recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
 			return "", err
 		}
 		command = []string{"sh", "-c", wrapGuestCommand(guestCwd, exports, cmdline)}
@@ -223,24 +236,34 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 		// JAI_SANDBOX_MOUNT_ROOTS surfaces verbatim inside), abnormal exit:
 		// the named fail-closed error. Never a silent fallback to the local
 		// shell.
-		return "", fmt.Errorf("%w: %q: %w", ErrSandboxExec, cmdline, err)
+		err = fmt.Errorf("%w: %q: %w", ErrSandboxExec, cmdline, err)
+		recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+		return "", err
 	}
 	switch outcome.Kind {
 	case sandboxmcp.KindDenied:
 		// The boundary's fail-closed deny verdict: a verdict, not a
 		// transport error — the command is blocked, never executed.
-		return "", fmt.Errorf("%w %q: %s", ErrSandboxDenied, cmdline, outcome.Denied)
+		err := fmt.Errorf("%w %q: %s", ErrSandboxDenied, cmdline, outcome.Denied)
+		recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+		return "", err
 	case sandboxmcp.KindSuccess:
 		res := outcome.Result
 		output := res.Stdout + res.Stderr
 		if len(output) > maxCommandOutputBytes {
-			return "", fmt.Errorf("%q: %w (%d bytes)", cmdline, ErrCommandOutputBound, maxCommandOutputBytes)
+			err := fmt.Errorf("%q: %w (%d bytes)", cmdline, ErrCommandOutputBound, maxCommandOutputBytes)
+			recordExecResult(ctx, execRecord{seen: true, ran: true, exitCode: knownExitCode(res.ExitCode), failed: true, reason: err.Error()})
+			return "", err
 		}
 		if res.Signal != nil {
-			return output, fmt.Errorf("%q: sandbox exec killed by signal %d", cmdline, *res.Signal)
+			err := fmt.Errorf("%q: sandbox exec killed by signal %d", cmdline, *res.Signal)
+			recordExecResult(ctx, execRecord{seen: true, ran: true, exitCode: knownExitCode(res.ExitCode), failed: true, reason: err.Error(), output: output})
+			return output, err
 		}
 		if res.ExitCode == nil {
-			return output, fmt.Errorf("%q: sandbox exec exit status unknown", cmdline)
+			err := fmt.Errorf("%q: sandbox exec exit status unknown", cmdline)
+			recordExecResult(ctx, execRecord{seen: true, ran: true, failed: true, reason: err.Error(), output: output})
+			return output, err
 		}
 		if *res.ExitCode != 0 {
 			// A non-zero exit code is data inside a well-formed
@@ -251,16 +274,33 @@ func (s SandboxExecutor) Execute(ctx context.Context, cmdline string, attrs Decl
 			// found`) must be visible and actionable — never hidden, never
 			// a fake success.
 			if detail := strings.TrimSpace(res.Stderr); detail != "" {
-				return output, fmt.Errorf("%q: sandbox exec exited with code %d (stderr: %s)", cmdline, *res.ExitCode, truncateErrorDetail(detail))
+				err := fmt.Errorf("%q: sandbox exec exited with code %d (stderr: %s)", cmdline, *res.ExitCode, truncateErrorDetail(detail))
+				recordExecResult(ctx, execRecord{seen: true, ran: true, exitCode: exitCodePtr(*res.ExitCode), failed: true, reason: err.Error(), output: output})
+				return output, err
 			}
-			return output, fmt.Errorf("%q: sandbox exec exited with code %d", cmdline, *res.ExitCode)
+			err := fmt.Errorf("%q: sandbox exec exited with code %d", cmdline, *res.ExitCode)
+			recordExecResult(ctx, execRecord{seen: true, ran: true, exitCode: exitCodePtr(*res.ExitCode), failed: true, reason: err.Error(), output: output})
+			return output, err
 		}
+		recordExecResult(ctx, execRecord{seen: true, ran: true, exitCode: exitCodePtr(0), output: output})
 		return output, nil
 	default:
 		// An unknown outcome kind is a malformed boundary result: fail
 		// closed, never a success.
-		return "", fmt.Errorf("%w: %q: unknown sandbox outcome kind %v (fail closed)", ErrSandboxExec, cmdline, outcome.Kind)
+		err := fmt.Errorf("%w: %q: unknown sandbox outcome kind %v (fail closed)", ErrSandboxExec, cmdline, outcome.Kind)
+		recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+		return "", err
 	}
+}
+
+// knownExitCode copies an observed sandbox exit code for the structured
+// execution observation: nil (unknown) stays nil, a known code is reported
+// honestly. The card never invents an exit code.
+func knownExitCode(code *int) *int {
+	if code == nil {
+		return nil
+	}
+	return exitCodePtr(*code)
 }
 
 // truncateErrorDetail caps a guest stderr detail in an error message so a

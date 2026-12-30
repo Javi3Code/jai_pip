@@ -50,13 +50,15 @@ func TestServePersistsSessionStateUnderCancelHandle(t *testing.T) {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
 	// The success shape stays exact: the frozen family plus the additive
-	// session field, no other keys.
+	// session field, the additive turn messages and the additive turn cards
+	// (wave 6: the stand-in's two proposals each produced an honest card), no
+	// other keys.
 	var body map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("response is not valid JSON: %v", err)
 	}
-	if len(body) != 5 {
-		t.Errorf("response keys = %v, want exactly [ok response exitCode session messages] (frozen family + additive session and messages)", body)
+	if len(body) != 6 {
+		t.Errorf("response keys = %v, want exactly [ok response exitCode session messages cards] (frozen family + additive session, messages and cards)", body)
 	}
 	if body["session"] != "sess-persist" {
 		t.Errorf("session = %v, want the run's session id", body["session"])

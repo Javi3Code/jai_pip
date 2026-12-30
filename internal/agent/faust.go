@@ -545,11 +545,15 @@ func (s ShellExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 		escapes, probeErr := cwdEscapesRepo(s.Dir, dir)
 		if escapes {
 			if probeErr != nil {
-				return "", fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q (case-sensitivity probe degraded, exact comparison applied: %v)",
+				err := fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q (case-sensitivity probe degraded, exact comparison applied: %v)",
 					ErrCwdEscapesRepo, attrs.Cwd, dir, s.Dir, probeErr)
+				recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+				return "", err
 			}
-			return "", fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q",
+			err := fmt.Errorf("%w: declared cwd %q resolves to %q, outside the repo root %q",
 				ErrCwdEscapesRepo, attrs.Cwd, dir, s.Dir)
+			recordExecResult(ctx, execRecord{seen: true, failed: true, reason: err.Error()})
+			return "", err
 		}
 	}
 	// Bound the invocation: the declared command's timeout_s wins when
@@ -589,14 +593,31 @@ func (s ShellExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			// Deadline or cancellation: name it honestly.
-			return out.String(), fmt.Errorf("%q: %w", cmdline, ctxErr)
+			err := fmt.Errorf("%q: %w", cmdline, ctxErr)
+			recordExecResult(ctx, execRecord{seen: true, ran: true, failed: true, reason: err.Error(), output: out.String()})
+			return out.String(), err
 		}
-		return out.String(), fmt.Errorf("%q: %w", cmdline, err)
+		err := fmt.Errorf("%q: %w", cmdline, err)
+		// The exit code is observed when the child really exited with a
+		// status: the card carries it when known and never invents one.
+		var code *int
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+			code = exitCodePtr(exitErr.ExitCode())
+		}
+		recordExecResult(ctx, execRecord{seen: true, ran: true, exitCode: code, failed: true, reason: err.Error(), output: out.String()})
+		return out.String(), err
 	}
 	if out.over {
-		return "", fmt.Errorf("%q: %w (%d bytes)", cmdline, ErrCommandOutputBound, maxCommandOutputBytes)
+		err := fmt.Errorf("%q: %w (%d bytes)", cmdline, ErrCommandOutputBound, maxCommandOutputBytes)
+		// The child really exited 0 but the observation was refused: the
+		// card is honest about both.
+		recordExecResult(ctx, execRecord{seen: true, ran: true, exitCode: exitCodePtr(0), failed: true, reason: err.Error()})
+		return "", err
 	}
-	return out.String(), nil
+	result := out.String()
+	recordExecResult(ctx, execRecord{seen: true, ran: true, exitCode: exitCodePtr(0), output: result})
+	return result, nil
 }
 
 // GatedExecutor is PIP's PEP: every command line passes
@@ -620,7 +641,9 @@ type GatedExecutor struct {
 // the declared command's attributes.
 func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs DeclaredCommand) (string, error) {
 	if g.Guard == nil || g.Inner == nil {
-		return "", fmt.Errorf("gated executor: nil guard or inner executor")
+		err := fmt.Errorf("gated executor: nil guard or inner executor")
+		recordGuardDenied(ctx, err.Error(), true)
+		return "", err
 	}
 	guardStart := time.Now()
 	verdict, err := g.Guard.Verdict(ctx, cmdline)
@@ -631,7 +654,9 @@ func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 			"duration_ms": durationMS(guardStart),
 			"error":       err.Error(),
 		})
-		return "", fmt.Errorf("guard fail closed for %q: %w", cmdline, err)
+		err = fmt.Errorf("guard fail closed for %q: %w", cmdline, err)
+		recordGuardDenied(ctx, err.Error(), true)
+		return "", err
 	}
 	if verdict.Decision != "allow" {
 		reason := verdict.Reason()
@@ -645,6 +670,7 @@ func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 			"reason":      reason,
 			"duration_ms": durationMS(guardStart),
 		})
+		recordGuardDenied(ctx, guardDenialReason(verdict), false)
 		return "", fmt.Errorf("guard denied %q: %s", cmdline, reason)
 	}
 	g.Events.Emit(events.GuardAllowed, map[string]any{
@@ -652,6 +678,7 @@ func (g GatedExecutor) Execute(ctx context.Context, cmdline string, attrs Declar
 		"outcome":     "allow",
 		"duration_ms": durationMS(guardStart),
 	})
+	recordGuardAllowed(ctx)
 	return g.Inner.Execute(ctx, cmdline, attrs)
 }
 

@@ -1,7 +1,7 @@
 // Package session is PIP's durable session state store (S3/S4): one JSON
 // record per session — session id, repo, prompt, provider, plan steps,
 // per-step results, the conversation messages of a conversational session
-// (T2, S4), last completed index and status — written to a declared
+// (T2, S4), the turn cards (wave 6, S1/S2), last completed index and status — written to a declared
 // state location so a cancelled or crashed run leaves a resumable record.
 //
 // The store is strictly opt-in, declared by env PIP_SESSION_DIR=<dir> (the
@@ -67,8 +67,9 @@ var (
 // run needs to continue a session without re-planning — the session id,
 // the repo and prompt the run was given, the provider name, the plan
 // steps, the per-step results, the conversation messages of a
-// conversational session (T2, S4), the last completed index (-1 when no
-// step has completed) and the run status.
+// conversational session (T2, S4), the honest turn cards (wave 6, S1/S2),
+// the last completed index (-1 when no step has completed) and the run
+// status.
 //
 // Invariant maintained by the loop: Results carries exactly the completed
 // steps — len(Results) == LastCompleted+1 (empty when LastCompleted < 0).
@@ -92,7 +93,46 @@ type Record struct {
 	// JSON shape and stays a valid record — the existing fields and their
 	// shape are unchanged.
 	Messages []Message `json:"messages,omitempty"`
-	Status   string    `json:"status"`
+	// Cards carries the honest turn cards of the session (wave 6, S1/S2):
+	// one structured card per proposed command — the command, the phase
+	// (proposed|executed|denied|failed), the verified flag, the exit code
+	// when known, the bounded output and the reason — collected across the
+	// session's turns, oldest first. Persisted so GET /api/transcript serves
+	// the whole session's cards after a restart. Additive: the field is
+	// omitempty, so a record without cards keeps its exact JSON shape.
+	Cards  []Card `json:"cards,omitempty"`
+	Status string `json:"status"`
+}
+
+// Card is one honest turn card persisted in a session record (wave 6,
+// S1/S2): what was proposed and what came out. The session package owns the
+// durable shape; the agent package's TurnCard is the loop's live form and
+// the serve layer renders the pinned wire shape from it.
+//
+// Honesty: Phase is "proposed" (proposed, not executed), "executed" (guard
+// allowed and the command really ran), "denied" (the guard denied; Reason
+// names the rule) or "failed" (ran and exited non-zero, or the sandbox
+// failed; ExitCode is set when known). Verified is true ONLY when the guard
+// allowed, the command really ran and exited 0 — never for a proposal, a
+// denial, a failure or an unknown outcome. Output is bounded (truncated
+// honestly with a visible marker when long).
+type Card struct {
+	// Command is the command line that was proposed.
+	Command string `json:"command"`
+	// Phase is the honest phase: proposed|executed|denied|failed.
+	Phase string `json:"phase"`
+	// Verified is true ONLY when the guard allowed, the command really ran
+	// and exited 0.
+	Verified bool `json:"verified"`
+	// ExitCode is the observed exit code when known; nil (omitted, never
+	// null) when unknown.
+	ExitCode *int `json:"exitCode,omitempty"`
+	// Output is the observed output, bounded and truncated honestly with a
+	// visible marker when long; empty when nothing ran.
+	Output string `json:"output"`
+	// Reason names the guard rule on a denial, the failure on a failed card
+	// or why an outcome is unverified; empty for a verified execution.
+	Reason string `json:"reason"`
 }
 
 // Message is one turn of the conversation persisted in a session record
