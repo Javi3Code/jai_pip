@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -114,6 +116,56 @@ func TestGetTranscriptMalformedSessionIs400(t *testing.T) {
 				t.Errorf("failure body carries messages: %v", body)
 			}
 		})
+	}
+}
+
+// TestGetTranscriptReservedModelSelectionIDIs400 pins the reserved-id guard:
+// the session record store reserves the id "model-selection" because that id
+// would name the persisted model selection file
+// (<session-dir>/model-selection.json), not a session record. GET
+// /api/transcript?session=model-selection must therefore answer 400 with
+// exitCode 1 even when the selection file exists, never reading or reporting
+// that file as a session record, and the rejected request leaves the stored
+// selection untouched.
+func TestGetTranscriptReservedModelSelectionIDIs400(t *testing.T) {
+	stateDir := t.TempDir()
+	selectionPath := filepath.Join(stateDir, "model-selection.json")
+	if err := os.WriteFile(selectionPath, []byte(`{"model":"qwen4"}`), 0o644); err != nil {
+		t.Fatalf("seed selection: %v", err)
+	}
+	h, err := New(Options{
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   &serveConversationProvider{replies: []string{"Hola."}},
+		Resolver:   "stub",
+		SessionDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := get(t, h, http.MethodGet, "/api/transcript?session=model-selection")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body: %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeJSONMap(t, rec.Body.Bytes())
+	if body["ok"] != false || body["exitCode"] != float64(1) {
+		t.Errorf("body = %v, want ok=false exitCode=1", body)
+	}
+	if msg, _ := body["error"].(string); !strings.Contains(msg, "invalid session id") {
+		t.Errorf("error = %q, want the invalid session id rejection", msg)
+	}
+	if _, has := body["messages"]; has {
+		t.Errorf("failure body carries messages: %v", body)
+	}
+	if _, has := body["session"]; has {
+		t.Errorf("failure body carries session: %v", body)
+	}
+	got, err := os.ReadFile(selectionPath)
+	if err != nil {
+		t.Fatalf("read selection: %v", err)
+	}
+	if string(got) != `{"model":"qwen4"}` {
+		t.Errorf("rejected request changed the selection file: %q", string(got))
 	}
 }
 

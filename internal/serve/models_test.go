@@ -2,6 +2,7 @@ package serve
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -268,6 +269,100 @@ func TestPostModelValidatesAgainstLiveCatalogueAndPersists(t *testing.T) {
 	}
 	if !strings.Contains(string(got), `"qwen4"`) {
 		t.Errorf("failing catalogue changed selection file: %q", string(got))
+	}
+}
+
+// findModelSelectionFile returns the first <session-dir>/model-selection.json
+// found under root ("" when none exists): the no-persistence assertions walk
+// the directories a handler could have written into.
+func findModelSelectionFile(t *testing.T, root string) string {
+	t.Helper()
+	found := ""
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && d.Name() == "model-selection.json" && found == "" {
+			found = path
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	return found
+}
+
+// TestPostModelWithoutSessionDirAnswers200AndPersistsNothing pins the
+// no-persistence case: with no session dir declared (neither
+// Options.SessionDir nor PIP_SESSION_DIR), POST /api/model validates the id
+// against the live catalogue, answers 200, switches the active model, and
+// writes no model-selection.json anywhere — a fresh handler still resolves
+// the server default ("").
+func TestPostModelWithoutSessionDirAnswers200AndPersistsNothing(t *testing.T) {
+	fakeDir := installFakeOmlx(t, liveModelsFixture, 0, "", `{"model":"qwen4","text":"Hola."}`)
+	// Undeclared session dir: the env names no state location either.
+	t.Setenv("PIP_SESSION_DIR", "")
+	repo, err := filepath.Abs(fixtureRepo)
+	if err != nil {
+		t.Fatalf("resolve fixture repo: %v", err)
+	}
+	// The process working directory is a scratch dir so a stray write to "."
+	// is observable instead of landing in the repository.
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	newHandler := func() http.Handler {
+		t.Helper()
+		h, err := New(Options{
+			Dist:     t.TempDir(),
+			Repo:     repo,
+			Provider: &serveConversationProvider{replies: []string{"Hola."}},
+			Resolver: "stub",
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		return h
+	}
+	h := newHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/model", strings.NewReader(`{"model":"qwen4"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeJSONMap(t, rec.Body.Bytes())
+	if body["ok"] != true || body["active"] != "qwen4" {
+		t.Errorf("body = %v, want ok=true active=qwen4", body)
+	}
+	if len(body) != 2 {
+		t.Errorf("success keys = %v, want exactly [ok active]", body)
+	}
+
+	// The switch is live on the serving handler.
+	rec = get(t, h, http.MethodGet, "/api/models")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/models: status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if got := decodeJSONMap(t, rec.Body.Bytes())["active"]; got != "qwen4" {
+		t.Errorf("active after switch = %v, want qwen4", got)
+	}
+
+	// Nothing persisted: no model-selection.json in any directory the handler
+	// could have reached, and a fresh handler resolves the server default.
+	for _, root := range []string{cwd, fakeDir} {
+		if path := findModelSelectionFile(t, root); path != "" {
+			t.Errorf("POST /api/model without a session dir persisted %s", path)
+		}
+	}
+	h2 := newHandler()
+	rec = get(t, h2, http.MethodGet, "/api/models")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fresh GET /api/models: status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if got := decodeJSONMap(t, rec.Body.Bytes())["active"]; got != "" {
+		t.Errorf("fresh handler active = %v, want empty (nothing was persisted)", got)
 	}
 }
 
