@@ -55,8 +55,8 @@ func TestServePersistsSessionStateUnderCancelHandle(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("response is not valid JSON: %v", err)
 	}
-	if len(body) != 4 {
-		t.Errorf("response keys = %v, want exactly [ok response exitCode session] (frozen family + additive session)", body)
+	if len(body) != 5 {
+		t.Errorf("response keys = %v, want exactly [ok response exitCode session messages] (frozen family + additive session and messages)", body)
 	}
 	if body["session"] != "sess-persist" {
 		t.Errorf("session = %v, want the run's session id", body["session"])

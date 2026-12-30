@@ -107,6 +107,33 @@ type JaiInferenceProvider struct {
 	// configured value. Empty is the honest none state — no reply has
 	// carried a model identity (or none was observed yet).
 	lastModel string
+
+	// selectedMu guards selectedModel: the declared model selection passed to
+	// the transport as `--model <ID>` (S2). `pip serve` switches it at
+	// runtime from a request handler, so it is read/written under this mutex;
+	// empty keeps the transport argv byte-identical to a run with no
+	// selection (the server default decides).
+	selectedMu sync.RWMutex
+	// selectedModel is the effective model id passed as --model; empty means
+	// no model flag is sent.
+	selectedModel string
+}
+
+// SetModel declares the model id passed to the transport as `--model <ID>`.
+// Empty clears the selection (the server default decides), keeping the
+// omlx-client argv byte-identical to a run without a model flag.
+func (p *JaiInferenceProvider) SetModel(model string) {
+	p.selectedMu.Lock()
+	p.selectedModel = strings.TrimSpace(model)
+	p.selectedMu.Unlock()
+}
+
+// ConfiguredModel returns the declared model selection (empty means the
+// server default decides).
+func (p *JaiInferenceProvider) ConfiguredModel() string {
+	p.selectedMu.RLock()
+	defer p.selectedMu.RUnlock()
+	return p.selectedModel
 }
 
 // limitedBuffer is a bytes.Buffer that ingests at most limit bytes: it
@@ -288,7 +315,13 @@ func (p *JaiInferenceProvider) chat(ctx context.Context, prompt string, extraArg
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, bin, append(append([]string{"chat"}, extraArgs...), "--envelope", prompt)...)
+	args := []string{"chat"}
+	if model := p.ConfiguredModel(); model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, extraArgs...)
+	args = append(args, "--envelope", prompt)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	var stdout limitedBuffer
 	stdout.limit = maxReplyBytes
 	var stderr bytes.Buffer

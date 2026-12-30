@@ -148,7 +148,7 @@ func (s *Store) Dir() string {
 // guard keeps a client-supplied session id (the serve cancel handle) from
 // escaping the state directory.
 func validSessionID(id string) bool {
-	if id == "" || id == "." || id == ".." {
+	if id == "" || id == "." || id == ".." || id == modelSelectionID {
 		return false
 	}
 	if strings.ContainsRune(id, '/') || strings.ContainsRune(id, filepath.Separator) {

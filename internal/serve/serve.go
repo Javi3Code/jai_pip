@@ -440,6 +440,14 @@ type Options struct {
 	// TTSTimeout bounds the upstream TTS call (default 5m — a generous
 	// bound covering cold local model loads/swaps; CLI: -tts-timeout).
 	TTSTimeout time.Duration
+	// Model is the -model flag model selection passed to the omlx-client
+	// transport as `--model <ID>` (S2). Precedence: this flag > the persisted
+	// <session-dir>/model-selection.json > "" (the server default decides).
+	Model string
+	// ModelBin is the omlx-client binary path used to list the live model
+	// catalogue (`omlx-client models --json`). Empty falls back to the
+	// JaiInferenceProvider binary path, then omlx-client from PATH.
+	ModelBin string
 }
 
 // Server is the pip serve HTTP handler.
@@ -447,6 +455,12 @@ type Server struct {
 	opts  Options
 	files http.Handler
 	runs  *runRegistry
+
+	// modelMu guards activeModel: the effective model id (S2), read/written
+	// under the mutex because POST /api/model switches it from request
+	// handlers while requests read it.
+	modelMu     sync.RWMutex
+	activeModel string
 }
 
 // New builds the serve handler. It validates the wiring at construction
@@ -481,7 +495,22 @@ func New(opts Options) (http.Handler, error) {
 	if opts.TTSTimeout <= 0 {
 		opts.TTSTimeout = DefaultTTSTimeout
 	}
-	return &Server{opts: opts, files: http.FileServer(http.Dir(opts.Dist)), runs: newRunRegistry()}, nil
+	s := &Server{opts: opts, files: http.FileServer(http.Dir(opts.Dist)), runs: newRunRegistry()}
+	// Effective model selection (S2): -model flag > persisted
+	// <session-dir>/model-selection.json > "" (server default).
+	dir := opts.SessionDir
+	if dir == "" {
+		dir = os.Getenv("PIP_SESSION_DIR")
+	}
+	active := strings.TrimSpace(opts.Model)
+	if active == "" && dir != "" {
+		if persisted, err := session.LoadModelSelection(dir); err == nil {
+			active = persisted
+		}
+	}
+	s.activeModel = active
+	applyProviderModel(opts.Provider, active)
+	return s, nil
 }
 
 // ServeHTTP routes the exposed surfaces: POST /api/prompt runs the mini
@@ -490,8 +519,10 @@ func New(opts Options) (http.Handler, error) {
 // /api/sessions/discard deletes a session's record file, POST /api/stt
 // bridges a wav capture to the STT upstream, POST /api/tts bridges
 // response text to the TTS upstream, GET /api/gadgets lists the repo's
-// faust-declared gadget connectors, and GET / and static assets serve the
-// dist directory. Everything else is 404.
+// faust-declared gadget connectors, GET /api/models lists the live
+// chat-capable model catalogue, POST /api/model validates and persists a
+// model switch, GET /api/transcript renders a session's conversation, and
+// GET / and static assets serve the dist directory. Everything else is 404.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/prompt":
@@ -536,6 +567,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleGadgets(w, r)
+	case r.URL.Path == "/api/models":
+		if r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleModels(w, r)
+	case r.URL.Path == "/api/model":
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleModel(w, r)
+	case r.URL.Path == "/api/transcript":
+		if r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleTranscript(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/"):
 		http.NotFound(w, r)
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
@@ -583,11 +632,12 @@ type promptRequest struct {
 // {ok, response|error, exitCode} family stays exact: a success carries no
 // "error" key, a failure carries no "response" or "session" key.
 type promptResponse struct {
-	OK       bool   `json:"ok"`
-	Response string `json:"response,omitempty"`
-	Session  string `json:"session,omitempty"`
-	Error    string `json:"error,omitempty"`
-	ExitCode int    `json:"exitCode"`
+	OK       bool                 `json:"ok"`
+	Response string               `json:"response,omitempty"`
+	Session  string               `json:"session,omitempty"`
+	Messages *[]transcriptMessage `json:"messages,omitempty"`
+	Error    string               `json:"error,omitempty"`
+	ExitCode int                  `json:"exitCode"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, body promptResponse) {
@@ -902,10 +952,17 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	// turn ends on the reply without a proposal, and that answer is what the
 	// user reads — never the deterministic report. The frozen envelope shape
 	// and its status codes stay exactly as they are.
+	// Additive optional "messages": the turns this turn added (user,
+	// assistant, observation) in the transcript entry shape.
+	messages := make([]transcriptMessage, 0, len(rep.Messages))
+	for _, m := range rep.Messages {
+		messages = append(messages, transcriptMessage{Role: m.Role, Text: m.Text})
+	}
 	writeJSON(w, http.StatusOK, promptResponse{
 		OK:       true,
 		Response: rep.Answer,
 		Session:  sessionID,
+		Messages: &messages,
 		ExitCode: 0,
 	})
 }

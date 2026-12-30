@@ -2,7 +2,7 @@
 // loop on a repo and prints the model's answer to stdout, and carries the faust
 // config expertise flow as the `config` subcommand.
 //
-// Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
+// Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-model <id>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]
 //
 //	pip config -repo <path> [-faust-bin <path>]
 //	pip resume [flags] <session-id>
@@ -32,7 +32,8 @@
 // loop's honest error, never a silent fallback. It binds loopback by
 // default (127.0.0.1:8798) and exposes only these routes: POST /api/prompt,
 // POST /api/stt, POST /api/tts, GET /api/gadgets, GET /api/sessions,
-// POST /api/cancel and POST /api/sessions/discard.
+// POST /api/cancel and POST /api/sessions/discard, GET /api/models,
+// POST /api/model and GET /api/transcript.
 //
 // The session management surface adds GET /api/sessions — lists the durable
 // session records in the declared session state directory, most recently
@@ -266,10 +267,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	repo := fs.String("repo", "", "path to the working repo")
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
+	modelFlag := fs.String("model", "", "model id passed to the omlx-client transport as --model (precedence: this flag > persisted model-selection.json > server default)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
+		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-model <id>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip resume [flags] <session-id>")
 		fmt.Fprintln(stderr, "       pip preset show [-preset <path>]")
@@ -278,7 +280,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "       pip trust record --out <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip trust verify --manifest <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip fathom discover [-fathom-bin <path>] [-timeout <dur>]")
-		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
+		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] [-model <id>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the model's answer to")
 		fmt.Fprintln(stderr, "stdout: the prompt turn is a normal conversational agent turn — the model")
@@ -366,6 +368,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "(-stt-url, default http://127.0.0.1:8082; see `pip serve -h`).")
 		fmt.Fprintln(stderr, "POST /api/tts bridges response text to the host's omlx TTS upstream")
 		fmt.Fprintln(stderr, "(-tts-url, default http://127.0.0.1:8082; see `pip serve -h`).")
+		fmt.Fprintln(stderr, "The model selector surface: GET /api/models lists the chat-capable models")
+		fmt.Fprintln(stderr, "the local endpoint really serves (omlx-client models --json, fail-closed);")
+		fmt.Fprintln(stderr, "POST /api/model validates a switch against that live catalogue and persists")
+		fmt.Fprintln(stderr, "it in <session-dir>/model-selection.json; GET /api/transcript?session=<id>")
+		fmt.Fprintln(stderr, "renders the session's persisted conversation. The effective model resolves by")
+		fmt.Fprintln(stderr, "precedence: -model flag > persisted file > server default, and is passed to")
+		fmt.Fprintln(stderr, "the transport as --model <ID>.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Exit codes:")
 		fmt.Fprintln(stderr, "  0  ok")
@@ -429,6 +438,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	applyRunPreset(p, declaredPresetPath)
+
+	// Model selection (S2): -model flag > persisted model-selection.json in
+	// the session state directory > "" (the server default decides). The
+	// selection rides into the jai_inference transport as `--model <ID>`.
+	applyRunModel(p, resolveEffectiveModel(*modelFlag, serve.ResolveSessionDir("")))
 
 	// The trust verification declaration (S4): the resolved trust adapter
 	// plus the manifest declared by env PIP_TRUST_MANIFEST — read at run
@@ -530,9 +544,12 @@ func writeAnswer(w io.Writer, answer string) {
 // loop once per prompt, same wiring as `pip -prompt`), POST /api/stt (the
 // STT gadget bridge: a multipart wav capture forwarded to the host's omlx
 // STT upstream), POST /api/tts (the TTS bridge: response text forwarded to
-// the host's omlx TTS upstream, wav bytes out) and GET /api/gadgets (the
+// the host's omlx TTS upstream, wav bytes out), GET /api/gadgets (the
 // faust-declared gadget connector list: a read-only surface resolved through
-// the faust public reads with honest grant status — PIP never grants there).
+// the faust public reads with honest grant status — PIP never grants there),
+// GET /api/models (the live chat-capable model catalogue), POST /api/model
+// (a live-validated, persisted model switch) and GET /api/transcript (the
+// session's persisted conversation).
 // Exit 0 while the server runs, 1 on usage error (including an unregistered
 // declared connector), 2 when the server cannot start or dies.
 func runServe(args []string, stdout, stderr io.Writer) int {
@@ -548,10 +565,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	repo := fs.String("repo", "", "path to the working repo the prompt loop runs against")
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
+	modelFlag := fs.String("model", "", "model id passed to the omlx-client transport as --model (precedence: this flag > persisted model-selection.json > server default)")
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
+		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] [-model <id>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Serves the built web prompt shell (the -dist directory) and bridges the")
 		fmt.Fprintln(stderr, "browser to the agent loop: POST /api/prompt with body {\"prompt\": \"<text>\"}")
@@ -622,6 +640,20 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "prompt continues it — never a fake resume, never a silently dropped")
 		fmt.Fprintln(stderr, "conversation. A client-supplied session id is validated at the boundary: an")
 		fmt.Fprintln(stderr, "invalid id is rejected with an honest 400 before the run registers.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "The model selector surface: GET /api/models lists the chat-capable models")
+		fmt.Fprintln(stderr, "the local endpoint really serves (omlx-client models --json; the catalogue is")
+		fmt.Fprintln(stderr, "fail-closed — an unreadable/unparseable catalogue answers 502 exitCode 2,")
+		fmt.Fprintln(stderr, "never a silent default list), and POST /api/model validates a switch against")
+		fmt.Fprintln(stderr, "that live catalogue (400 exitCode 1 for an empty, unknown or non-chat id;")
+		fmt.Fprintln(stderr, "502 exitCode 2 when the catalogue cannot be read) and persists it in")
+		fmt.Fprintln(stderr, "<session-dir>/model-selection.json. The effective model resolves by")
+		fmt.Fprintln(stderr, "precedence: -model flag > persisted file > server default (empty), and is")
+		fmt.Fprintln(stderr, "passed to the transport as --model <ID>. GET /api/transcript?session=<id>")
+		fmt.Fprintln(stderr, "renders the session's persisted conversation (200 with messages: [] for a")
+		fmt.Fprintln(stderr, "session with no record yet; 400 exitCode 1 for a malformed session id); the")
+		fmt.Fprintln(stderr, "POST /api/prompt success body carries the additive optional \"messages\" field")
+		fmt.Fprintln(stderr, "with the messages this turn added.")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "The machine-scoped preset resolves by declaration (-preset > env")
 		fmt.Fprintln(stderr, "PIP_PRESET_FILE > the gitignored local default): an instanced preset rides")
@@ -730,6 +762,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		TTSURL:     *ttsURL,
 		STTTimeout: *sttTimeout,
 		TTSTimeout: *ttsTimeout,
+		Model:      *modelFlag,
 	}
 	handler, err := serve.New(opts)
 	if err != nil {
@@ -1075,6 +1108,29 @@ func resolveServePresetPath(flagValue string) (string, error) {
 func applyRunPreset(p agent.Provider, presetPath string) {
 	if jp, ok := p.(*provider.JaiInferenceProvider); ok {
 		jp.PresetPath = presetPath
+	}
+}
+
+// resolveEffectiveModel applies the model selection precedence (S2): the
+// -model flag beats the persisted <session-dir>/model-selection.json, which
+// beats "" (the server default decides). A missing or unreadable selection
+// file degrades to "" — never an invented selection.
+func resolveEffectiveModel(flagValue, sessionDir string) string {
+	if m := strings.TrimSpace(flagValue); m != "" {
+		return m
+	}
+	if persisted, err := session.LoadModelSelection(sessionDir); err == nil {
+		return persisted
+	}
+	return ""
+}
+
+// applyRunModel wires the effective model selection into the provider's
+// injectable seam (`--model <ID>` on the omlx-client transport); connectors
+// without a model seam stay inert.
+func applyRunModel(p agent.Provider, model string) {
+	if jp, ok := p.(*provider.JaiInferenceProvider); ok {
+		jp.SetModel(model)
 	}
 }
 

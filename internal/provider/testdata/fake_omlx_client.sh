@@ -27,6 +27,21 @@ dir="${FAKE_OMLX_DIR:?FAKE_OMLX_DIR not set}"
 printf '%s' "$*" | tr '\n' ' ' >> "$dir/calls.log"
 printf '\n' >> "$dir/calls.log"
 cmd="$1"
+if [ "$cmd" = "models" ]; then
+	# Canned `models --json` catalogue: models.out is stdout, models.exit the
+	# exit status (default 0), models.err optional stderr. Missing models.out
+	# fails honestly (the fake never invents a catalogue).
+	if [ -f "$dir/models.err" ]; then
+		cat "$dir/models.err" >&2
+	fi
+	if [ -f "$dir/models.out" ]; then
+		cat "$dir/models.out"
+	else
+		echo "fake omlx-client: models.out not set" >&2
+		exit 1
+	fi
+	exit "$(cat "$dir/models.exit" 2>/dev/null || echo 0)"
+fi
 if [ "$cmd" = "chat" ]; then
 	if [ -f "$dir/chat.sleep" ]; then
 		sleep "$(cat "$dir/chat.sleep")" </dev/null >/dev/null 2>&1

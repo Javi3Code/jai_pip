@@ -111,8 +111,8 @@ func TestPromptSuccessReturnsSessionIDAdditively(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("response is not valid JSON: %v", err)
 	}
-	if len(body) != 4 {
-		t.Errorf("response keys = %v, want exactly [ok response exitCode session] (additive session)", body)
+	if len(body) != 5 {
+		t.Errorf("response keys = %v, want exactly [ok response exitCode session messages] (additive session and messages)", body)
 	}
 	if body["session"] != "sess-echo" {
 		t.Errorf("session = %v, want the client-supplied id echoed back", body["session"])

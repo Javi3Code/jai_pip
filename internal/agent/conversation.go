@@ -154,6 +154,10 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 	// contract and the memory block; the user message is the prompt.
 	system := conversationSystemPrompt(contract, memoryContext)
 	messages := []Message{{Role: "user", Text: prompt}}
+	// turnStart is the index of the first message this turn added: prior
+	// history loaded from the durable record sits before it, so the
+	// additive Report.Messages carries only the new turns.
+	turnStart := 0
 	// Continuing a session (T2, S4): when the session id already has a
 	// durable record carrying a persisted conversation, the prior
 	// conversation messages ride in as history before the new user turn —
@@ -169,7 +173,9 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 	// writes repair the record).
 	if st != nil && sessionID != "" {
 		if rec, err := st.Load(sessionID); err == nil {
-			messages = append(fromSessionMessages(rec.Messages), Message{Role: "user", Text: prompt})
+			prior := fromSessionMessages(rec.Messages)
+			turnStart = len(prior)
+			messages = append(append([]Message(nil), prior...), Message{Role: "user", Text: prompt})
 		}
 	}
 	persistState(st, stateRecord(sessionID, rep, -1, nil, toSessionMessages(messages), session.StatusRunning))
@@ -240,6 +246,7 @@ func conversationalTurn(ctx context.Context, prompt, repo string, p Provider, co
 				"steps":       len(rep.Plan),
 				"duration_ms": durationMS(loopStart),
 			})
+			rep.Messages = append([]Message(nil), messages[turnStart:]...)
 			persistState(st, stateRecord(sessionID, rep, recordLastCompleted, append([]string(nil), rep.Results[:recordLastCompleted+1]...), toSessionMessages(messages), session.StatusCompleted))
 			return rep, nil
 		}

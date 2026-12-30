@@ -230,6 +230,11 @@ type Report struct {
 	// plan/act run and for a failed or cancelled conversational turn, so
 	// Render stays byte-identical for every run without an answer.
 	Answer string
+	// Messages is the conversation turns this run added (S1): the new user
+	// prompt, assistant replies and harness observations — never the prior
+	// history of a continued session. Additive: Render does not print it and
+	// a plan/act run leaves it nil, keeping existing reports byte-identical.
+	Messages []Message
 }
 
 // Render formats the report as stable, deterministic text.
