@@ -268,10 +268,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	modelFlag := fs.String("model", "", "model id passed to the omlx-client transport as --model (precedence: this flag > persisted model-selection.json > server default)")
+	openaiURL, openaiTimeout := openAICompatFlags(fs)
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-model <id>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
+		fmt.Fprintln(stderr, "Usage: pip -prompt <text> -repo <path> [-provider <connector>] [-model <id>] [-openai-url <url>] [-openai-timeout <dur>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "       pip config -repo <path> [-faust-bin <path>]")
 		fmt.Fprintln(stderr, "       pip resume [flags] <session-id>")
 		fmt.Fprintln(stderr, "       pip preset show [-preset <path>]")
@@ -280,7 +281,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "       pip trust record --out <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip trust verify --manifest <manifest> [-repo <path>]")
 		fmt.Fprintln(stderr, "       pip fathom discover [-fathom-bin <path>] [-timeout <dur>]")
-		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] [-model <id>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
+		fmt.Fprintln(stderr, "       pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] [-model <id>] [-openai-url <url>] [-openai-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Runs the provider-agnostic mini loop and prints the model's answer to")
 		fmt.Fprintln(stderr, "stdout: the prompt turn is a normal conversational agent turn — the model")
@@ -294,6 +295,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "jai_inference); the loop speaks only the provider interface. The default")
 		fmt.Fprintln(stderr, "connector resolves to jai-inference's omlx-client transport; when")
 		fmt.Fprintln(stderr, "omlx-client is unavailable the run fails honestly with exit 2.")
+		fmt.Fprintln(stderr, "The openai_compat connector speaks a local OpenAI-compatible endpoint:")
+		fmt.Fprintln(stderr, "-openai-url (env PIP_OPENAI_URL) is required for it — resolving")
+		fmt.Fprintln(stderr, "openai_compat without a URL is a usage error (exit 1); -openai-timeout")
+		fmt.Fprintln(stderr, "(default 5m0s) bounds each call and must be positive. Its catalogue is")
+		fmt.Fprintln(stderr, "GET <base>/models (the base may end in /v1 or not) and chat is POST")
+		fmt.Fprintln(stderr, "<base>/v1/chat/completions, with no auth header and no cloud.")
 		fmt.Fprintln(stderr, "The declared adapter set declares the jai_org family: memory over Rhizoma's")
 		fmt.Fprintln(stderr, "public `rhiz` CLI (env PIP_MEMORY_ADAPTER, default rhizoma) and trust over")
 		fmt.Fprintln(stderr, "jai_istari (env PIP_TRUST_ADAPTER), replaceable by declaration alone; an")
@@ -404,6 +411,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return 1
 	}
+	if *openaiTimeout <= 0 {
+		fmt.Fprintf(stderr, "pip: -openai-timeout must be a positive duration, got %s\n", *openaiTimeout)
+		fs.Usage()
+		return 1
+	}
 
 	// Declare the adapter set: the -provider flag wins over env
 	// PIP_PROVIDER, which wins over the default name; the memory and trust
@@ -429,6 +441,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	p := resolved.Provider
+	if err := configureOpenAICompat(p, *openaiURL, *openaiTimeout); err != nil {
+		fmt.Fprintf(stderr, "pip: %v\n", err)
+		fs.Usage()
+		return 1
+	}
 
 	// The machine-scoped preset (PIP-13, S2): the same declaration as the
 	// `pip preset` family — the -preset flag, over env PIP_PRESET_FILE, over
@@ -609,10 +626,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	modelFlag := fs.String("model", "", "model id passed to the omlx-client transport as --model (precedence: this flag > persisted model-selection.json > server default)")
+	openaiURL, openaiTimeout := openAICompatFlags(fs)
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] [-model <id>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
+		fmt.Fprintln(stderr, "Usage: pip serve [-addr <host:port>] [-dist <dir>] [-session-dir <dir>] [-stt-url <url>] [-tts-url <url>] [-stt-timeout <dur>] [-tts-timeout <dur>] [-model <id>] [-openai-url <url>] [-openai-timeout <dur>] -repo <path> [-provider <connector>] [-resolver faust|stub] [-faust-bin <path>] [-preset <path>]")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Serves the built web prompt shell (the -dist directory) and bridges the")
 		fmt.Fprintln(stderr, "browser to the agent loop: POST /api/prompt with body {\"prompt\": \"<text>\"}")
@@ -689,8 +707,15 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "conversation. A client-supplied session id is validated at the boundary: an")
 		fmt.Fprintln(stderr, "invalid id is rejected with an honest 400 before the run registers.")
 		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "The openai_compat connector serves a local OpenAI-compatible endpoint with")
+		fmt.Fprintln(stderr, "-openai-url (env PIP_OPENAI_URL; required for openai_compat — resolving")
+		fmt.Fprintln(stderr, "it without a URL is a usage error) and -openai-timeout (default 5m0s,")
+		fmt.Fprintln(stderr, "must be positive); its catalogue is GET <base>/models and its chat is")
+		fmt.Fprintln(stderr, "POST <base>/v1/chat/completions, no auth header and no cloud.")
+		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "The model selector surface: GET /api/models lists the chat-capable models")
-		fmt.Fprintln(stderr, "the local endpoint really serves (omlx-client models --json; the catalogue is")
+		fmt.Fprintln(stderr, "the local endpoint really serves (omlx-client models --json for")
+		fmt.Fprintln(stderr, "jai_inference, or GET <base>/models for the openai_compat connector; the catalogue is")
 		fmt.Fprintln(stderr, "fail-closed — an unreadable/unparseable catalogue answers 502 exitCode 2,")
 		fmt.Fprintln(stderr, "never a silent default list), and POST /api/model validates a switch against")
 		fmt.Fprintln(stderr, "that live catalogue (400 exitCode 1 for an empty, unknown or non-chat id;")
@@ -762,6 +787,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return 1
 	}
+	if *openaiTimeout <= 0 {
+		fmt.Fprintf(stderr, "pip serve: -openai-timeout must be a positive duration, got %s\n", *openaiTimeout)
+		fs.Usage()
+		return 1
+	}
 
 	// Declare the adapter set with the same precedence as the mini loop:
 	// the -provider flag wins over env PIP_PROVIDER, which wins over the
@@ -783,6 +813,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	p := resolved.Provider
+	if err := configureOpenAICompat(p, *openaiURL, *openaiTimeout); err != nil {
+		fmt.Fprintf(stderr, "pip serve: %v\n", err)
+		fs.Usage()
+		return 1
+	}
 
 	// The machine-scoped preset (PIP-13, S2; liveness R4-002/S4): the same
 	// declaration as `pip -prompt` (-preset > env PIP_PRESET_FILE > the
@@ -891,10 +926,11 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 	resolver := fs.String("resolver", "faust", "contract resolver: faust (production) or stub (tests/determinism)")
 	providerFlag := fs.String("provider", provider.DefaultName, "declared provider connector (default: jai_inference; env PIP_PROVIDER)")
 	modelFlag := fs.String("model", "", "model id passed to the omlx-client transport as --model (precedence: this flag > persisted model-selection.json > server default)")
+	openaiURL, openaiTimeout := openAICompatFlags(fs)
 	faustBin := fs.String("faust-bin", os.Getenv("PIP_FAUST_BIN"), "jai_faust binary path (default: env PIP_FAUST_BIN, then PATH)")
 	declaredPreset := presetFlag(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: pip resume [-model <id>] [flags] <session-id>")
+		fmt.Fprintln(stderr, "Usage: pip resume [-model <id>] [-openai-url <url>] [-openai-timeout <dur>] [flags] <session-id>")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Rehydrates a persisted session record (env PIP_SESSION_DIR) and continues it:")
 		fmt.Fprintln(stderr, "steps at or below the last completed index are skipped (their observations")
@@ -914,6 +950,11 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "The model selection resolves exactly as in `pip -prompt` (-model flag >")
 		fmt.Fprintln(stderr, "persisted <session-dir>/model-selection.json > server default); a corrupt or")
 		fmt.Fprintln(stderr, "unreadable selection file warns on stderr and falls back to the default.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "The openai_compat connector resolves its local endpoint from -openai-url")
+		fmt.Fprintln(stderr, "(env PIP_OPENAI_URL; required for openai_compat — resolving it without a")
+		fmt.Fprintln(stderr, "URL is a usage error) and bounds each call with -openai-timeout (default")
+		fmt.Fprintln(stderr, "5m0s, must be positive).")
 		fmt.Fprintln(stderr, "")
 		fmt.Fprintln(stderr, "Resuming a record with no plan (a conversational session record) is an honest")
 		fmt.Fprintln(stderr, "named error (exit 1): there are no plan steps to re-run, so the refusal never")
@@ -945,6 +986,11 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		fs.Usage()
 		return 1
 	}
+	if *openaiTimeout <= 0 {
+		fmt.Fprintf(stderr, "pip resume: -openai-timeout must be a positive duration, got %s\n", *openaiTimeout)
+		fs.Usage()
+		return 1
+	}
 
 	// Declare the adapter set with the same precedence as the mini loop:
 	// the -provider flag wins over env PIP_PROVIDER, which wins over the
@@ -964,6 +1010,11 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	p := resolved.Provider
+	if err := configureOpenAICompat(p, *openaiURL, *openaiTimeout); err != nil {
+		fmt.Fprintf(stderr, "pip resume: %v\n", err)
+		fs.Usage()
+		return 1
+	}
 
 	// The machine-scoped preset (PIP-13, S2): the same declaration and the
 	// same honesty as `pip -prompt` and `pip serve` — the -preset flag, over
@@ -1251,12 +1302,35 @@ func resolveEffectiveModel(flagValue, sessionDir string, stderr io.Writer) strin
 }
 
 // applyRunModel wires the effective model selection into the provider's
-// injectable seam (`--model <ID>` on the omlx-client transport); connectors
+// injectable SetModel seam (`--model <ID>` on the omlx-client transport, or
+// the chat body's "model" on the openai_compat connector); connectors
 // without a model seam stay inert.
 func applyRunModel(p agent.Provider, model string) {
-	if jp, ok := p.(*provider.JaiInferenceProvider); ok {
-		jp.SetModel(model)
+	if ms, ok := p.(interface{ SetModel(string) }); ok {
+		ms.SetModel(model)
 	}
+}
+
+// openAICompatFlags registers the shared openai_compat connector flags on a
+// command's FlagSet: -openai-url (env PIP_OPENAI_URL; required when the
+// resolved connector is openai_compat) and -openai-timeout (default 5m0s,
+// must be positive).
+func openAICompatFlags(fs *flag.FlagSet) (*string, *time.Duration) {
+	url := fs.String("openai-url", os.Getenv(provider.OpenAICompatEnvVar), "base URL of the local OpenAI-compatible endpoint for the openai_compat connector (env PIP_OPENAI_URL; required for openai_compat)")
+	timeout := fs.Duration("openai-timeout", provider.DefaultOpenAICompatTimeout, "call timeout for the openai_compat endpoint — a generous bound covering cold local model loads (default 5m0s; must be positive)")
+	return url, timeout
+}
+
+// configureOpenAICompat wires the declared endpoint URL and timeout into the
+// openai_compat connector's seam; other declared connectors have no such seam
+// and the flags stay inert. A missing URL fails closed with the connector's
+// named error (a CLI usage error).
+func configureOpenAICompat(p agent.Provider, rawURL string, timeout time.Duration) error {
+	oc, ok := p.(*provider.OpenAICompatProvider)
+	if !ok {
+		return nil
+	}
+	return oc.Configure(rawURL, timeout)
 }
 
 // runPresetShow runs `pip preset show [-preset <path>]`: prints the

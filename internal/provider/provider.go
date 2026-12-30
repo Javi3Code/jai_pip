@@ -154,6 +154,14 @@ func Default() *Registry {
 		Name: DefaultName,
 		New:  func() agent.Provider { return &JaiInferenceProvider{} },
 	})
+	// The local OpenAI-compatible endpoint connector: a declared local
+	// endpoint (-openai-url / env PIP_OPENAI_URL) listed and selectable in
+	// the model selector. Resolving it without a URL fails closed as a CLI
+	// usage error; no auth header, no cloud.
+	mustRegister(r, Connector{
+		Name: OpenAICompatName,
+		New:  func() agent.Provider { return &OpenAICompatProvider{} },
+	})
 	return r
 }
 
