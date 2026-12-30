@@ -450,15 +450,14 @@ func toSessionMessages(msgs []Message) []session.Message {
 	}
 	out := make([]session.Message, len(msgs))
 	for i, m := range msgs {
-		text := m.Text
-		// Audit redaction (wave 7, S2): the observation text stored in the
-		// session record is redacted before it is persisted, with the
-		// visible marker. The live conversation (model history) keeps its
-		// text — the model needs the real observation — and user/assistant
-		// turns are not rewritten.
-		if m.Role == "observation" {
-			text, _ = redact.Redact(text)
-		}
+		// Audit redaction (wave 7, S2): every stored message copy in the
+		// persisted session record is redacted (all roles: user, assistant
+		// and observation), with the visible marker, so the record carries
+		// no credentials at all. The LIVE in-memory conversation used as
+		// model history keeps its text — the model needs what it was sent —
+		// and is never rewritten. On resume/continuation the stored
+		// (redacted, marked) copy is what replays; that is accepted.
+		text, _ := redact.Redact(m.Text)
 		out[i] = session.Message{Role: m.Role, Text: text}
 	}
 	return out

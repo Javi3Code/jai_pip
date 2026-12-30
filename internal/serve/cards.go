@@ -12,6 +12,7 @@ package serve
 
 import (
 	"github.com/Javi3Code/jai_pip/internal/agent"
+	"github.com/Javi3Code/jai_pip/internal/redact"
 	"github.com/Javi3Code/jai_pip/internal/session"
 )
 
@@ -66,6 +67,14 @@ func uncertainFields(uncertain bool, question string) (*bool, *string) {
 	return &u, q
 }
 
+// redactedString runs s through the pure credential redaction pass
+// (wave 7, S2): a secret-bearing card string carries the visible marker
+// on the wire too; non-secret text is byte-identical.
+func redactedString(s string) string {
+	out, _ := redact.Redact(s)
+	return out
+}
+
 // turnCardsFromAgent renders a turn's cards from the loop's report. An
 // empty slice renders nil: the additive "cards" key is absent (never
 // cards:null) and the frozen envelope stays byte-identical.
@@ -75,16 +84,17 @@ func turnCardsFromAgent(cards []agent.TurnCard) *[]turnCard {
 	}
 	out := make([]turnCard, len(cards))
 	for i, c := range cards {
-		uncertain, question := uncertainFields(c.Uncertain, c.Question)
+		question := redactedString(c.Question)
+		uncertain, questionPtr := uncertainFields(c.Uncertain, question)
 		out[i] = turnCard{
-			Command:   c.Command,
+			Command:   redactedString(c.Command),
 			Phase:     c.Phase,
 			Verified:  c.Verified,
 			ExitCode:  copyIntPtr(c.ExitCode),
-			Output:    c.Output,
-			Reason:    c.Reason,
+			Output:    redactedString(c.Output),
+			Reason:    redactedString(c.Reason),
 			Uncertain: uncertain,
-			Question:  question,
+			Question:  questionPtr,
 		}
 	}
 	return &out
@@ -100,16 +110,17 @@ func turnCardsFromRecord(cards []session.Card) *[]turnCard {
 	}
 	out := make([]turnCard, len(cards))
 	for i, c := range cards {
-		uncertain, question := uncertainFields(c.Uncertain, c.Question)
+		question := redactedString(c.Question)
+		uncertain, questionPtr := uncertainFields(c.Uncertain, question)
 		out[i] = turnCard{
-			Command:   c.Command,
+			Command:   redactedString(c.Command),
 			Phase:     c.Phase,
 			Verified:  c.Verified,
 			ExitCode:  copyIntPtr(c.ExitCode),
-			Output:    c.Output,
-			Reason:    c.Reason,
+			Output:    redactedString(c.Output),
+			Reason:    redactedString(c.Reason),
 			Uncertain: uncertain,
-			Question:  question,
+			Question:  questionPtr,
 		}
 	}
 	return &out
@@ -170,7 +181,7 @@ func sessionStepsFromCards(cards []session.Card) *[]sessionStep {
 	}
 	steps := make([]sessionStep, len(cards))
 	for i, c := range cards {
-		steps[i] = sessionStep{Index: i + 1, Command: c.Command, State: stepStateFromCard(c)}
+		steps[i] = sessionStep{Index: i + 1, Command: redactedString(c.Command), State: stepStateFromCard(c)}
 	}
 	return &steps
 }

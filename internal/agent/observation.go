@@ -244,14 +244,22 @@ func exitCodePtr(code int) *int { return &code }
 //   - a nil observation (the proposal never reached the act seam) is
 //     proposed/verified:false.
 func buildTurnCard(cmd string, snap observationSnapshot, actOut string, actErr error) (card TurnCard) {
-	card = TurnCard{Command: cmd}
-	// Audit redaction (wave 7, S2): the card output is redacted before it
-	// is stored (this covers both the live report card and the persisted
-	// session card, which is copied from it), with the visible marker; a
-	// non-secret output is byte-identical.
+	// Audit redaction (wave 7, S2): every string field of the card — the
+	// command, the output and the reason/question — is redacted before the
+	// card is stored or rendered on the wire, with the visible marker; a
+	// non-secret value stays byte-identical. This covers both the live
+	// report card and the persisted session card copied from it.
+	safeCmd, _ := redact.Redact(cmd)
+	card = TurnCard{Command: safeCmd}
 	defer func() {
 		if card.Output != "" {
 			card.Output, _ = redact.Redact(card.Output)
+		}
+		if card.Reason != "" {
+			card.Reason, _ = redact.Redact(card.Reason)
+		}
+		if card.Question != "" {
+			card.Question, _ = redact.Redact(card.Question)
 		}
 	}()
 	switch snap.guard {
@@ -260,7 +268,7 @@ func buildTurnCard(cmd string, snap observationSnapshot, actOut string, actErr e
 		card.Verified = false
 		card.Reason = snap.guardReason
 		if card.Reason == "" {
-			card.Reason = fmt.Sprintf("guard did not allow the command (%s)", cmd)
+			card.Reason = fmt.Sprintf("guard did not allow the command (%s)", safeCmd)
 		}
 		return card
 	case guardFailed:
@@ -268,14 +276,14 @@ func buildTurnCard(cmd string, snap observationSnapshot, actOut string, actErr e
 		card.Verified = false
 		card.Reason = snap.guardReason
 		if card.Reason == "" {
-			card.Reason = fmt.Sprintf("guard did not allow the command (%s)", cmd)
+			card.Reason = fmt.Sprintf("guard did not allow the command (%s)", safeCmd)
 		}
 		// Ask, don't guess (wave 7, S3): a fail-closed / unjudgeable rule or
 		// an unclassifiable verdict is never a plain denial — the owner is
 		// asked what to do. The proposal never executed and is never
 		// verified.
 		card.Uncertain = true
-		card.Question = uncertainQuestion(cmd)
+		card.Question = uncertainQuestion(safeCmd)
 		return card
 	case guardAllowed:
 		res := snap.exec
@@ -292,7 +300,7 @@ func buildTurnCard(cmd string, snap observationSnapshot, actOut string, actErr e
 					card.Reason = actErr.Error()
 				}
 				if card.Reason == "" {
-					card.Reason = fmt.Sprintf("execution failed (%s)", cmd)
+					card.Reason = fmt.Sprintf("execution failed (%s)", safeCmd)
 				}
 				return card
 			}

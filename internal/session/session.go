@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Javi3Code/jai_pip/internal/redact"
 )
 
 // The session record statuses (S3): a record is written at step boundaries
@@ -249,6 +251,16 @@ func (s *Store) Save(rec Record) error {
 		s.failures++
 		return fmt.Errorf("save: mkdir %s: %w", s.dir, err)
 	}
+	// Audit redaction (wave 7, S2): the persisted record carries no
+	// credentials at all — every stored string field (repo/prompt/provider,
+	// plan entries, results entries, every message text regardless of role,
+	// and every card string) is run through the pure redaction pass on a
+	// copy before it is marshalled, with the visible marker. Non-secret
+	// text is byte-identical. The live in-memory conversation used as model
+	// history keeps its text; on resume the stored (redacted, marked) copy
+	// is what replays — accepted behaviour. SessionID is never rewritten
+	// because it names the record file.
+	rec = redactRecord(rec)
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		s.failures++
@@ -405,4 +417,56 @@ func (s *Store) Failures() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.failures
+}
+
+// redactRecord returns a copy of rec with every persisted string field run
+// through the credential redaction pass (wave 7, S2). SessionID is kept
+// verbatim because it names the record file; phases, status, roles and
+// exit codes are non-secret enum/scalar fields and stay unchanged. Nil
+// slices stay nil so the record's exact JSON shape is preserved when the
+// fields are absent.
+func redactRecord(rec Record) Record {
+	out := rec
+	redactText := func(s string) string {
+		red, _ := redact.Redact(s)
+		return red
+	}
+	out.Repo = redactText(rec.Repo)
+	out.Prompt = redactText(rec.Prompt)
+	out.Provider = redactText(rec.Provider)
+	out.Status = redactText(rec.Status)
+	if rec.Plan != nil {
+		out.Plan = make([]string, len(rec.Plan))
+		for i, entry := range rec.Plan {
+			out.Plan[i] = redactText(entry)
+		}
+	}
+	if rec.Results != nil {
+		out.Results = make([]string, len(rec.Results))
+		for i, entry := range rec.Results {
+			out.Results[i] = redactText(entry)
+		}
+	}
+	if rec.Messages != nil {
+		out.Messages = make([]Message, len(rec.Messages))
+		for i, m := range rec.Messages {
+			out.Messages[i] = Message{Role: m.Role, Text: redactText(m.Text)}
+		}
+	}
+	if rec.Cards != nil {
+		out.Cards = make([]Card, len(rec.Cards))
+		for i, c := range rec.Cards {
+			c.Command = redactText(c.Command)
+			c.Phase = redactText(c.Phase)
+			c.Output = redactText(c.Output)
+			c.Reason = redactText(c.Reason)
+			c.Question = redactText(c.Question)
+			if c.ExitCode != nil {
+				code := *c.ExitCode
+				c.ExitCode = &code
+			}
+			out.Cards[i] = c
+		}
+	}
+	return out
 }

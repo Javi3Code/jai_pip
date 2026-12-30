@@ -165,3 +165,51 @@ func TestWireTurnCardJSONByteIdenticalWithoutNewFields(t *testing.T) {
 		t.Errorf("plain card JSON =\n%s\nwant the frozen wave-6 shape byte-identical:\n%s", raw, want)
 	}
 }
+
+// TestPromptCardCommandRedactedOnTheWire pins the wire side of the durable
+// redaction (wave 7, S2 follow-up): a secret-bearing proposal served in the
+// prompt response card and the transcript card carries the redacted command
+// with the visible marker, never the raw credential. Planted fake secret
+// only.
+func TestPromptCardCommandRedactedOnTheWire(t *testing.T) {
+	stateDir := t.TempDir()
+	secret := "fake-proposal-key-123456"
+	h, err := New(Options{
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   &serveConversationProvider{replies: []string{"PROPOSE CMD: echo API_KEY=" + secret, "Listo."}},
+		Resolver:   "stub",
+		SessionDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := postPrompt(t, h, `{"prompt":"hazlo","session":"sess-wire-cmd-redact"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	cards := cardsOf(t, rec.Body.Bytes())
+	if len(cards) != 1 {
+		t.Fatalf("cards = %+v, want one card", cards)
+	}
+	cmd, _ := cards[0]["command"].(string)
+	if !strings.Contains(cmd, "API_KEY=[REDACTED]") || !strings.HasSuffix(cmd, "… [1 secret(s) redacted]") {
+		t.Errorf("wire card command = %q, want redacted with the visible marker", cmd)
+	}
+
+	tr := get(t, h, http.MethodGet, "/api/transcript?session=sess-wire-cmd-redact")
+	if tr.Code != http.StatusOK {
+		t.Fatalf("transcript status = %d, want 200 (body: %s)", tr.Code, tr.Body.String())
+	}
+	if strings.Contains(tr.Body.String(), secret) {
+		t.Errorf("transcript body still carries the fake secret: %s", tr.Body.String())
+	}
+	trCards := cardsOf(t, tr.Body.Bytes())
+	if len(trCards) != 1 {
+		t.Fatalf("transcript cards = %+v, want one card", trCards)
+	}
+	trCmd, _ := trCards[0]["command"].(string)
+	if !strings.Contains(trCmd, "API_KEY=[REDACTED]") || !strings.HasSuffix(trCmd, "… [1 secret(s) redacted]") {
+		t.Errorf("transcript card command = %q, want redacted with the visible marker", trCmd)
+	}
+}
