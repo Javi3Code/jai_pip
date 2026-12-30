@@ -75,17 +75,66 @@ const MODELS = [
   { id: 'neutrino-2', type: 'chat' },
 ];
 
+// Wave 6 (odd/tasks/pip-flow-cards.md S1/S2): the additive structured turn
+// cards of POST /api/prompt and GET /api/transcript, plus the typed step
+// ledger of GET /api/sessions. Executed (verified), denied (guard reason, no
+// output) and proposed (visibly not executed) in one capture.
+const CARDS = [
+  {
+    command: 'go test ./...',
+    phase: 'executed',
+    verified: true,
+    exitCode: 0,
+    output: 'ok  jai_pip/internal/agent  0.214s',
+    reason: '',
+  },
+  {
+    command: 'git push origin main',
+    phase: 'denied',
+    verified: false,
+    output: '',
+    reason: 'guard rule no-network: push remoto no permitido',
+  },
+  {
+    command: 'npm run build',
+    phase: 'proposed',
+    verified: false,
+    output: '',
+    reason: '',
+  },
+];
+
+const SESSIONS = [
+  {
+    id: 'c-7f2a',
+    status: 'completed',
+    prompt: 'que eres capaz de hacer??',
+    lastCompleted: 2,
+    provider: 'jai_inference',
+    steps: [
+      { index: 1, command: 'go test ./...', state: 'verified' },
+      { index: 2, command: 'git push origin main', state: 'denied' },
+      { index: 3, command: 'npm run build', state: 'pending' },
+    ],
+  },
+];
+
 // Pet bridge stubs (the real handlers live in main.cjs; here the probe owns
 // the process so it answers directly, like presence.test.cjs does).
 ipcMain.handle('pet:prompt', () => ({
   reached: true,
   status: 200,
-  body: { ok: true, response: ANSWER, messages: MESSAGES, session: 'c-7f2a', exitCode: 0 },
+  body: { ok: true, response: ANSWER, messages: MESSAGES, cards: CARDS, session: 'c-7f2a', exitCode: 0 },
 }));
 ipcMain.handle('pet:transcript', () => ({
   reached: true,
   status: 200,
-  body: { ok: true, session: 'c-7f2a', messages: MESSAGES, exitCode: 0 },
+  body: { ok: true, session: 'c-7f2a', messages: MESSAGES, cards: CARDS, exitCode: 0 },
+}));
+ipcMain.handle('pet:sessions', () => ({
+  reached: true,
+  status: 200,
+  body: { ok: true, sessions: SESSIONS, exitCode: 0 },
 }));
 ipcMain.handle('pet:models', () => ({
   reached: true,
@@ -286,6 +335,30 @@ const MEASURE_SCRIPT = `(() => {
     chatRows: document.querySelectorAll('.chat-row').length,
     codeCopy: !!document.querySelector('.md-code-copy'),
     observation: !!document.querySelector('.chat-row-observation'),
+    cards: [...document.querySelectorAll('.chat-card')].map((el) => ({
+      phase: el.dataset.cardPhase,
+      verified: el.dataset.cardVerified,
+      command: el.querySelector('.chat-card-command')?.textContent ?? '',
+      hasOutput: !!el.querySelector('.chat-card-output'),
+      reason: el.querySelector('.chat-card-reason')?.textContent ?? '',
+    })),
+    presence: (() => {
+      const el = document.querySelector('.prompt-head-presence');
+      if (!el) return null;
+      return {
+        state: el.dataset.presenceState,
+        provider: el.dataset.presenceProvider,
+        model: el.dataset.presenceModel,
+        step: el.dataset.presenceStep,
+        text: el.textContent,
+      };
+    })(),
+    steps: [...document.querySelectorAll('.step-ledger-row')].map((el) => ({
+      state: el.dataset.stepState,
+      label: el.querySelector('.step-ledger-state')?.textContent ?? '',
+    })),
+    stepLedger: !!document.querySelector('.step-ledger'),
+    agentStateChip: document.querySelector('.prompt-head-state')?.textContent ?? null,
     spoke: document.querySelector('.orbit-spoke')?.getAttribute('d') ?? null,
     overflow: (() => {
       const el = document.querySelector('.chat-log');
@@ -480,6 +553,28 @@ async function capturePet(win) {
     expect(metrics.chatRows === 3, `expected 3 chat rows (got ${metrics.chatRows})`);
     expect(metrics.codeCopy, 'markdown code block copy control missing');
     expect(metrics.observation, 'observation row missing');
+    expect(metrics.cards.length === 3, `expected 3 turn cards (got ${metrics.cards.length})`);
+    expect(metrics.cards[0].phase === 'executed' && metrics.cards[0].verified === 'true',
+      'the executed card must show only a literally verified pass');
+    expect(metrics.cards[0].hasOutput, 'the executed card must show its bounded output');
+    expect(metrics.cards[1].phase === 'denied' && !metrics.cards[1].hasOutput,
+      'the denied card must show no output');
+    expect(/guard/.test(metrics.cards[1].reason), 'the denied card must name the guard rule reason');
+    expect(metrics.cards[2].phase === 'proposed' && metrics.cards[2].verified === 'false',
+      'the proposed card must be visibly not executed');
+    expect(metrics.presence && metrics.presence.provider === 'jai_inference',
+      'the presence snapshot must name the real active provider');
+    expect(metrics.presence && metrics.presence.model === 'qwen4',
+      'the presence snapshot must name the active model');
+    expect(metrics.presence && metrics.presence.step === 'pending',
+      'the presence snapshot must name the current real step state');
+    expect(metrics.steps.length === 3 && metrics.steps.map((s) => s.state).join(',') === 'verified,denied,pending',
+      'the step ledger must keep the real typed states');
+    expect(metrics.steps[2].label === 'pending' && metrics.steps[2].state === 'pending',
+      'an unexecuted step must stay pending, never a pass');
+    expect(metrics.stepLedger, 'the typed step ledger is missing');
+    expect(metrics.agentStateChip && metrics.agentStateChip.length > 0,
+      'the existing agent-state chip is missing');
     expect(metrics.modelEntries === 2, 'model panel did not render both entries');
     expect(metrics.spoke !== null, 'the radial spoke from the orb is missing');
     expect(metrics.ledger.height >= 180, `pet ledger height ${metrics.ledger.height} px is not readable`);
@@ -902,18 +997,18 @@ function startBrowserServer() {
       return;
     }
     if (url.pathname === '/api/gadgets') return json({ ok: true, gadgets: [], exitCode: 0 });
-    if (url.pathname === '/api/sessions') return json({ ok: true, sessions: [], exitCode: 0 });
+    if (url.pathname === '/api/sessions') return json({ ok: true, sessions: SESSIONS, exitCode: 0 });
     if (url.pathname === '/api/models') {
       return json({ ok: true, active: 'qwen4', models: MODELS, exitCode: 0 });
     }
     if (url.pathname === '/api/transcript') {
-      return json({ ok: true, session: 'c-7f2a', messages: MESSAGES, exitCode: 0 });
+      return json({ ok: true, session: 'c-7f2a', messages: MESSAGES, cards: CARDS, exitCode: 0 });
     }
     if (url.pathname === '/api/prompt' && req.method === 'POST') {
       let data = '';
       req.on('data', (chunk) => { data += chunk; });
       req.on('end', () =>
-        json({ ok: true, response: ANSWER, messages: MESSAGES, session: 'c-7f2a', exitCode: 0 }),
+        json({ ok: true, response: ANSWER, messages: MESSAGES, cards: CARDS, session: 'c-7f2a', exitCode: 0 }),
       );
       return;
     }
@@ -966,6 +1061,12 @@ async function captureBrowser(win) {
     expect(metrics.mode === 'rails', `expected the browser rails layout (got ${metrics.mode})`);
     expect(metrics.pet === false && metrics.quit === null, 'the browser stage must not carry the pet marker/quit');
     expect(metrics.chatRows === 3 && metrics.codeCopy && metrics.observation, 'browser chat rows incomplete');
+    expect(metrics.cards.length === 3, `browser turn cards incomplete (got ${metrics.cards.length})`);
+    expect(metrics.presence && metrics.presence.provider === 'jai_inference' &&
+      metrics.presence.model === 'qwen4' && metrics.presence.step === 'pending',
+      'browser presence snapshot is not bound to real state');
+    expect(metrics.steps.length === 3 && metrics.steps.map((s) => s.state).join(',') === 'verified,denied,pending',
+      'browser step ledger did not keep the real typed states');
     expect(metrics.modelEntries === 2, 'browser model panel did not render both entries');
     expect(metrics.ledger.height >= 240, `browser ledger height ${metrics.ledger.height} px is not readable`);
     expect(metrics.ledger.right <= 1280 && metrics.ledger.bottom <= 800, 'browser ledger leaves the frame');

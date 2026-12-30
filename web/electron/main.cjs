@@ -267,6 +267,13 @@ ipcMain.handle('pet:models', () =>
   requestServe({ method: 'GET', path: '/api/models' }, resolveServeUrl()),
 );
 
+// The session list bridge (wave 6, S2/S3): GET /api/sessions through the
+// main process (preload `pipPet.sessions`), so the additive typed `steps` and
+// `provider` fields reach the pet's step ledger and presence snapshot.
+ipcMain.handle('pet:sessions', () =>
+  requestServe({ method: 'GET', path: '/api/sessions' }, resolveServeUrl()),
+);
+
 // The model selection bridge (S2): POST /api/model through the main process
 // (preload `pipPet.selectModel`). An invalid payload is an honest rejection.
 ipcMain.handle('pet:model', (event, payload) => {

@@ -10,7 +10,13 @@
  * failures are `{"ok": false, "error": "...", "exitCode": n}`. Anything that
  * is not a well-formed body becomes an honest failure — never a fabricated
  * list, never a fake success.
+ *
+ * Wave 6 (odd/tasks/pip-flow-cards.md S2): each entry gains an additive
+ * optional `steps` array of typed plan steps (pending, running, verified,
+ * denied, failed). The field is parsed honestly and omitted when absent.
  */
+import type { PetBridgeResult } from '../prompt/bridge.ts';
+import { parseSessionSteps, type SessionStep } from './steps.ts';
 
 /** One entry of the GET /api/sessions list (the selector fields). */
 export interface SessionSummary {
@@ -26,6 +32,8 @@ export interface SessionSummary {
   provider?: string;
   plan?: string[];
   results?: string[];
+  /** Additive optional typed plan steps (wave 6); absent on older records. */
+  steps?: SessionStep[];
 }
 
 /** Honest outcome of a session-list fetch. */
@@ -79,6 +87,8 @@ function parseSummary(value: unknown): SessionSummary | null {
   if (plan !== undefined) summary.plan = plan;
   const results = asOptionalStringList(entry.results);
   if (results !== undefined) summary.results = results;
+  const steps = parseSessionSteps(entry.steps);
+  if (steps !== undefined) summary.steps = steps;
   return summary;
 }
 
@@ -148,6 +158,9 @@ export function statusLabel(status: string): string {
   }
 }
 
+/** The Electron pet bridge for the session list (preload `pipPet.sessions`). */
+export type PetSessionsBridge = () => Promise<PetBridgeResult>;
+
 /** List the durable session records (most recently active first). */
 export async function listSessions(): Promise<SessionsResult> {
   let res: Response;
@@ -204,4 +217,39 @@ export async function discardSession(session: string): Promise<DiscardResult> {
     };
   }
   return parseDiscardResponse(body, res.status);
+}
+/**
+ * List the durable session records through the Electron pet bridge (desktop
+ * pet, wave 6): the file:// pet page cannot reach pip serve same-origin, so
+ * the additive `steps` and `provider` data of GET /api/sessions crosses the
+ * main process like the transcript and model calls do. Normalisation is the
+ * same parser as the browser path; an offline bridge is honest.
+ */
+export async function listSessionsViaBridge(bridge: PetSessionsBridge): Promise<SessionsResult> {
+  let result: PetBridgeResult;
+  try {
+    result = await bridge();
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: `sessions bridge failure: ${detail}`,
+      exitCode: TRANSPORT_EXIT_CODE,
+    };
+  }
+  if (!result.reached) {
+    return {
+      ok: false,
+      error: `pip serve is not running at ${result.url} — start it with \`pip serve\` (${result.detail})`,
+      exitCode: TRANSPORT_EXIT_CODE,
+    };
+  }
+  if (result.body === null) {
+    return {
+      ok: false,
+      error: `invalid response from /api/sessions (HTTP ${result.status})`,
+      exitCode: TRANSPORT_EXIT_CODE,
+    };
+  }
+  return parseSessionsResponse(result.body, result.status);
 }

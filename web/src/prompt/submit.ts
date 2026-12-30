@@ -34,6 +34,7 @@
  * `submitPrompt` and its exact error texts unchanged.
  */
 import type { PetBridgeResult } from './bridge.ts';
+import { parseTurnCards, type TurnCard } from '../chat/cards.ts';
 import { parseChatMessages, type ChatMessage } from '../chat/transcript.ts';
 
 export interface PromptSuccess {
@@ -46,6 +47,13 @@ export interface PromptSuccess {
    * caller falls back to the `response` string.
    */
   messages?: ChatMessage[];
+  /**
+   * The structured turn cards this prompt produced (additive, wave 6 —
+   * odd/tasks/pip-flow-cards.md): the same shape as the `cards` entries of
+   * GET /api/transcript. `undefined` when the server returned no well-formed
+   * field — never fabricated.
+   */
+  cards?: TurnCard[];
   /**
    * The run's session id (additive, E1-b): the client-supplied id echoed
    * back, or the server-minted id when the request carried none. `undefined`
@@ -117,8 +125,10 @@ function normalizePromptBody(body: unknown, status: number): PromptResult {
       // server really returned an array — a missing/malformed field stays
       // undefined so the caller falls back to the `response` string.
       const messages = parseChatMessages(b.messages);
+      const cards = parseTurnCards(b.cards);
       const success: PromptSuccess = { ok: true, response: b.response, exitCode: asNumber(b.exitCode, 0) };
       if (messages !== undefined) success.messages = messages;
+      if (cards !== undefined) success.cards = cards;
       if (session !== undefined) success.session = session;
       return success;
     }

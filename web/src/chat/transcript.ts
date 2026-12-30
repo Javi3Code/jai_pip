@@ -20,6 +20,8 @@
  * - Roles are the contract's three: user | assistant | observation. A
  *   malformed entry is dropped, never invented into.
  */
+import { parseTurnCards, type TurnCard } from './cards.ts';
+
 /** The contract's conversation roles (transcript entries and prompt turns). */
 export type ChatRole = 'user' | 'assistant' | 'observation';
 
@@ -60,7 +62,14 @@ export function parseChatMessages(value: unknown): ChatMessage[] | undefined {
 
 /** Honest outcome of a GET /api/transcript fetch. */
 export type TranscriptResult =
-  | { ok: true; session: string; messages: ChatMessage[]; exitCode: number }
+  | {
+      ok: true;
+      session: string;
+      messages: ChatMessage[];
+      /** Additive optional structured turn cards (wave 6); absent on older records. */
+      cards?: TurnCard[];
+      exitCode: number;
+    }
   | { ok: false; error: string; exitCode: number };
 
 /**
@@ -76,12 +85,15 @@ export function parseTranscriptResponse(body: unknown, httpStatus: number): Tran
       return { ok: false, error: parsed.error, exitCode: asNumber(parsed.exitCode, 1) };
     }
     if (parsed.ok === true && typeof parsed.session === 'string' && Array.isArray(parsed.messages)) {
-      return {
+      const success: Extract<TranscriptResult, { ok: true }> = {
         ok: true,
         session: parsed.session,
         messages: parseChatMessages(parsed.messages) ?? [],
         exitCode: asNumber(parsed.exitCode, 0),
       };
+      const cards = parseTurnCards(parsed.cards);
+      if (cards !== undefined) success.cards = cards;
+      return success;
     }
   }
   return {
@@ -91,11 +103,16 @@ export function parseTranscriptResponse(body: unknown, httpStatus: number): Tran
   };
 }
 
-/** A rendered row of the chat log. `error` is an inline UI-only row. */
-export type ChatRowKind = ChatRole | 'error';
+/**
+ * A rendered row of the chat log. `error` is an inline UI-only row and
+ * `card` is a structured turn-card row (wave 6, additive `cards` field).
+ */
+export type ChatRowKind = ChatRole | 'error' | 'card';
 export interface ChatRow {
   kind: ChatRowKind;
   text: string;
+  /** Present on `card` rows: the structured turn card to render. */
+  card?: TurnCard;
 }
 
 /** Full chat view state. */
@@ -125,8 +142,13 @@ export const initialChatState: ChatState = {
 export type ChatAction =
   /** The held session changed: reset the log and start loading it. */
   | { type: 'syncSession'; sessionId: string | null }
-  /** GET /api/transcript answered for this session. */
-  | { type: 'transcriptLoaded'; sessionId: string; messages: ChatMessage[] }
+  /** GET /api/transcript answered for this session (additive optional cards). */
+  | {
+      type: 'transcriptLoaded';
+      sessionId: string;
+      messages: ChatMessage[];
+      cards?: TurnCard[];
+    }
   /** GET /api/transcript failed for this session. */
   | { type: 'transcriptFailed'; sessionId: string; error: string }
   /**
@@ -140,11 +162,16 @@ export type ChatAction =
       prompt: string;
       response: string;
       messages?: ChatMessage[];
+      cards?: TurnCard[];
       session?: string;
     };
 
 function toRow(message: ChatMessage): ChatRow {
   return { kind: message.role, text: message.text };
+}
+
+function toCardRow(card: TurnCard): ChatRow {
+  return { kind: 'card', text: card.command, card };
 }
 
 /** Pure reducer. Late or mismatched results are dropped, never fabricated in. */
@@ -163,7 +190,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (action.sessionId !== state.sessionId || !state.loading) return state;
       return {
         ...state,
-        rows: action.messages.map(toRow),
+        rows: [
+          ...action.messages.map(toRow),
+          ...(action.cards ?? []).map(toCardRow),
+        ],
         loading: false,
         loaded: true,
         loadError: null,
@@ -183,7 +213,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             ];
       return {
         sessionId: action.session !== undefined ? action.session : state.sessionId,
-        rows: [...state.rows, ...turn],
+        rows: [...state.rows, ...turn, ...(action.cards ?? []).map(toCardRow)],
         loading: false,
         loaded: true,
         loadError: null,

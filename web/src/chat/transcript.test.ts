@@ -295,3 +295,119 @@ test('classifyObservation names tool proposals, guard verdicts and sandbox outpu
   assert.equal(observationLabel('proposal'), 'tool proposal');
   assert.equal(observationLabel('observation'), 'observation');
 });
+
+// Wave 6 (odd/tasks/pip-flow-cards.md S1/S2): the additive turn cards and
+// the typed step ledger. Cards are an ADDITIVE optional field — an older
+// record without it keeps its observation message rows working exactly.
+
+test('parseTranscriptResponse surfaces the additive cards field', () => {
+  const result = parseTranscriptResponse(
+    {
+      ok: true,
+      session: 'sess-1',
+      messages: [{ role: 'observation', text: 'command "ls" exited 0' }],
+      cards: [
+        {
+          command: 'ls',
+          phase: 'executed',
+          verified: true,
+          exitCode: 0,
+          output: 'README.md',
+          reason: '',
+        },
+      ],
+    },
+    200,
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.cards, [
+    {
+      command: 'ls',
+      phase: 'executed',
+      verified: true,
+      exitCode: 0,
+      output: 'README.md',
+      reason: '',
+    },
+  ]);
+  assert.deepEqual(result.messages, [{ role: 'observation', text: 'command "ls" exited 0' }]);
+});
+
+test('parseTranscriptResponse keeps older records without cards working (no fabricated field)', () => {
+  const result = parseTranscriptResponse(
+    {
+      ok: true,
+      session: 'sess-1',
+      messages: [{ role: 'observation', text: 'command "ls" exited 0:\nREADME.md' }],
+    },
+    200,
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal('cards' in result, false, 'an absent cards field is never fabricated');
+  assert.deepEqual(result.messages, [
+    { role: 'observation', text: 'command "ls" exited 0:\nREADME.md' },
+  ]);
+});
+
+test('transcriptLoaded appends card rows after the message rows', () => {
+  const state = apply(
+    initialChatState,
+    { type: 'syncSession', sessionId: 'sess-1' },
+    {
+      type: 'transcriptLoaded',
+      sessionId: 'sess-1',
+      messages: [{ role: 'user', text: 'go' }],
+      cards: [
+        {
+          command: 'go test ./...',
+          phase: 'executed',
+          verified: true,
+          exitCode: 0,
+          output: 'ok',
+          reason: '',
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    state.rows.map((row) => row.kind),
+    ['user', 'card'],
+  );
+  assert.equal(state.rows[1].text, 'go test ./...');
+  assert.deepEqual(state.rows[1].card, {
+    command: 'go test ./...',
+    phase: 'executed',
+    verified: true,
+    exitCode: 0,
+    output: 'ok',
+    reason: '',
+  });
+});
+
+test('promptSucceeded appends the additive cards to the turn', () => {
+  const state = apply(initialChatState, {
+    type: 'promptSucceeded',
+    prompt: 'go test',
+    response: 'ok',
+    messages: [
+      { role: 'user', text: 'go test' },
+      { role: 'assistant', text: 'ok' },
+    ],
+    cards: [
+      {
+        command: 'go test ./...',
+        phase: 'proposed',
+        verified: false,
+        output: '',
+        reason: '',
+      },
+    ],
+  });
+  assert.deepEqual(
+    state.rows.map((row) => row.kind),
+    ['user', 'assistant', 'card'],
+  );
+  assert.equal(state.rows[2].card?.phase, 'proposed');
+});

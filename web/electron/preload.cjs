@@ -101,11 +101,12 @@ document.addEventListener('mouseup', (e) => {
 // URL (env PIP_SERVE_URL, default http://127.0.0.1:8798) from the main
 // process; the answer crosses back as plain data. The browser stage never
 // renders the pet UI, so the bridge is never needed there.
-// 6. Transcript and model bridges (S1/S2): the pet window's chat populates
-// from GET /api/transcript and the model gadget reads GET /api/models and
-// POSTs /api/model — all through the main process for the same file:// / no-
-// CORS reason. Every answer crosses back as the plain `{reached, status,
-// body}` shape the renderer normalises honestly.
+// 6. Transcript, model and session bridges (S1/S2, wave 6): the pet
+// window's chat populates from GET /api/transcript, the model gadget reads
+// GET /api/models and POSTs /api/model and the step ledger / presence
+// snapshot read GET /api/sessions — all through the main process for the
+// same file:// / no-CORS reason. Every answer crosses back as the plain
+// `{reached, status, body}` shape the renderer normalises honestly.
 // 7. Zampa resize bridge (S2): the renderer steps the pet window's size for
 // the "zampa" eating effect (validated in main.cjs: begin/step/end around
 // the mouth anchor, one effect at a time, restore never fighting the user).
@@ -116,5 +117,6 @@ contextBridge.exposeInMainWorld('pipPet', {
   transcript: (payload) => ipcRenderer.invoke('pet:transcript', payload),
   models: () => ipcRenderer.invoke('pet:models'),
   selectModel: (payload) => ipcRenderer.invoke('pet:model', payload),
+  sessions: () => ipcRenderer.invoke('pet:sessions'),
   resize: (payload) => ipcRenderer.invoke('pet:resize', payload),
 });

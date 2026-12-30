@@ -60,6 +60,10 @@ if (!process.argv.includes('--shell-probe')) {
     reached: true, status: 200,
     body: { ok: true, session: 'p-1', messages: [], exitCode: 0 },
   }));
+  ipcMain.handle('pet:sessions', () => ({
+    reached: true, status: 200,
+    body: { ok: true, sessions: [], exitCode: 0 },
+  }));
 }
 
 /** The honest skins failure text (S4): kept intact — surfaced at the rack, never softened. */

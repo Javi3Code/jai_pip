@@ -297,3 +297,53 @@ test('the bridge path surfaces the additive messages field too', async () => {
     ]);
   }
 });
+
+// Wave 6 (odd/tasks/pip-flow-cards.md S1): the additive optional `cards`
+// field of POST /api/prompt — surfaced only when the server really returned
+// an array, never fabricated.
+
+test('success surfaces the additive cards field when present', async () => {
+  const result = await submitPrompt('go test', 'sess-1', async () =>
+    jsonResponse({
+      ok: true,
+      response: 'ok',
+      session: 'sess-1',
+      cards: [
+        {
+          command: 'go test ./...',
+          phase: 'executed',
+          verified: true,
+          exitCode: 0,
+          output: 'ok  pkg 0.1s',
+          reason: '',
+        },
+      ],
+      exitCode: 0,
+    }),
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.deepEqual(result.cards, [
+      {
+        command: 'go test ./...',
+        phase: 'executed',
+        verified: true,
+        exitCode: 0,
+        output: 'ok  pkg 0.1s',
+        reason: '',
+      },
+    ]);
+  }
+});
+
+test('a missing or malformed cards field stays undefined, never fabricated', async () => {
+  for (const body of [
+    { ok: true, response: 'hi', exitCode: 0 },
+    { ok: true, response: 'hi', cards: 'nope', exitCode: 0 },
+    { ok: true, response: 'hi', cards: null, exitCode: 0 },
+  ]) {
+    const result = await submitPrompt('hola', undefined, async () => jsonResponse(body));
+    assert.equal(result.ok, true);
+    if (result.ok) assert.equal(result.cards, undefined);
+  }
+});

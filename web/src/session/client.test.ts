@@ -100,3 +100,92 @@ test('statusLabel maps the server vocabulary and passes unknown statuses through
   assert.equal(statusLabel('weird-state'), 'weird-state');
   assert.equal(statusLabel(''), 'unknown');
 });
+// Wave 6 (odd/tasks/pip-flow-cards.md S2): the additive optional `steps`
+// array on GET /api/sessions entries — real typed states, never fabricated.
+
+test('parseSessionsResponse parses the additive steps array and omits it when absent', () => {
+  const result = parseSessionsResponse(
+    {
+      ok: true,
+      sessions: [
+        {
+          id: 'sess-a',
+          status: 'running',
+          lastCompleted: 0,
+          steps: [
+            { index: 1, command: 'go test ./...', state: 'running' },
+            { index: 2, command: 'npm run build', state: 'pending' },
+          ],
+        },
+        { id: 'sess-b', status: 'completed', lastCompleted: 1 },
+      ],
+      exitCode: 0,
+    },
+    200,
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.sessions[0].steps, [
+    { index: 1, command: 'go test ./...', state: 'running' },
+    { index: 2, command: 'npm run build', state: 'pending' },
+  ]);
+  assert.equal('steps' in result.sessions[1], false, 'an absent steps field is never fabricated');
+});
+
+test('parseSessionsResponse drops malformed step entries and unknown states', () => {
+  const result = parseSessionsResponse(
+    {
+      ok: true,
+      sessions: [
+        {
+          id: 'sess-a',
+          status: 'running',
+          lastCompleted: 0,
+          steps: [
+            { index: 1, command: 'ls', state: 'verified' },
+            { index: 2, command: 'x', state: 'passed' },
+            null,
+          ],
+        },
+      ],
+      exitCode: 0,
+    },
+    200,
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.sessions[0].steps, [{ index: 1, command: 'ls', state: 'verified' }]);
+});
+
+test('listSessionsViaBridge normalizes the bridge answer honestly', async () => {
+  const { listSessionsViaBridge } = await import('./client.ts');
+  const ok = await listSessionsViaBridge(async () => ({
+    reached: true,
+    status: 200,
+    body: {
+      ok: true,
+      sessions: [
+        {
+          id: 'sess-1',
+          status: 'running',
+          lastCompleted: 0,
+          steps: [{ index: 1, command: 'ls', state: 'running' }],
+        },
+      ],
+      exitCode: 0,
+    },
+  }));
+  assert.equal(ok.ok, true);
+  if (ok.ok) assert.deepEqual(ok.sessions[0].steps, [{ index: 1, command: 'ls', state: 'running' }]);
+
+  const offline = await listSessionsViaBridge(async () => ({
+    reached: false,
+    url: 'http://127.0.0.1:8798',
+    detail: 'connect ECONNREFUSED',
+  }));
+  assert.equal(offline.ok, false);
+  if (!offline.ok) {
+    assert.match(offline.error, /pip serve is not running at http:\/\/127\.0\.0\.1:8798/);
+    assert.equal(offline.exitCode, 2);
+  }
+});

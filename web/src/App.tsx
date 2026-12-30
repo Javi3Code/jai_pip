@@ -35,6 +35,7 @@ import { MODELS_GADGET_ID, createModelsGadget, modelPillLabel } from './gadgets/
 import { createNewSessionGadget, createSessionsGadget } from './gadgets/sessions.ts';
 import { createSkinsGadget, SKINS_GADGET_ID } from './gadgets/skins.ts';
 import { ChatLog } from './chat/ChatLog.tsx';
+import { StepLedger } from './chat/StepLedger.tsx';
 import { fetchTranscript, fetchTranscriptViaBridge, type PetTranscriptBridge } from './chat/client.ts';
 import {
   appendInlineError,
@@ -64,7 +65,15 @@ import { playSfx } from './progression/sfx.ts';
 import { ACHIEVEMENT_TABLE } from './progression/achievements.ts';
 import { useProgression } from './progression/useProgression.ts';
 import { useMeta } from './progression/useMeta.ts';
-import { discardSession, listSessions, statusLabel } from './session/client.ts';
+import {
+  discardSession,
+  listSessions,
+  listSessionsViaBridge,
+  statusLabel,
+  type PetSessionsBridge,
+} from './session/client.ts';
+import { sessionStepsFor } from './session/steps.ts';
+import { derivePresence } from './surface/presence.ts';
 import { mintSessionId } from './session/id.ts';
 import { initialSelectorState, selectorReducer } from './session/selector.ts';
 import { currentDraft, initialSessionState, sessionReducer } from './session/store.ts';
@@ -181,6 +190,7 @@ type PetBridgeWindow = {
     transcript?: PetTranscriptBridge;
     models?: PetModelsBridge;
     selectModel?: PetSelectModelBridge;
+    sessions?: PetSessionsBridge;
     resize?: (payload: unknown) => Promise<unknown>;
   };
 };
@@ -276,6 +286,18 @@ export default function App() {
     if (!desktopPet) return undefined;
     const bridge = (window as unknown as PetBridgeWindow).pipPet;
     return typeof bridge?.selectModel === 'function' ? bridge.selectModel : undefined;
+  }, [desktopPet]);
+  /**
+   * Desktop-pet sessions bridge (wave 6): GET /api/sessions through the
+   * Electron main process (preload `pipPet.sessions` → main.cjs
+   * 'pet:sessions'), so the additive typed `steps` and `provider` fields
+   * reach the pet's step ledger and presence snapshot like the transcript
+   * and model calls do. Absent in the browser stage (same-origin fetch).
+   */
+  const petSessionsBridge = useMemo<PetSessionsBridge | undefined>(() => {
+    if (!desktopPet) return undefined;
+    const bridge = (window as unknown as PetBridgeWindow).pipPet;
+    return typeof bridge?.sessions === 'function' ? bridge.sessions : undefined;
   }, [desktopPet]);
   const [state, dispatch] = useReducer(shellReducer, initialShellState);
   // Eat-the-prompt trigger: incremented on every send so the mascot can run
@@ -421,13 +443,16 @@ export default function App() {
    * store is disabled — never a fabricated one), the named error on failure.
    */
   const refreshSessions = useCallback(async () => {
-    const result = await listSessions();
+    const result =
+      petSessionsBridge !== undefined
+        ? await listSessionsViaBridge(petSessionsBridge)
+        : await listSessions();
     if (result.ok) {
       dispatchSelector({ type: 'listLoaded', sessions: result.sessions });
     } else {
       dispatchSelector({ type: 'listFailed', error: result.error });
     }
-  }, []);
+  }, [petSessionsBridge]);
 
   /**
    * Adopt a freshly minted id (the "+" gadget): the new session becomes
@@ -624,6 +649,7 @@ export default function App() {
             prompt: text,
             response: result.response,
             messages: result.messages,
+            cards: result.cards,
             session: result.session,
           });
         }
@@ -965,7 +991,12 @@ export default function App() {
         : fetchTranscript(sessionId);
     void load.then((result) => {
       if (result.ok) {
-        dispatchChat({ type: 'transcriptLoaded', sessionId, messages: result.messages });
+        dispatchChat({
+          type: 'transcriptLoaded',
+          sessionId,
+          messages: result.messages,
+          cards: result.cards,
+        });
       } else {
         dispatchChat({ type: 'transcriptFailed', sessionId, error: result.error });
       }
@@ -1025,6 +1056,22 @@ export default function App() {
     speaking: tts.phase === 'speaking',
   });
   const mascotState = preview.state ?? liveMascotState;
+
+  // Wave 6 presence snapshot (S3): the active session's real provider and
+  // typed step ledger (GET /api/sessions) plus the model panel's effective
+  // active id — the ledger head states what PIP is doing right now, never a
+  // decorative label. Missing data degrades to honest fallbacks.
+  const activeSession =
+    sessionStore.currentId !== null
+      ? (selector.sessions.find((session) => session.id === sessionStore.currentId) ?? null)
+      : null;
+  const activeSteps = sessionStepsFor(selector.sessions, sessionStore.currentId);
+  const presence = derivePresence({
+    mascotState,
+    provider: activeSession?.provider ?? null,
+    activeModel: models.active,
+    steps: activeSteps,
+  });
 
   // Visual validation of the catalogue: `?pip-skin=<id>` and
   // `?pip-evolution=<stage>` override the rendered skin/form (already
@@ -2169,6 +2216,30 @@ export default function App() {
                 ? `Sesión ${sessionStore.currentId} · registro`
                 : 'Registro'}
             </span>
+            {/* Presence snapshot (S3, wave 6): what PIP is doing right now —
+                mascot state, active provider, active model and the current
+                real step — bound to the same state the chip, the model panel
+                and GET /api/sessions provide. */}
+            <span
+              className="prompt-head-presence"
+              data-presence-state={presence.state}
+              data-presence-provider={presence.provider}
+              data-presence-model={presence.model}
+              data-presence-step={presence.stepState ?? 'none'}
+            >
+              <span className="presence-item presence-provider" title={`Provider: ${presence.provider}`}>
+                {presence.provider}
+              </span>
+              <span className="presence-item presence-model" title={`Model: ${presence.model}`}>
+                {presence.model}
+              </span>
+              <span
+                className={`presence-item presence-step presence-step-${presence.stepState ?? 'none'}`}
+                title={presence.step}
+              >
+                {presence.step}
+              </span>
+            </span>
             <span className="prompt-head-status">
               {/* Agent state (S3): the ledger states what the dot is doing —
                   the same named state the mascot announces, never invented. */}
@@ -2183,6 +2254,10 @@ export default function App() {
               inline errors — replacing the single plain-text response blob.
               The log scrolls on its own and follows the newest message.
               Wave 2 (02 cabina): the ledger sits above the prompt row. */}
+          {/* Step ledger (S2, wave 6): the active session's typed plan steps
+              with their real states — an unexecuted step is pending, never a
+              pass. Hidden when the session has no typed steps yet. */}
+          <StepLedger steps={activeSteps} />
           {(chat.loading || visibleChatRows.length > 0) && (
             <ChatLog rows={visibleChatRows} loading={chat.loading} logRef={chatLogRef} />
           )}
