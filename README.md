@@ -159,7 +159,9 @@ appended: the turn persists as failed with no empty assistant message, the
 session stays usable, and the wire answers 502. Persisted history skips
 unusable turns (empty role or empty text) when a continued run replays.
 
-**Declared adapters.** Beyond inference, the default wiring declares the
+## Declared adapter set
+
+Beyond inference, the default wiring declares the
 jai_org family and every adapter is replaceable by declaration alone (a
 declared name, never a code change in the loop): memory over Rhizoma's public
 `rhiz` CLI (`PIP_MEMORY_ADAPTER`, default `rhizoma`) — its retrieved context
