@@ -190,8 +190,10 @@ marker), `denied` (naming the guard rule) or `failed`. `verified` is true only
 when the guard allowed, the command really ran and exited 0 — never for a
 proposal, a denial, a failure or an unknown outcome. PIP stays autonomous: no
 confirmation gate. A verdict that cannot be judged safely becomes a question
-addressed to the owner (never executed, never verified), and a redaction shows
-as a `N secret(s) redacted` badge. The typed step ledger types each step
+addressed to the owner (never executed, never verified), and a redaction ends
+with exactly one honest trailing marker `… [N secret(s) redacted]` whose count
+matches the `[REDACTED]` placeholders present, shown as a `N secret(s) redacted`
+badge. The typed step ledger types each step
 `pending` | `running` | `verified` | `denied` | `failed` — an unexecuted or
 unverified step is `pending`, never a pass. The ledger head carries the
 presence snapshot (mascot state, provider, active model, current step, with

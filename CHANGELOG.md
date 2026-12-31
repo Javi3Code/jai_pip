@@ -8,6 +8,26 @@ cites the real commit(s) it documents. Dates are the commit dates on `main`.
 
 ## [Unreleased]
 
+## [v0.5.1] — 2026-12-31 (`428e4a4`)
+
+The patch that keeps the audit trail's redaction marker honest under
+composition and restores the README's declared adapter set heading.
+
+### Fixed
+
+- **One accurate credential redaction marker** (`428e4a4`): redaction is
+  idempotent under composition — an already canonical redacted string
+  re-redacted inside a fresh one (an uncertain question built from an
+  already-redacted command) keeps exactly one trailing
+  `… [N secret(s) redacted]` marker whose count matches the `[REDACTED]`
+  placeholders actually present, never the number quoted by an existing
+  marker; a badge-format literal in ordinary prose stays byte-identical.
+
+### Changed
+
+- **Restored the declared adapter set heading** (`e6907f1`): the README's
+  "Declared adapter set" section is back under its real heading.
+
 ## [v0.5.0] — 2026-12-30 (`4c96701`)
 
 The release that turns PIP into a conversational dot agent with a product
