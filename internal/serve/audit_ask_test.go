@@ -343,6 +343,56 @@ func TestContinuationReplaysStoredRedactedHistory(t *testing.T) {
 	}
 }
 
+// namedBody is one named surface body the marker-count invariant walks.
+type namedBody struct {
+	name string
+	body []byte
+}
+
+// assertRedactedStringsMarkerCount walks every string leaf of the given
+// surfaces and pins the durable honest-marker invariant: for every string
+// that carries [REDACTED] placeholders, the N in a trailing
+// "… [N secret(s) redacted]" equals the number of [REDACTED] placeholders
+// in that same string, and a string with placeholders must carry the
+// marker; a string with a marker but no placeholder is an error. It returns
+// the number of redacted strings checked.
+func assertRedactedStringsMarkerCount(t *testing.T, surfaces []namedBody) int {
+	t.Helper()
+	const placeholder = "[REDACTED]"
+	markerRe := regexp.MustCompile(`… \[(\d+) secret\(s\) redacted\]$`)
+	checked := 0
+	for _, surface := range surfaces {
+		var decoded any
+		if err := json.Unmarshal(surface.body, &decoded); err != nil {
+			t.Fatalf("%s is not valid JSON: %v", surface.name, err)
+		}
+		walkJSONStrings(decoded, func(s string) {
+			placeholders := strings.Count(s, placeholder)
+			if placeholders == 0 {
+				if strings.Contains(s, "secret(s) redacted]") {
+					t.Errorf("%s: string carries a redaction marker with no placeholder: %q", surface.name, s)
+				}
+				return
+			}
+			checked++
+			m := markerRe.FindStringSubmatch(s)
+			if m == nil {
+				t.Errorf("%s: string carries %d %s placeholder(s) without the trailing marker: %q", surface.name, placeholders, placeholder, s)
+				return
+			}
+			n, err := strconv.Atoi(m[1])
+			if err != nil {
+				t.Errorf("%s: marker count %q is not an integer: %q", surface.name, m[1], s)
+				return
+			}
+			if n != placeholders {
+				t.Errorf("%s: marker names %d secret(s) but the string carries %d %s placeholder(s): %q", surface.name, n, placeholders, placeholder, s)
+			}
+		})
+	}
+	return checked
+}
+
 // TestRedactedStringsMarkerCountMatchesRedactions pins the durable
 // honest-marker invariant (wave 7, S2 follow-up): for every string that
 // carries [REDACTED] placeholders, the N in a trailing
@@ -385,48 +435,98 @@ func TestRedactedStringsMarkerCountMatchesRedactions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Marshal record: %v", err)
 	}
-	surfaces := []struct {
-		name string
-		body []byte
-	}{
+	surfaces := []namedBody{
 		{"prompt response", rec.Body.Bytes()},
 		{"transcript", tr.Body.Bytes()},
 		{"record", recordJSON},
 	}
-	const placeholder = "[REDACTED]"
-	markerRe := regexp.MustCompile(`… \[(\d+) secret\(s\) redacted\]$`)
-	checked := 0
-	for _, surface := range surfaces {
-		var decoded any
-		if err := json.Unmarshal(surface.body, &decoded); err != nil {
-			t.Fatalf("%s is not valid JSON: %v", surface.name, err)
-		}
-		walkJSONStrings(decoded, func(s string) {
-			placeholders := strings.Count(s, placeholder)
-			if placeholders == 0 {
-				if strings.Contains(s, "secret(s) redacted]") {
-					t.Errorf("%s: string carries a redaction marker with no placeholder: %q", surface.name, s)
-				}
-				return
-			}
-			checked++
-			m := markerRe.FindStringSubmatch(s)
-			if m == nil {
-				t.Errorf("%s: string carries %d %s placeholder(s) without the trailing marker: %q", surface.name, placeholders, placeholder, s)
-				return
-			}
-			n, err := strconv.Atoi(m[1])
-			if err != nil {
-				t.Errorf("%s: marker count %q is not an integer: %q", surface.name, m[1], s)
-				return
-			}
-			if n != placeholders {
-				t.Errorf("%s: marker names %d secret(s) but the string carries %d %s placeholder(s): %q", surface.name, n, placeholders, placeholder, s)
-			}
-		})
-	}
+	checked := assertRedactedStringsMarkerCount(t, surfaces)
 	if checked == 0 {
 		t.Fatal("no redacted string found on any surface: the fixture did not exercise the redaction")
+	}
+
+	// Uncertain-verdict fixture (wave 7 advisory): the question of an
+	// uncertain card is built from the redacted command, which already
+	// carries its own marker, so the composed question carries the marker
+	// mid-string. The invariant must still hold on every surface: exactly
+	// one canonical trailing marker whose count matches the placeholders
+	// actually present, the secret absent from the wire and the persisted
+	// public reads, and the uncertain command never executed. Planted fake
+	// secret only.
+	uncertainSecret := "fake-uncertain-command-key-444444"
+	uncertainStateDir := t.TempDir()
+	f2, _ := fausttest.New(t)
+	f2.Set(t, "show", fausttest.EnvDoc("show", true, faustShowDoc, 0), 0)
+	guardDoc := fausttest.EnvDoc("guard", false, `{"stage":"pre-tool","decision":"deny","violations":[{"code":"unjudgeable_quote","rule":"unjudgeable_quoted_construct","reason":"the lexical gate cannot judge this construct"}],"limits":[],"next":[],"provenance":"declared"}`, 5)
+	f2.Set(t, "guard", guardDoc, 5)
+	capture := declareSandboxCLI(t, "success")
+	t.Setenv(agent.SandboxExecEnvVar, "")
+	h2, err := New(Options{
+		Dist:       t.TempDir(),
+		Repo:       fixtureRepo,
+		Provider:   &serveConversationProvider{replies: []string{"PROPOSE CMD: echo API_KEY=" + uncertainSecret, "I'll ask the owner."}},
+		Resolver:   "faust",
+		FaustBin:   f2.Bin(),
+		SessionDir: uncertainStateDir,
+	})
+	if err != nil {
+		t.Fatalf("New uncertain handler: %v", err)
+	}
+	const uncertainSession = "sess-wire-msg-redact-uncertain"
+	rec2 := postPrompt(t, h2, `{"prompt":"do it","session":"`+uncertainSession+`"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("uncertain status = %d, want 200 (body: %s)", rec2.Code, rec2.Body.String())
+	}
+	if _, err := os.Stat(capture); err == nil {
+		t.Error("the sandbox boundary was reached despite the unjudgeable deny: the uncertain command executed")
+	}
+	if strings.Contains(rec2.Body.String(), uncertainSecret) {
+		t.Errorf("uncertain prompt response still carries the fake secret: %s", rec2.Body.String())
+	}
+	cards2 := cardsOf(t, rec2.Body.Bytes())
+	if len(cards2) != 1 {
+		t.Fatalf("uncertain cards = %+v, want one card", cards2)
+	}
+	card2 := cards2[0]
+	if card2["phase"] != "denied" || card2["verified"] != false {
+		t.Errorf("uncertain card = %+v, want denied/verified:false", card2)
+	}
+	if card2["uncertain"] != true {
+		t.Errorf("uncertain = %v, want true: the uncertain/question path did not occur", card2["uncertain"])
+	}
+	q2, _ := card2["question"].(string)
+	if q2 == "" {
+		t.Fatal("uncertain card carries no question")
+	}
+	if !strings.Contains(strings.ToLower(q2), "reformulate") {
+		t.Errorf("question = %q, want it to name what the owner can do", q2)
+	}
+
+	tr2 := get(t, h2, http.MethodGet, "/api/transcript?session="+uncertainSession)
+	if tr2.Code != http.StatusOK {
+		t.Fatalf("uncertain transcript status = %d, want 200 (body: %s)", tr2.Code, tr2.Body.String())
+	}
+	if strings.Contains(tr2.Body.String(), uncertainSecret) {
+		t.Errorf("uncertain transcript still carries the fake secret: %s", tr2.Body.String())
+	}
+	loaded2, err := session.NewStore(uncertainStateDir).Load(uncertainSession)
+	if err != nil {
+		t.Fatalf("Load uncertain record: %v", err)
+	}
+	recordJSON2, err := json.Marshal(loaded2)
+	if err != nil {
+		t.Fatalf("Marshal uncertain record: %v", err)
+	}
+	if strings.Contains(string(recordJSON2), uncertainSecret) {
+		t.Errorf("uncertain persisted record still carries the fake secret: %s", recordJSON2)
+	}
+	checked2 := assertRedactedStringsMarkerCount(t, []namedBody{
+		{"uncertain prompt response", rec2.Body.Bytes()},
+		{"uncertain transcript", tr2.Body.Bytes()},
+		{"uncertain record", recordJSON2},
+	})
+	if checked2 == 0 {
+		t.Fatal("the uncertain fixture did not exercise the redaction")
 	}
 }
 

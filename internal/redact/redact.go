@@ -16,6 +16,17 @@
 // at least one secret was redacted the result ends with the visible marker
 // " … [N secret(s) redacted]" naming the honest count. The function is pure
 // and deterministic and never touches the network, disk or process state.
+//
+// Redaction is idempotent under composition: an already canonical redacted
+// string can be redacted again inside a fresh one (an uncertain question is
+// built from a redacted command that already carries its own marker), so a
+// canonical marker is normalized away after the credential passes — but
+// only when an existing placeholder survives them, and the count is then
+// the number of placeholders actually present in the output, never the
+// number quoted by the marker. A fresh redaction may subsume an existing
+// placeholder (a quoted value or PEM block redacted whole); a subsumed
+// placeholder is not a second redaction. The result ends with exactly one
+// honest marker whose count matches the placeholders present.
 package redact
 
 import (
@@ -41,6 +52,12 @@ var (
 	ghTokRe  = regexp.MustCompile(`\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{4,}`)
 	awsKeyRe = regexp.MustCompile(`\bAKIA[0-9A-Z]{8,}\b`)
 
+	// markerRe matches this package's own canonical visible marker
+	// (" … [N secret(s) redacted]"). The quoted number is format evidence
+	// only — it is never trusted as a count, so a badge-format literal in
+	// ordinary prose can never inflate a count or overflow the carry.
+	markerRe = regexp.MustCompile(` … \[[0-9]+ secret\(s\) redacted\]`)
+
 	redactedPlaceholder = "[REDACTED]"
 )
 
@@ -49,6 +66,22 @@ var (
 // credential is returned byte-identical with count 0 and no marker; when
 // count > 0 the result ends with the visible marker
 // " … [N secret(s) redacted]".
+//
+// Idempotent composition (wave 7 advisory): a canonical marker already
+// present in s — at the end (re-redaction of canonical output) or mid-string
+// (an already-redacted command composed into a fresh question/reason) — is
+// normalized away only when an existing [REDACTED] placeholder survives the
+// credential passes, the evidence that a redaction really happened and was
+// not subsumed by a fresh one (a quoted value or PEM block redacted whole
+// consumes its placeholder and any marker inside it). The count is then the
+// number of placeholders actually present in the output — surviving
+// existing plus fresh — never the number quoted by the marker: a
+// badge-format literal in ordinary prose (no surviving placeholder) is left
+// byte-identical, a badge next to a fresh secret cannot inflate its count,
+// and no untrusted integer arithmetic can overflow the carry. Plain text
+// carries no provenance, so a badge literal without surviving placeholder
+// evidence is indistinguishable from PIP's own marker and is never treated
+// as one.
 func Redact(s string) (string, int) {
 	out := s
 	count := 0
@@ -92,6 +125,20 @@ func Redact(s string) (string, int) {
 			return redactedPlaceholder, true
 		})
 		count += n
+	}
+
+	// Idempotent composition: normalize the canonical marker away only when
+	// an existing placeholder survived the passes above (a fresh redaction
+	// may have subsumed it whole). The count is then the placeholders
+	// actually present in the output — surviving existing plus fresh — never
+	// the number quoted by the marker. Without surviving evidence the marker
+	// is ordinary prose: the text is left untouched and only the fresh count
+	// stands.
+	if markerRe.MatchString(s) {
+		if placeholders := strings.Count(out, redactedPlaceholder); placeholders > count {
+			out = markerRe.ReplaceAllString(out, "")
+			count = strings.Count(out, redactedPlaceholder)
+		}
 	}
 
 	if count > 0 {
